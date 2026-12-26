@@ -110,7 +110,6 @@ def _w(*alternatives: str) -> re.Pattern[str]:
 # inside it.
 _GOLD = _w("gold(?:bees|etf|share|case)?", "silver(?:bees|etf|case)?", "silv")
 _TICKER_GOLD = re.compile(r"gold|silv")
-_FOF = _w("fund of funds?", "fofs?", "fund of fund scheme")
 _ETF = _w("etfs?", "exchange traded funds?", r"\w*bees")
 _DEBT = _w(
     "debt",
@@ -288,7 +287,6 @@ class _Name:
         self.text = _norm(name, ticker)
         single = " " not in self.text
         self.gold = bool(_GOLD.search(self.text) or (single and _TICKER_GOLD.search(self.text)))
-        self.fof = bool(_FOF.search(self.text))
         self.etf = bool(_ETF.search(self.text))
         self.debt = bool(_DEBT.search(self.text) or (single and _TICKER_DEBT.search(self.text)))
         self.overseas = bool(_OVERSEAS.search(self.text) or (single and _TICKER_OVERSEAS.search(self.text)))

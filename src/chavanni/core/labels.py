@@ -27,15 +27,6 @@ INSTRUMENT_KIND_LABELS = {
     "fixed_deposit": "Fixed deposit",
     "custom": "Custom asset",
 }
-PRICE_SOURCE_LABELS = {
-    "nse_bhavcopy": "NSE Bhavcopy",
-    "bse_bhavcopy": "BSE Bhavcopy",
-    "amfi_nav": "AMFI NAV",
-    "protean_nps_nav": "Protean NPS NAV",
-    "yahoo_historical": "Yahoo Finance",
-    "yahoo_us": "Yahoo Finance (US)",
-    "manual": "Entered by hand",
-}
 
 
 def _sentence_case(code: str) -> str:

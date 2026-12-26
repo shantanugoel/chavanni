@@ -330,7 +330,7 @@ def test_busy_or_timed_out_child_is_not_reported_as_unknown_file(monkeypatch, er
     with pytest.raises(error_cls):
         file_guidance.inspect_file(b"PK\x03\x04made-up", "a.xlsx")
     with pytest.raises(error_cls):
-        mapped_parser.parse_with_saved_mapping(None, b"PK\x03\x04made-up", "a.xlsx")
+        mapped_parser.parse_with_saved_mapping_or_recipe(None, b"PK\x03\x04made-up", "a.xlsx")
 
 
 def test_status_refusal_offers_column_matching_through_the_api(tmp_path) -> None:

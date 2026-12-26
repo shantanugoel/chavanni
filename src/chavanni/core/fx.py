@@ -328,7 +328,6 @@ def load_fx_store(
     *,
     bases: Collection[str] = SUPPORTED_FX_BASES,
     quote: str = DEFAULT_QUOTE,
-    include_bundled: bool = True,
 ) -> FxRateStore:
     """Load DB FX rates for `bases` merged with the bundled SBI copy."""
     clean_quote = quote.strip().upper()
@@ -361,26 +360,9 @@ def load_fx_store(
                 manual[b][as_of_d] = (rate_val, ref)
             elif src == SOURCE_SBI_TT_BUY:
                 sbi[b][as_of_d] = (rate_val, ref)
-        if include_bundled and clean_quote == DEFAULT_QUOTE and "USD" in clean_bases:
+        if clean_quote == DEFAULT_QUOTE and "USD" in clean_bases:
             bundled["USD"] = load_bundled_sbi_usd_rates()
     return FxRateStore(quote=clean_quote, manual=manual, sbi=sbi, bundled=bundled)
-
-
-def lookup_fx_rate(
-    source_or_conn: FxRateStore | sqlite3.Connection,
-    base: str,
-    target_date: date,
-    *,
-    quote: str = DEFAULT_QUOTE,
-    max_lookback_days: int = MAX_FX_LOOKBACK_DAYS,
-) -> FxRateLookup | None:
-    """Look up the effective `base -> quote` FX rate on `target_date` (up to 7-day carry-back)."""
-    if isinstance(source_or_conn, FxRateStore):
-        return source_or_conn.lookup(
-            base, target_date, quote=quote, max_lookback_days=max_lookback_days
-        )
-    store = load_fx_store(source_or_conn, bases=(base,), quote=quote)
-    return store.lookup(base, target_date, quote=quote, max_lookback_days=max_lookback_days)
 
 
 def has_foreign_trades(

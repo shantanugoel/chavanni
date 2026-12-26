@@ -30,7 +30,6 @@ from chavanni.core.fx import (
     has_foreign_trades,
     load_bundled_sbi_usd_rates,
     load_fx_store,
-    lookup_fx_rate,
     parse_sbi_usd_csv,
     previous_month_end,
     set_manual_fx_rate,
@@ -151,7 +150,7 @@ def test_bundled_sbi_archive_rules_zeros_multi_rate_gaps_and_month_end(
     store = load_fx_store(conn)
 
     # Exact date and 1-7 day lookback inclusive.
-    r_exact = lookup_fx_rate(store, "USD", date(2024, 1, 15))
+    r_exact = store.lookup("USD", date(2024, 1, 15))
     assert r_exact is not None
     assert r_exact.rate == Decimal("82.43")
     assert r_exact.as_of == date(2024, 1, 15)
@@ -163,29 +162,29 @@ def test_bundled_sbi_archive_rules_zeros_multi_rate_gaps_and_month_end(
     assert previous_month_end(date(2024, 3, 10)) == date(2024, 2, 29)
     assert previous_month_end(date(2026, 11, 20)) == date(2026, 10, 31)
 
-    r_dec31 = lookup_fx_rate(store, "USD", previous_month_end(date(2024, 1, 15)))
+    r_dec31 = store.lookup("USD", previous_month_end(date(2024, 1, 15)))
     assert r_dec31 is not None
     assert r_dec31.as_of == date(2023, 12, 30)
     assert r_dec31.rate == Decimal("82.78")
     assert r_dec31.carried_back_days == 1
 
-    r_oct31 = lookup_fx_rate(store, "USD", previous_month_end(date(2026, 11, 20)))
+    r_oct31 = store.lookup("USD", previous_month_end(date(2026, 11, 20)))
     assert r_oct31 is not None
     assert r_oct31.as_of == date(2026, 10, 31)
     assert r_oct31.rate == Decimal("94.36")
 
     # Exact 7-day carry-back succeeds; 8-day gap fails (returns None).
     # In the bundle, 2020-05-12 has a rate and the next non-zero is 2020-06-02.
-    r_day7 = lookup_fx_rate(store, "USD", date(2020, 5, 19))
+    r_day7 = store.lookup("USD", date(2020, 5, 19))
     assert r_day7 is not None and r_day7.as_of == date(2020, 5, 12) and r_day7.carried_back_days == 7
-    assert lookup_fx_rate(store, "USD", date(2020, 5, 20)) is None
-    assert lookup_fx_rate(store, "USD", date(2020, 5, 31)) is None
+    assert store.lookup("USD", date(2020, 5, 20)) is None
+    assert store.lookup("USD", date(2020, 5, 31)) is None
 
     # Count exact gap days between April 2020 and August 2021 (issue #328 notes 41 gap days).
     gap_days: list[date] = []
     cur = date(2020, 4, 1)
     while cur <= date(2021, 8, 31):
-        if lookup_fx_rate(store, "USD", cur) is None:
+        if store.lookup("USD", cur) is None:
             gap_days.append(cur)
         cur += timedelta(days=1)
     assert len(gap_days) == 41
@@ -193,8 +192,8 @@ def test_bundled_sbi_archive_rules_zeros_multi_rate_gaps_and_month_end(
     assert date(2021, 8, 10) in gap_days
 
     # Date before the archive begins (2020-01-06) returns None.
-    assert lookup_fx_rate(store, "USD", date(2020, 1, 5)) is None
-    assert lookup_fx_rate(store, "USD", date(2019, 12, 31)) is None
+    assert store.lookup("USD", date(2020, 1, 5)) is None
+    assert store.lookup("USD", date(2019, 12, 31)) is None
     conn.close()
 
 
@@ -214,10 +213,10 @@ def test_manual_override_precedence_api_and_validation(
     assert resp.json()["source"] == SOURCE_MANUAL
     assert resp.json()["source_label"] == "Entered by you"
 
-    r15 = lookup_fx_rate(conn, "USD", date(2024, 1, 15))
+    r15 = load_fx_store(conn).lookup("USD", date(2024, 1, 15))
     assert r15 is not None and r15.rate == Decimal("83.10") and r15.source == SOURCE_MANUAL
     # On 2024-01-16, SBI published a newer rate, which must win over the older manual rate on 2024-01-15.
-    r16 = lookup_fx_rate(conn, "USD", date(2024, 1, 16))
+    r16 = load_fx_store(conn).lookup("USD", date(2024, 1, 16))
     assert r16 is not None and r16.as_of == date(2024, 1, 16) and r16.source == SOURCE_SBI_BUNDLED
 
     # GET endpoint reports lookup (found & missing) and manual overrides.
@@ -258,7 +257,7 @@ def test_manual_override_precedence_api_and_validation(
     # Removing manual override restores the SBI archive rate.
     d_resp = client.delete("/api/fx-rates/USD/2024-01-15", headers=HDRS)
     assert d_resp.status_code == 200 and d_resp.json()["deleted"] is True
-    r15_after = lookup_fx_rate(conn, "USD", date(2024, 1, 15))
+    r15_after = load_fx_store(conn).lookup("USD", date(2024, 1, 15))
     assert r15_after is not None and r15_after.rate == Decimal("82.43")
     assert r15_after.source == SOURCE_SBI_BUNDLED
     conn.close()
@@ -321,8 +320,8 @@ def test_sync_gates_and_damaged_or_shorter_guards(
     assert len(requests_made) == 1
 
     # Manual rate survived sync and still wins on 2025-01-02; synced SBI wins on 2025-01-03.
-    assert lookup_fx_rate(conn, "USD", date(2025, 1, 2)).rate == Decimal("86.00")
-    r03 = lookup_fx_rate(conn, "USD", date(2025, 1, 3))
+    assert load_fx_store(conn).lookup("USD", date(2025, 1, 2)).rate == Decimal("86.00")
+    r03 = load_fx_store(conn).lookup("USD", date(2025, 1, 3))
     assert r03 is not None and r03.rate == Decimal("85.20") and r03.source == SOURCE_SBI_TT_BUY
 
     # 3. Shorter file -> refused, saved 3 SBI rows kept untouched.
@@ -426,11 +425,11 @@ def test_export_restore_backup_and_data_health_visibility(
         )
     prev = preview_import(dst_conn, usd_zip, "ledger.zip")
     commit_import(dst_conn, dst_cfg, prev, usd_zip)
-    restored_manual = lookup_fx_rate(dst_conn, "USD", date(2020, 5, 31))
+    restored_manual = load_fx_store(dst_conn).lookup("USD", date(2020, 5, 31))
     assert restored_manual is not None
     assert restored_manual.source == SOURCE_MANUAL
     assert restored_manual.rate == Decimal("75.5")
-    restored_sbi = lookup_fx_rate(dst_conn, "USD", date(2024, 1, 15))
+    restored_sbi = load_fx_store(dst_conn).lookup("USD", date(2024, 1, 15))
     assert restored_sbi is not None and restored_sbi.source == SOURCE_SBI_TT_BUY
 
     # Manual FX rate in an otherwise empty DB counts as user data and blocks archive overwrite.
@@ -449,7 +448,7 @@ def test_export_restore_backup_and_data_health_visibility(
     backup_path = tmp_path / "backup.db"
     write_checked_backup(conn, backup_path)
     b_conn = connect_rw(backup_path)
-    b_manual = lookup_fx_rate(b_conn, "USD", date(2020, 5, 31))
+    b_manual = load_fx_store(b_conn).lookup("USD", date(2020, 5, 31))
     assert b_manual is not None and b_manual.source == SOURCE_MANUAL and b_manual.rate == Decimal("75.50")
 
     # Older sync run date never hides a newer bundled copy in latest_feed_data_date.

@@ -463,11 +463,6 @@ def clear_session_cookie(response: Response, config: Config) -> None:
     )
 
 
-def has_passkeys(conn: sqlite3.Connection) -> bool:
-    row = conn.execute("SELECT count(*) FROM webauthn_credentials").fetchone()
-    return int(row[0]) > 0
-
-
 def passkeys_for_rp(
     conn: sqlite3.Connection,
     rp_id: str | None,

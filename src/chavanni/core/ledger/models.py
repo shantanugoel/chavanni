@@ -54,9 +54,6 @@ REFUSED_FOREIGN_DETAIL_MONEY_KEYS: frozenset[str] = frozenset(
 )
 # Indian-only balance/pension/gold-bond instrument kinds that cannot be recorded in a foreign currency.
 INR_ONLY_INSTRUMENT_KINDS: frozenset[str] = frozenset({"epf", "ppf", "nps", "fixed_deposit", "sgb"})
-FOREIGN_DIVIDEND_DETAIL_KEYS: frozenset[str] = frozenset(
-    {"foreign_tax_withheld", "dividend_tax_date", "dividend_tax_country"}
-)
 
 
 def normalize_currency(raw: str | None) -> str:

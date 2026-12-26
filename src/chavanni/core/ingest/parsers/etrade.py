@@ -327,19 +327,13 @@ def _number_repeated_events(events: list[ParsedEvent]) -> list[ParsedEvent]:
     return out
 
 
-def _make_account(
-    *,
-    coverage_start: date | None = None,
-    coverage_end: date | None = None,
-) -> ParsedAccount:
+def _make_account() -> ParsedAccount:
     return ParsedAccount(
         account_key=ETRADE_ACCOUNT_KEY,
         kind=ETRADE_ACCOUNT_KIND,
         institution=ETRADE_INSTITUTION,
         external_id=ETRADE_EXTERNAL_ID,
         detected_pan=None,
-        coverage_start=coverage_start,
-        coverage_end=coverage_end,
     )
 
 

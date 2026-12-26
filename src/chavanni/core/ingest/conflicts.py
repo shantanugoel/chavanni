@@ -186,27 +186,11 @@ def active_ledger_fingerprint(conn: sqlite3.Connection, event_id: int) -> tuple[
     return ledger_fingerprint(row, partners=active_change_partners(conn, row)), row["origin"]
 
 
-def event_matches_ledger_row(
-    ev: ParsedEvent,
-    row: sqlite3.Row,
-    *,
-    instrument_id: int | None,
-    account_id: int | None,
-) -> bool:
-    """Whether an incoming row is the same row (unchanged) as an active ledger row."""
-    if instrument_id is not None and int(row["instrument_id"]) != int(instrument_id):
-        return False
-    if account_id is not None and int(row["account_id"]) != int(account_id):
-        return False
-    return event_fields(ev) == ledger_fields(row)
-
-
 __all__ = [
     "active_change_partners",
     "active_ledger_fingerprint",
     "active_ledger_row",
     "event_fields",
-    "event_matches_ledger_row",
     "incoming_fingerprint",
     "ledger_fields",
     "ledger_fingerprint",

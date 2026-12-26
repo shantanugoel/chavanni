@@ -811,8 +811,8 @@ class _Builder:
             closing_total=_MISSING
             if _vests_missing(self.native, self.full, self.pan, self.last)
             else _sum_figures(r.closing for r in rows),
-            dividends_total=self._payments_total(DIVIDENDS, by_event, rows),
-            proceeds_total=self._payments_total(PROCEEDS, by_event, rows),
+            dividends_total=self._payments_total(DIVIDENDS, by_event),
+            proceeds_total=self._payments_total(PROCEEDS, by_event),
             missing=tuple(self.missing.values()),
             price_instrument_ids=price_ids,
             notes=(*FOREIGN_ASSETS_NOTES, *self._vests_note()),
@@ -928,7 +928,7 @@ class _Builder:
             if doubted:
                 self.lots[key].lost[column] = None
 
-    def _payments_total(self, column: str, by_event, rows: Sequence[ForeignAssetRow]) -> AssetFigure:
+    def _payments_total(self, column: str, by_event) -> AssetFigure:
         """What the person was paid in the year. Known even when its split across lots is not."""
         unusable = any(
             m.kind in ("payment", "sale_price", "by_hand") and column in m.columns

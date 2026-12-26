@@ -1003,8 +1003,6 @@ def sync_us_equity_prices(
     conn: sqlite3.Connection,
     http: httpx.Client | None = None,
     *,
-    only_gaps: bool = False,
-    include_sold_out: bool = False,
     as_of: date | None = None,
     now_utc: datetime | None = None,
     instrument_ids: set[int] | list[int] | tuple[int, ...] | None = None,
@@ -1013,10 +1011,9 @@ def sync_us_equity_prices(
     """Fetch daily and historical EOD USD closes from Yahoo Finance for US equities/ETFs.
 
     - Respects `per_holding_lookups_enabled`: makes zero network requests when off.
-    - Daily sync (`include_sold_out=False`) asks ONLY for open US holdings (including spun-off
+    - Daily sync (no `instrument_ids`) asks ONLY for open US holdings (including spun-off
       demerger children with no direct ledger events) so sold-out positions aren't polled again.
-    - Sold-out shares (only when `include_sold_out=True` or targeted `instrument_ids`) request
-      through today so Yahoo includes later splits for accurate unadjustment, then discard bars
+    - Sold-out shares (only when named in `instrument_ids`) request through today so Yahoo includes later splits for accurate unadjustment, then discard bars
       after the last unit-changing trade date.
     - `refetch_history` asks again from the first trade, to fill single missing days that are too
       short to count as a gap.
@@ -1044,7 +1041,7 @@ def sync_us_equity_prices(
     open_holdings, native_ledger = _open_usd_holdings(conn, as_of=today)
     # Build candidate instrument IDs: open USD holdings always; sold-out only when explicitly asked.
     candidate_ids: set[int] = set(open_holdings)
-    if include_sold_out or allowed is not None:
+    if allowed is not None:
         matter = instruments_that_matter(conn).priced
         unit_ev_marks = ",".join("?" for _ in _UNIT_CHANGING_EVENTS)
         for r in conn.execute(
@@ -1183,12 +1180,8 @@ def sync_us_equity_prices(
             elif not is_open:
                 if not has_gap and us_price_days and max(us_price_days) >= last_unit_trade:
                     continue
-                if only_gaps and not has_gap:
-                    continue
                 start_d = first_trade - timedelta(days=7)
             else:
-                if only_gaps and not has_gap:
-                    continue
                 if has_gap or not us_price_days:
                     start_d = first_trade - timedelta(days=7)
                 else:

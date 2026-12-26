@@ -318,11 +318,6 @@ def _drop_sample_folder(config: Config) -> None:
     shutil.rmtree(sdir)
 
 
-def drop_sample_database(config: Config) -> None:
-    """Delete the sample database and every derived sample file, only when the app made it."""
-    _drop_sample_folder(config)
-
-
 def _sample_is_usable(config: Config) -> bool:
     cfg = sample_config(config)
     if not _sample_marker_ok(cfg.data_dir):
@@ -539,7 +534,7 @@ class DataModeController:
         try:
             if cache is not None:
                 cache.close()
-            drop_sample_database(self.real_config)
+            _drop_sample_folder(self.real_config)
             return "real"
         finally:
             with self._cond:

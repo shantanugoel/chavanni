@@ -110,7 +110,6 @@ class MappingParseContext:
 
     conn: sqlite3.Connection | None = None
     mapping: Mapping[str, Any] | None = None
-    saved_mapping: bool = False
 
 
 _CUT_MARK = " (text cut)"
@@ -2098,28 +2097,6 @@ def parse_with_recipe(
     )
 
 
-def parse_with_saved_mapping(
-    conn: sqlite3.Connection,
-    raw_bytes: bytes,
-    filename: str,
-) -> ParsedStatement | None:
-    """Use the newest saved mapping whose column signature fits this CSV/XLSX file."""
-    from chavanni.core.ingest.models import ChildBusyError, ChildTimeoutError
-
-    try:
-        table = load_table(raw_bytes, filename)
-    except (ChildBusyError, ChildTimeoutError):
-        raise
-    except IngestionError:
-        return None
-    if table.sheet_question or not table.columns:
-        return None
-    row = find_saved_mapping(conn, table.kind, table.columns)
-    if row is None:
-        return None
-    return _parse_table_with_saved_row(conn, table, row)
-
-
 def _has_saved_excel_mapping(conn: sqlite3.Connection) -> bool:
     try:
         row = conn.execute(
@@ -2300,7 +2277,7 @@ def parse(
         data,
         filename or "upload.csv",
         context.mapping,
-        from_saved=bool(context.saved_mapping),
+        from_saved=False,
     )
 
 
@@ -2330,7 +2307,6 @@ __all__ = [
     "load_table",
     "parse_mapped",
     "parse_with_recipe",
-    "parse_with_saved_mapping",
     "parse_with_saved_mapping_or_recipe",
     "save_mapping",
 ]

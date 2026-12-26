@@ -369,13 +369,6 @@ def _row_like_line_offsets(
     return offsets
 
 
-def cell_has_row_like_lines(
-    cell: object, heading_cells: Sequence[object], delimiter: str = ","
-) -> bool:
-    """True when a quoted cell holds a line shaped like a data row with a date or a number."""
-    return bool(_row_like_line_offsets(cell, heading_cells, delimiter))
-
-
 def _short_row_looks_like_merged_data(
     texts: Sequence[str],
     heading_cells: Sequence[object],
@@ -624,7 +617,6 @@ def validate_csv_rows(
 __all__ = [
     "CSV_FIX_HELP",
     "CsvRecord",
-    "cell_has_row_like_lines",
     "heading_column_is_strict",
     "normalize_heading_cell",
     "normalize_heading_cells",

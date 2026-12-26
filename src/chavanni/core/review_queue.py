@@ -2327,7 +2327,6 @@ def approve_review_item(
                     conn,
                     imp_preview,
                     pan_confirmations=stable_choices.get("pan_confirmations") or None,
-                    include_conflicts=bool(stable_choices.get("include_conflicts", False)),
                     conflict_resolutions=conflict_res or None,
                     depository_answers=stable_choices.get("depository_answers") or None,
                     account_overrides=stable_choices.get("account_overrides") or None,

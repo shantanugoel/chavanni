@@ -573,7 +573,7 @@ def test_xlsx_row_reference_like_2e7_is_refused_quickly(tmp_path: Path) -> None:
 def test_excel_with_symbol_heading_is_not_a_zerodha_tradebook_without_its_columns(
     tmp_path: Path,
 ) -> None:
-    from chavanni.core.ingest.file_guidance import is_unknown_file_error
+    from chavanni.core.ingest.file_guidance import UnknownFileError
 
     cfg, conn = t40.setup(tmp_path)
     raw = _xlsx_bytes(
@@ -584,7 +584,7 @@ def test_excel_with_symbol_heading_is_not_a_zerodha_tradebook_without_its_column
     )
     with pytest.raises(IngestionError) as exc:
         t40.preview_import(conn, raw, "generic.xlsx")
-    assert is_unknown_file_error(exc.value), str(exc.value)
+    assert isinstance(exc.value, UnknownFileError), str(exc.value)
     conn.close()
 
 

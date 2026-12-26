@@ -593,7 +593,7 @@ def test_archive_duplicate_link_id_has_its_own_reason(tmp_path: Path):
 
 
 def test_parse_trade_time_table():
-    from chavanni.core.ledger.settlement import parse_trade_time_key, parse_trade_time_seconds
+    from chavanni.core.ledger.settlement import parse_trade_time_key
 
     cases = {
         "09:30": 34200,
@@ -649,11 +649,9 @@ def test_parse_trade_time_table():
     }
     for text, expected_seconds in cases.items():
         key = parse_trade_time_key(text)
-        seconds = parse_trade_time_seconds(text)
         if expected_seconds is None:
-            assert key is None and seconds is None, text
+            assert key is None, text
         elif expected_seconds == int(expected_seconds):
-            assert seconds == int(expected_seconds), (text, seconds)
             assert key == int(expected_seconds) * 1_000_000, (text, key)
         else:
             assert key == int(expected_seconds * 1_000_000), (text, key)

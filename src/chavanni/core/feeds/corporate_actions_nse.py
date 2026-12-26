@@ -347,7 +347,6 @@ def _resolve_and_store_bc_rows(
     source_file: str,
     source_url: str,
     bhavcopy_rows: list[BhavcopyRow] | None = None,
-    in_tx: bool = False,
 ) -> dict[str, int]:
     """Resolve `(symbol, series) -> ISIN` using bundle-date bhavcopy, collapse agreed series, and upsert."""
     by_sym_series: dict[tuple[str, str], BhavcopyRow] = {}
@@ -549,11 +548,8 @@ def _resolve_and_store_bc_rows(
             )
             upserted += 1
 
-    if in_tx:
+    with write_tx(conn):
         _apply()
-    else:
-        with write_tx(conn):
-            _apply()
     return {"rows_upserted": upserted, "rows_resolved": resolved_count}
 
 

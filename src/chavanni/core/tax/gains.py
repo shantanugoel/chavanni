@@ -3230,7 +3230,6 @@ def _classify_position(pos: _Position, rows: tuple[RealizedGainRow, ...]) -> Non
         r.term == "LTCG" and r.section != "112A" and r.gain > ZERO for r in rows
     )
     pos.saw_long_term_loss = any(r.term == "LTCG" and r.gain < ZERO for r in rows)
-    pos.saw_short_term_loss = any(r.term == "STCG" and r.gain < ZERO for r in rows)
     running = ZERO
     minimum = ZERO
     maximum = ZERO
@@ -3341,14 +3340,11 @@ class _Position:
     saw_short_gain: bool = False
     saw_long_non112a_gain: bool = False
     saw_long_term_loss: bool = False
-    saw_short_term_loss: bool = False
     saw_dependent: bool = False
     saw_intraday: bool = False
     saw_unknown_order: bool = False
     gain_room_unknown: bool = False
     loss_chosen: bool = False
-    gain_chosen: bool = False
-    gain_checked: bool = False
     room_at_check: Decimal | None = None
     min_lt112a_gain_per_unit: Decimal | None = None
 
@@ -3445,8 +3441,6 @@ class _TrialEvaluator:
             pos.saw_loss_sale = True
         if total > ZERO:
             pos.saw_gain_sale = True
-        if m.sale_short_gain < ZERO:
-            pos.saw_short_term_loss = True
         if m.sale_long_gain < ZERO:
             pos.saw_long_term_loss = True
         if m.sale_short_gain > ZERO:
@@ -4683,7 +4677,6 @@ def tax_harvesting(
                 if not gains.totals_complete:
                     pos.gain_room_unknown = True
                     continue
-                pos.gain_checked = True
                 pos.room_at_check = state_headroom
             event_id = trial_event_id + len(accepted)
             if not pos.needs_exact:
@@ -4781,8 +4774,6 @@ def tax_harvesting(
             qty, metrics, rows = selected
             if mode == "loss":
                 pos.loss_chosen = True
-            else:
-                pos.gain_chosen = True
             chosen = _ChosenOption(
                 position=pos,
                 mode=mode,

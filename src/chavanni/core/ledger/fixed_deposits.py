@@ -236,9 +236,9 @@ def deposit_identity(name: str, reference: str) -> tuple[str, str]:
 
 
 def create_deposit(
-    conn: sqlite3.Connection, name: str, terms: Mapping[str, str], *, dedup_basis: str | None = None,
+    conn: sqlite3.Connection, name: str, terms: Mapping[str, str],
 ) -> int:
-    details = {**terms, "dedup_basis": dedup_basis or terms.get("dedup_basis") or new_deposit_basis()}
+    details = {**terms, "dedup_basis": terms.get("dedup_basis") or new_deposit_basis()}
     return int(conn.execute(
         "INSERT INTO instruments (kind, name, metadata) VALUES (?, ?, ?)",
         (FIXED_DEPOSIT_KIND, name, json.dumps({"fixed_deposit": details})),

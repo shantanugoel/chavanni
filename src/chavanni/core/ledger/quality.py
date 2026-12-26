@@ -255,15 +255,6 @@ def normalize_demat_id(value: str) -> str:
     return _DEMAT_ID_JUNK_RE.sub("", normalize_dashes(str(value or ""))).upper()
 
 
-def plain_units(value: Decimal) -> str:
-    if value == Decimal("0"):
-        return "0"
-    text = format(value, "f")
-    if "." in text:
-        text = text.rstrip("0").rstrip(".")
-    return text or "0"
-
-
 def statement_display_amount(
     statement_units: Decimal | None, added_units: Decimal, amount: Decimal
 ) -> Decimal:
@@ -560,12 +551,6 @@ def acquisition_facts(
         note = MERGER_NOTE
     elif event_type == "SEGREGATION":
         note = SEGREGATION_COST_NOTE
-    elif event_type == "TRANSFER_IN" and (
-        (zero_amount and not bonus)
-        or detail.get("cdsl_depository_txn")
-        or detail.get("transfer_reason")
-    ):
-        note = TRANSFER_NOTE
     elif event_type == "TRANSFER_IN":
         note = TRANSFER_NOTE
     return AcquisitionFacts(cost_known=cost_known, acquired_known=acquired_known, note=note)
@@ -1722,41 +1707,6 @@ def figure_quality(
         link_path=link_path,
         link_label=link_label,
         groups=groups,
-    )
-
-
-def total_quality(
-    parts,
-    *,
-    figure: str | None = None,
-    figure_known: bool = True,
-    empty: bool = False,
-    empty_note: str | None = None,
-    pan_id: str | None = None,
-    link_path: str | None = None,
-    link_label: str | None = None,
-    cap_unknown: bool = True,
-) -> Quality:
-    """A total takes the worst state of its parts, keeping every reason once with its count/value."""
-    if figure is not None:
-        return figure_quality(
-            figure,
-            parts,
-            figure_known=figure_known,
-            empty=empty,
-            empty_note=empty_note,
-            pan_id=pan_id,
-        )
-    if empty:
-        return empty_quality(empty_note)
-    raw = _collect_reasons(parts)
-    return build_quality(
-        raw,
-        figure_known=figure_known,
-        cap_unknown=cap_unknown,
-        pan_id=pan_id,
-        link_path=link_path,
-        link_label=link_label,
     )
 
 

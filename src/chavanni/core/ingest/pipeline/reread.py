@@ -47,8 +47,8 @@ from chavanni.core.ingest.pipeline.undo import (
 from chavanni.core.ledger.cash import FIXED_DEPOSIT_KIND
 from chavanni.core.ledger.engine import load_ledger, replay_lots
 from chavanni.core.ledger.fixed_deposits import deposit_terms, find_deposit
-from chavanni.core.ledger.quality import plain_units
 from chavanni.core.nps import nps_change_id
+from chavanni.core.number_format import plain_decimal
 from chavanni.core.rounding import without_noise
 from chavanni.core.secrets import mask_pan
 from chavanni.core.statement_files import store_statement
@@ -225,10 +225,10 @@ def _event_sig(row: sqlite3.Row) -> tuple[object, ...]:
         str(row["event_type"]),
         str(row["trade_date"]),
         str(row["settle_date"] or ""),
-        plain_units(Decimal(str(row["quantity"]))),
-        plain_units(Decimal(str(row["price"]))),
-        plain_units(Decimal(str(row["amount"]))),
-        plain_units(Decimal(str(row["fees"]))),
+        plain_decimal(Decimal(str(row["quantity"]))),
+        plain_decimal(Decimal(str(row["price"]))),
+        plain_decimal(Decimal(str(row["amount"]))),
+        plain_decimal(Decimal(str(row["fees"]))),
         str(row["currency"]),
         json.dumps(detail, sort_keys=True, separators=(",", ":"), default=str),
     )
@@ -242,7 +242,7 @@ def _change_id(row: sqlite3.Row) -> str:
 
 
 def _exact(value: Decimal) -> str:
-    return plain_units(without_noise(value))
+    return plain_decimal(without_noise(value))
 
 
 def _ledger_view(conn: sqlite3.Connection) -> _LedgerView:
@@ -320,7 +320,7 @@ def _ledger_view(conn: sqlite3.Connection) -> _LedgerView:
                 "held",
                 str(lot.acq_date),
                 "",
-                plain_units(lot.remaining_units),
+                plain_decimal(lot.remaining_units),
                 _exact(lot.remaining_cost),
                 _exact(lot.remaining_fees),
                 lot.cost_known,
@@ -333,7 +333,7 @@ def _ledger_view(conn: sqlite3.Connection) -> _LedgerView:
                 "sold",
                 str(sold.acq_date),
                 str(sold.sell_date),
-                plain_units(sold.units),
+                plain_decimal(sold.units),
                 _exact(sold.cost_amount),
                 _exact(sold.allocated_acq_fees),
                 _exact(sold.sale_amount),
@@ -350,7 +350,7 @@ def _ledger_view(conn: sqlite3.Connection) -> _LedgerView:
                 "speculative",
                 str(spec.trade_date),
                 "",
-                plain_units(spec.units),
+                plain_decimal(spec.units),
                 _exact(spec.buy_amount),
                 _exact(spec.buy_fees),
                 _exact(spec.buy_stt),
@@ -421,7 +421,7 @@ def _edit_effects(
         by_text = f" (proposed by {proposed_by})" if proposed_by else ""
         message = (
             f"Your edit{by_text} to {instrument} in {account} on {row['trade_date']} "
-            f"(quantity {plain_units(Decimal(str(row['quantity'])))}){ending}"
+            f"(quantity {plain_decimal(Decimal(str(row['quantity'])))}){ending}"
         )
         effects[seq] = LostEdit(kind="edit", instrument=instrument, account=account, message=message)
     return effects
@@ -505,7 +505,7 @@ def _deletions_at_risk(
         by_text = f" (proposed by {proposed_by})" if proposed_by else ""
         message = (
             f"You deleted{by_text} {instrument} in {account} on {row['trade_date']} "
-            f"(quantity {plain_units(Decimal(str(row['quantity'])))}). "
+            f"(quantity {plain_decimal(Decimal(str(row['quantity'])))}). "
             "Reading the file again can bring it back."
         )
         found[message] = LostEdit(
@@ -1109,7 +1109,6 @@ def commit_reread_import(
         conn,
         preview,
         pan_confirmations=merged_confirmations,
-        include_conflicts=include_conflicts,
         conflict_resolutions=merged_resolutions,
         depository_answers=merged_answers,
         account_overrides=effective_overrides,
