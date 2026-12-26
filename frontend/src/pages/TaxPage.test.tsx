@@ -177,11 +177,47 @@ describe("TaxPage foreign shares and dividends", () => {
   it("shows an unknown other-method total as unknown, with how many sales are missing", () => {
     renderPage(false, undefined, {
       foreign_tax: { ...foreign_tax, residency: "yes" },
-      other_method: { short_gain: "0.00", long_gain: null, employee_sales: 0, missing_sales: 1 },
+      other_method: { short_gain: "0.00", long_gain: null, employee_sales: 0, missing_sales: 1, note: "Not known: 1 sale has no figure by this method." },
     });
     const totals = screen.getByTestId("other-method-totals");
     expect(totals.textContent).toMatch(/Long term: —/);
-    expect(totals.textContent).toContain("Not known: 1 sale can't be worked out this way.");
+    expect(totals.textContent).toContain("Not known: 1 sale has no figure by this method.");
+  });
+});
+
+describe("TaxPage sales needing details", () => {
+  const quality = { state: "incomplete", label: "Incomplete", reasons: [], groups: [] };
+  const left_out = {
+    sell_event_id: 1,
+    lot_id: 2,
+    instrument_id: 3,
+    instrument_name: "Example Inc",
+    account_label: "Broker",
+    kind: "equity",
+    units: "10.0000",
+    sell_date: "2025-03-03",
+    actual_cost: "123645.00",
+    sale_consideration: "198440.00",
+    gain: "74795.00",
+    status: "work_this_out_by_hand",
+    rules: [],
+    assumptions: [],
+    quality,
+  };
+  const withRow = (extra: object) =>
+    renderPage(false, undefined, {
+      incomplete_rows: [{ ...left_out, ...extra }],
+    } as unknown as Partial<GainsResponse>);
+
+  it("shows the API's note on rupee figures that aren't tax figures", () => {
+    withRow({ figures_note: "They aren't tax figures." });
+    expect(screen.getByText("They aren't tax figures.")).toBeTruthy();
+  });
+
+  it("adds no note when the API sends none", () => {
+    withRow({});
+    expect(screen.getByText("Example Inc")).toBeTruthy();
+    expect(screen.queryByText(/tax figures/)).toBeNull();
   });
 });
 

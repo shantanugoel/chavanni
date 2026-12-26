@@ -16,8 +16,6 @@ type RecentEventDto = components["schemas"]["RecentEventDto"];
 
 const OTHER_METHOD = "Foreign-currency gain at the sale's rate";
 
-const sales = (n: number) => `${n} sale${n === 1 ? "" : "s"}`;
-
 /** The disclaimer, the yearly residency question, and foreign gains by the other method. */
 export const ForeignTaxPanel: React.FC<{
   status: ForeignTaxDto;
@@ -99,16 +97,7 @@ export const ForeignTaxPanel: React.FC<{
               <Money value={otherMethod.long_gain} privacy={privacy} decimals={2} signed />
             </span>
           </div>
-          {otherMethod.employee_sales > 0 && (
-            <p className="text-ink-muted">
-              Includes {sales(otherMethod.employee_sales)} of employee shares at the same rupee cost.
-            </p>
-          )}
-          {otherMethod.missing_sales > 0 && (
-            <p className="text-ink-muted">
-              Not known: {sales(otherMethod.missing_sales)} can&apos;t be worked out this way.
-            </p>
-          )}
+          {otherMethod.note && <p className="text-ink-muted">{otherMethod.note}</p>}
         </div>
       )}
     </Card>
@@ -144,7 +133,15 @@ export const ForeignGainDetails: React.FC<{ foreign: ForeignGainDto; privacy: bo
       <dt className="text-ink-muted">Cost</dt>
       <dd>
         {foreign.native_cost === null ? (
-          "Rupee value used for salary tax"
+          <>
+            Rupee value used for salary tax
+            {foreign.purchase_rate && (
+              <>
+                , and {native(foreign.native_purchase_fees)} fees ·{" "}
+                <RateUsed rate={foreign.purchase_rate} currency={foreign.currency} />
+              </>
+            )}
+          </>
         ) : (
           <>
             {native(foreign.native_cost)} ·{" "}

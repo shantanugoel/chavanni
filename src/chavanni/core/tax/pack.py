@@ -63,13 +63,13 @@ from chavanni.core.tax.foreign import (
     COST_AT_MARKET_RATE,
     FOREIGN_TAX_DISCLAIMER,
     NO_FOREIGN_TAX_CREDIT_NOTE,
-    OtherMethodTotals,
 )
 from chavanni.core.tax.gains import (
     MERGER_FRACTION_NOTE,
     SPECULATIVE_NOTE,
     GainSectionTotal,
     GainsReport,
+    IncompleteGainRow,
     RealizedGainRow,
     _csv_safe,
     _row_status,
@@ -268,7 +268,7 @@ def missing_items(
                 amount=row.sale_consideration,
                 what_to_enter=_what_to_enter_for_row(row),
                 status=row.status,
-                detail=mask_pans_in_text(row.note) if row.note else None,
+                detail=mask_pans_in_text(_left_out_note(row)) or None,
             )
         )
     # A complete row whose 31-Jan-2018 value is missing is still counted (without the step-up),
@@ -1347,6 +1347,10 @@ def _build_epf_interest_csv(income: IncomeReport, complete: bool, missing_count:
     )
 
 
+def _left_out_note(row: IncompleteGainRow) -> str:
+    return " ".join(filter(None, (row.note, row.figures_note)))
+
+
 def _build_sales_left_out_csv(gains: GainsReport, complete: bool, missing_count: int) -> str:
     header = [
         "PAN",
@@ -1409,7 +1413,7 @@ def _build_sales_left_out_csv(gains: GainsReport, complete: bool, missing_count:
                 _text(_status_label_for_row(r)),
                 _text("; ".join(r.reasons)),
                 _text(_what_to_enter_for_row(r)),
-                _text(r.note or ""),
+                _text(_left_out_note(r)),
             ]
         )
     return _csv_text(
@@ -1449,6 +1453,7 @@ def _build_foreign_sales_csv(gains: GainsReport, complete: bool, missing_count: 
         "Sale Date",
         "Currency",
         "Cost (Currency)",
+        "Purchase Fees (Currency)",
         "Purchase Rate",
         "Purchase Rate Date",
         "Purchase Rate For",
@@ -1474,7 +1479,6 @@ def _build_foreign_sales_csv(gains: GainsReport, complete: bool, missing_count: 
         f = r.foreign
         if f is None:
             continue
-        rupee_cost = f.cost_basis == EMPLOYEE_COST_EMPLOYER_VALUE
         rows.append(
             [
                 _text(gains.pan),
@@ -1488,10 +1492,15 @@ def _build_foreign_sales_csv(gains: GainsReport, complete: bool, missing_count: 
                 _date(r.acq_date),
                 _date(r.sell_date),
                 _text(f.currency),
-                "not applicable" if rupee_cost else _money(f.native_cost),
+                (
+                    "not applicable"
+                    if f.cost_basis == EMPLOYEE_COST_EMPLOYER_VALUE
+                    else _money(f.native_cost)
+                ),
+                _money(f.native_purchase_fees),
                 *(
                     ["not applicable"] * 3
-                    if rupee_cost
+                    if f.purchase_rate is None and f.native_purchase_fees == ZERO
                     else _fx_text(f.purchase_rate, f.purchase_rate_date, f.purchase_rate_for)
                 ),
                 _money(r.cost_of_acquisition),
@@ -1532,7 +1541,7 @@ def _build_foreign_sales_csv(gains: GainsReport, complete: bool, missing_count: 
         rule_ids=_rule_ids_gains(gains, rows=[r for r in gains.rows if r.foreign is not None]),
         extra_comments=[
             FOREIGN_TAX_DISCLAIMER,
-            *([f"Other method totals: {note}"] if (note := other and _other_method_note(other)) else []),
+            *([f"Other method totals: {other.note_naming_sales}"] if other and other.note else []),
         ],
     )
 
@@ -1602,7 +1611,9 @@ def _build_foreign_dividends_csv(income: IncomeReport, complete: bool, missing_c
     )
 
 
-def _foreign_gain_total(gains: GainsReport, term: str) -> Decimal:
+def _foreign_gain_total(gains: GainsReport, term: str) -> Decimal | None:
+    if any(r.incomplete_foreign for r in gains.incomplete_rows):
+        return None
     return sum(
         (
             r.gain
@@ -1611,17 +1622,6 @@ def _foreign_gain_total(gains: GainsReport, term: str) -> Decimal:
         ),
         ZERO,
     )
-
-
-def _other_method_note(other: OtherMethodTotals) -> str:
-    notes = []
-    if other.employee_sales:
-        n = other.employee_sales
-        notes.append(f"Includes {n} employee share sale{'' if n == 1 else 's'} at the same rupee cost.")
-    if other.missing_sales:
-        n = other.missing_sales
-        notes.append(f"Not known: {n} sale{'' if n == 1 else 's'} can't be worked out this way.")
-    return " ".join(notes)
 
 
 def _foreign_summary_body(
@@ -1647,7 +1647,7 @@ def _foreign_summary_body(
                 numeric={1, 2},
             )
             + "<p class=\"note\">Not verified. Only the first method is in the totals and the "
-            f"estimated tax. {esc(_other_method_note(other))}</p>"
+            f"estimated tax. {esc(mask_pans_in_text(other.note_naming_sales))}</p>"
         )
     if sales:
         parts.append(
@@ -2567,7 +2567,7 @@ def _summary_html(
             _html_money(r.actual_cost),
             _status_label_for_row(r),
             _what_to_enter_for_row(r),
-            without_rule_refs(r.note or ""),
+            without_rule_refs(_left_out_note(r)),
         ]
         for r in gains.incomplete_rows
     ]

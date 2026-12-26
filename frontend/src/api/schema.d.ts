@@ -5552,6 +5552,11 @@ export interface components {
              * @description Null when the cost is a rupee figure.
              */
             native_cost: string | null;
+            /**
+             * Native Purchase Fees
+             * @description Purchase fees, part of native_cost if set.
+             */
+            native_purchase_fees: string | null;
             /** Native Sale */
             native_sale: string;
             /** Native Sale Fees */
@@ -6835,6 +6840,11 @@ export interface components {
              * @description Gain when both cost and sale amount are known (a custom asset sale left out for tax).
              */
             gain?: string | null;
+            /**
+             * Figures Note
+             * @description Which exchange rate is behind the rupee figures, when they aren't tax figures.
+             */
+            figures_note?: string | null;
             /** Transfer Expenses */
             transfer_expenses: string;
             /** Stt */
@@ -8056,6 +8066,11 @@ export interface components {
              * @description Sales with no figure by this method; the totals are then null.
              */
             missing_sales: number;
+            /**
+             * Note
+             * @description What the totals cover and what is missing; empty when they cover all.
+             */
+            note: string;
         };
         /** OverlapCellDto */
         OverlapCellDto: {

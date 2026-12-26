@@ -1732,6 +1732,7 @@ class ForeignGainDto(BaseModel):
         description="market_rate | employer_value | month_end_fallback (needs the employer's value)"
     )
     native_cost: str | None = Field(description="Null when the cost is a rupee figure.")
+    native_purchase_fees: str | None = Field(description="Purchase fees, part of native_cost if set.")
     native_sale: str
     native_sale_fees: str
     purchase_rate: ExchangeRateUsedDto | None
@@ -1763,6 +1764,7 @@ class OtherMethodDto(BaseModel):
     long_gain: str | None
     employee_sales: int = Field(description="Employee share sales, counted at the same rupee cost.")
     missing_sales: int = Field(description="Sales with no figure by this method; the totals are then null.")
+    note: str = Field(description="What the totals cover and what is missing; empty when they cover all.")
 
 
 class ForeignDividendDto(BaseModel):
@@ -1921,6 +1923,11 @@ class IncompleteGainRowDto(BaseModel):
         default=None,
         exclude_if=lambda value: value is None,
         description="Gain when both cost and sale amount are known (a custom asset sale left out for tax).",
+    )
+    figures_note: str | None = Field(
+        default=None,
+        exclude_if=lambda value: value is None,
+        description="Which exchange rate is behind the rupee figures, when they aren't tax figures.",
     )
     transfer_expenses: str
     stt: str

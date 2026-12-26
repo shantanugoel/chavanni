@@ -151,6 +151,9 @@ export const TaxIncompleteSection: React.FC<{
                   {r.quality_note && (
                     <p className="text-sm leading-snug text-ink">{plainTaxNote(r.quality_note)}</p>
                   )}
+                  {r.figures_note && (
+                    <p className="text-sm leading-snug text-ink-muted">{r.figures_note}</p>
+                  )}
                   {open && r.lot_event && r.needs_employer_value && (
                     <EmployerValueForm
                       event={r.lot_event}

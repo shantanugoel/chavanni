@@ -820,6 +820,53 @@ describe("ManualEventPanel foreign currency and dividend fields", () => {
   });
 });
 
+describe("ManualEventPanel employee purchase", () => {
+  it("sends the employer's rupee value with a foreign purchase and never with a rupee one", async () => {
+    const onAddManualEvent = vi.fn(async () => ({}));
+    render(
+      <ManualEventPanel
+        open
+        pans={pans}
+        accounts={[]}
+        onClose={vi.fn()}
+        onAddManualEvent={onAddManualEvent}
+      />
+    );
+    const fill = () => {
+      fireEvent.change(screen.getByLabelText("Instrument name"), { target: { value: "Acme Corp" } });
+      fireEvent.change(screen.getByLabelText("Quantity"), { target: { value: "20" } });
+      fireEvent.change(screen.getByLabelText("Price / NAV"), { target: { value: "85" } });
+    };
+    expect(screen.queryByLabelText(/Full market value per share/)).toBeNull();
+    fireEvent.change(screen.getByLabelText("Currency"), { target: { value: "USD" } });
+    fill();
+    fireEvent.change(screen.getByLabelText(/Full market value per share/), {
+      target: { value: "8620" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Save transaction" }));
+    await waitFor(() => expect(onAddManualEvent).toHaveBeenCalledTimes(1));
+    const sent = (n: number) =>
+      (onAddManualEvent.mock.calls[n] as unknown as [Record<string, unknown>])[0];
+    expect(sent(0)).toMatchObject({
+      event_type: "BUY",
+      currency: "USD",
+      quantity: "20",
+      price: "85",
+      employer_tax_inr_per_share: "8620",
+    });
+
+    // The next purchase must not inherit the last one's value.
+    const next = screen.getByLabelText(/Full market value per share/) as HTMLInputElement;
+    expect(next.value).toBe("");
+    fireEvent.change(next, { target: { value: "8620" } });
+    fireEvent.change(screen.getByLabelText("Currency"), { target: { value: "INR" } });
+    fill();
+    fireEvent.click(screen.getByRole("button", { name: "Save transaction" }));
+    await waitFor(() => expect(onAddManualEvent).toHaveBeenCalledTimes(2));
+    expect(sent(1)).not.toHaveProperty("employer_tax_inr_per_share");
+  });
+});
+
 describe("ManualEventPanel RSU vest form", () => {
   it("submits net-share withheld and sell-to-cover USD RSU vests without JS-computed amount", async () => {
     const onAddManualEvent = vi.fn(async () => ({}));

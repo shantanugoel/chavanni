@@ -85,6 +85,7 @@ test("foreign sales are left out until residency and share kind are answered, th
   const panel = page.getByRole("region", { name: "Foreign shares and dividends" });
   await expect(panel).toContainText("Best effort, not verified.");
   await expect(panel).toContainText("left out until you answer");
+  await expect(page.getByText(/exchange rate on each trade day\. They aren't tax figures/)).toHaveCount(2);
   await checkLooks(page, "1-residency-question", issues);
   await panel.getByRole("button", { name: "Yes" }).click();
   await expect(panel.getByRole("button", { name: "Yes" })).toHaveAttribute("aria-pressed", "true");

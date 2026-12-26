@@ -40,6 +40,7 @@ from chavanni.core.ledger.isin_history import link_resolution
 from chavanni.core.ledger.models import (
     CONVERTED_DETAIL_MONEY_KEYS,
     EMPLOYEE_COST_EMPLOYER_VALUE,
+    EMPLOYEE_COST_MONTH_END,
     EMPLOYEE_COST_UNKNOWN,
     HUNDRED,
     LEDGER_BASIS_BOOK,
@@ -156,6 +157,7 @@ from chavanni.core.ledger.settlement import (
 from chavanni.core.number_format import plain_decimal as _plain_decimal_text
 from chavanni.core.rounding import to_paisa
 from chavanni.core.rsu import (
+    ESPP_MARKET_VALUE_KEY,
     ESPP_VALUE_NEEDED_NOTE,
     RSU_EMPLOYER_TAX_INR_KEY,
     UNMATCHED_REASON_VEST_AFTER_COVER,
@@ -514,6 +516,7 @@ def _convert_event_to_inr(
             parsed = _parse_detail_money(raw_detail.get(key))
             if parsed is not None and parsed != ZERO:
                 detail_money[key] = parsed
+    price, amount = ev.price, ev.amount
     has_money = (
         ev.amount != ZERO
         or ev.fees != ZERO
@@ -526,6 +529,13 @@ def _convert_event_to_inr(
         employee_cost = employee_cost_basis(ev.event_type, raw_detail)
         if employee_cost == EMPLOYEE_COST_EMPLOYER_VALUE:
             return _employer_valued_event(ev, orig_ccy, raw_detail, fx_store)
+        if employee_cost == EMPLOYEE_COST_MONTH_END and ev.event_type == "BUY":
+            # An edit may put the price paid in `price`; the cost is still the market value.
+            price = Decimal(str(raw_detail[ESPP_MARKET_VALUE_KEY]))
+            amount = price * abs(ev.quantity)
+            has_money = True
+        # A sale for nothing still has a rate, which the other method and the pack show.
+        has_money = has_money or ev.event_type in ("SELL", "REDEMPTION", "SWITCH_OUT")
     if not has_money:
         return replace(
             ev,
@@ -587,8 +597,8 @@ def _convert_event_to_inr(
         converted_detail[key] = format(val * fx.rate, "f")
     return replace(
         ev,
-        price=ev.price * fx.rate,
-        amount=ev.amount * fx.rate,
+        price=price * fx.rate,
+        amount=amount * fx.rate,
         fees=ev.fees * fx.rate,
         currency="INR",
         detail=converted_detail,
@@ -1617,6 +1627,12 @@ def load_ledger(
         fx_store=fx_store,
         has_foreign_currency=has_foreign_currency,
         tax_residency=load_tax_residency(conn) if has_foreign_currency else {},
+        employer_share_ids=frozenset(
+            ev.instrument_id
+            for ev in live_events
+            if has_foreign_currency
+            and employee_cost_basis(ev.event_type, ev.detail) is not None
+        ),
         per_holding_lookups_enabled=lookups_enabled,
     )
     # For a linked share the holding panel's value belongs to the ISIN it had on 31 Jan 2018.
@@ -1783,8 +1799,10 @@ def event_facts(_ledger: Ledger, ev: LedgerEvent) -> AcquisitionFacts:
             )
     raw_detail = ev.raw_detail
     base = acquisition_facts(ev.event_type, raw_detail, ev.raw_amount, ev.raw_fees)
-    if ev.employee_cost == EMPLOYEE_COST_EMPLOYER_VALUE:
-        # The employer's rupee value is the cost, also when the statement gave none.
+    if ev.employee_cost == EMPLOYEE_COST_EMPLOYER_VALUE or (
+        ev.employee_cost == EMPLOYEE_COST_MONTH_END and ev.event_type == "BUY"
+    ):
+        # The employer's or market value is the cost, also when the statement gave no amount.
         base = AcquisitionFacts(
             cost_known=True, acquired_known=base.acquired_known, note=base.note
         )

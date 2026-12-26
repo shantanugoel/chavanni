@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import type { components } from "../../api/schema";
 import { HoldingDetailSummary } from "./HoldingDetailSummary";
@@ -219,5 +219,46 @@ describe("HoldingDetailSummary", () => {
     );
     expect((screen.getByLabelText("Price date") as HTMLInputElement).value).not.toBe("2025-01-10");
     expect((screen.getByLabelText("Closing price ($)") as HTMLInputElement).value).toBe("");
+  });
+
+  it("saves whether a foreign holding is a company share, and asks nothing for others", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response("[]", { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+    const changed = vi.fn(async () => {});
+    const summary = (foreign_company_share?: string) => (
+      <HoldingDetailSummary
+        detail={{ ...detail(null), foreign_company_share } as Detail}
+        privacy={false}
+        isSoldOut={false}
+        unmatchedSales={[]}
+        fmvMissingDetail={false}
+        taxClassRef={{ current: null }}
+        fmvRef={{ current: null }}
+        fmvEditSignal={0}
+        onSgbDetailsChanged={vi.fn(async () => {})}
+        onTaxClassChanged={changed}
+        onFmvChanged={vi.fn(async () => {})}
+        onQuickAddTransaction={vi.fn()}
+      />
+    );
+    try {
+      const { rerender } = render(summary());
+      expect(screen.queryByText("Company share, or ETF or fund?")).toBeNull();
+      rerender(summary("unknown"));
+      const fund = screen.getByRole("button", { name: "ETF or fund" });
+      expect(fund.getAttribute("aria-pressed")).toBe("false");
+      fireEvent.click(fund);
+      await waitFor(() => expect(changed).toHaveBeenCalledTimes(1));
+      const [url, init] = fetchMock.mock.calls[0];
+      expect(url).toBe("/api/instruments/company-share/batch");
+      expect(init.method).toBe("PUT");
+      expect(JSON.parse(init.body)).toEqual({ answers: [{ instrument_id: 1, company_share: false }] });
+      rerender(summary("fund"));
+      expect(
+        screen.getByRole("button", { name: "ETF or fund" }).getAttribute("aria-pressed")
+      ).toBe("true");
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

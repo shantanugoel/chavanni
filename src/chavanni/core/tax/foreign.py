@@ -11,9 +11,10 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal, InvalidOperation
+from typing import TYPE_CHECKING
 
 from chavanni.core.fx import FxRateLookup, previous_month_end
-from chavanni.core.ledger.engine import events_for_instrument, fy_bounds
+from chavanni.core.ledger.engine import fy_bounds
 from chavanni.core.ledger.models import (
     EMPLOYEE_COST_EMPLOYER_VALUE,
     ZERO,
@@ -32,9 +33,12 @@ from chavanni.core.ledger.quality import (
 )
 from chavanni.core.number_format import format_inr
 from chavanni.core.rounding import to_paisa
-from chavanni.core.rsu import ESPP_PRICE_PAID_KEY, employee_cost_basis
+from chavanni.core.rsu import ESPP_PRICE_PAID_KEY
 from chavanni.core.tax.fund_class import company_share_answer
 from chavanni.core.tax.rules import BUDGET_2024_CUTOFF, classify_foreign_share
+
+if TYPE_CHECKING:
+    from chavanni.core.tax.gains import IncompleteGainRow, RealizedGainRow
 
 FOREIGN_TAX_DISCLAIMER = (
     "Best effort, not verified. Tax rules don't clearly say which exchange rate to use for what "
@@ -58,6 +62,9 @@ EMPLOYER_VALUE_NEEDED_NOTE = (
     "Not verified: the cost is the market value on the vest or purchase date at the month-end "
     "rate. Enter the rupee value per share your employer used for salary tax."
 )
+TRADE_DAY_FIGURES_NOTE = (
+    "These rupee figures use the exchange rate on each trade day. They aren't tax figures."
+)
 SAME_DAY_LOSS_NOTE = (
     "Not verified: these shares were bought and sold on the same day, so this loss is not set off."
 )
@@ -78,7 +85,9 @@ class ForeignGainDetail:
     cost_basis: str  # market_rate | employer_value | month_end_fallback
     # The purchase or vest that gave the cost, to enter the employer's value on.
     origin_event_id: int | None
+    # Native figures and the other gain stay unrounded: a slice is a share of whole rupee paise.
     native_cost: Decimal | None  # with purchase fees; None when the cost is a rupee figure
+    native_purchase_fees: Decimal | None
     native_sale: Decimal
     native_sale_fees: Decimal
     purchase_rate: Decimal | None
@@ -106,7 +115,42 @@ class OtherMethodTotals:
     long_gain: Decimal | None
     # Employee shares keep their rupee cost in both methods.
     employee_sales: int
-    missing_sales: int
+    # "<share> sold on <date>" of each sale with no figure by this method.
+    missing: tuple[str, ...] = ()
+    by_hand_sales: int = 0
+
+    @property
+    def missing_sales(self) -> int:
+        return len(self.missing)
+
+    @property
+    def note(self) -> str:
+        n = self.missing_sales
+        return self._note(f"{n} {_plural(n)}")
+
+    @property
+    def note_naming_sales(self) -> str:
+        return self._note(", ".join(self.missing))
+
+    def _note(self, missing: str) -> str:
+        notes = []
+        if self.employee_sales:
+            n = self.employee_sales
+            notes.append(f"Includes {n} employee share {_plural(n)} at the same rupee cost.")
+        if self.missing:
+            verb = "has" if self.missing_sales == 1 else "have"
+            notes.append(f"Not known: {missing} {verb} no figure by this method.")
+        if self.by_hand_sales:
+            n = self.by_hand_sales
+            notes.append(
+                f"Covers worked-out sales only; {n} {_plural(n)} {'is' if n == 1 else 'are'} left to "
+                "work out by hand."
+            )
+        return " ".join(notes)
+
+
+def _plural(n: int) -> str:
+    return "sale" if n == 1 else "sales"
 
 
 @dataclass(frozen=True, slots=True)
@@ -124,19 +168,15 @@ def is_foreign_currency(inst: Instrument | None) -> bool:
 def is_foreign_company_share(ledger: Ledger, inst: Instrument) -> bool | None:
     """True for a company share, False for an ETF or fund, None when not known.
 
-    A stored kind of "equity" proves nothing: imports use it when a file names no kind.
+    A stored kind of "equity" proves nothing: imports use it when a file names no kind. A share
+    anyone got from an employer is a company share.
     """
     answer = company_share_answer(inst.metadata)
     if answer is not None:
         return answer
     if inst.effective_kind in ("etf", "mutual_fund"):
         return False
-    if any(
-        employee_cost_basis(ev.event_type, ev.raw_detail) is not None
-        for ev in events_for_instrument(ledger, inst.id)
-    ):
-        return True
-    return None
+    return True if inst.id in ledger.employer_share_ids else None
 
 
 def foreign_company_share_status(ledger: Ledger, inst: Instrument | None) -> str | None:
@@ -224,23 +264,25 @@ def _employer_value_warning(origin: LedgerEvent | None) -> str | None:
 def foreign_gain_detail(
     m: ClosedLotMatch, *, currency: str, origin: LedgerEvent | None, sale: LedgerEvent
 ) -> ForeignGainDetail:
-    """The dollar figures behind one tax-basis FIFO slice, and its gain by the other method.
-
-    Slices are kept in whole paise, so each native figure is taken back to whole cents.
-    """
+    """The dollar figures behind one tax-basis FIFO slice, and its gain by the other method."""
     if sale.fx_rate is None or sale.fx_date is None or sale.fx_requested_date is None:
         raise ValueError("A worked-out foreign sale needs its exchange rate.")
     cost_basis = (origin.employee_cost if origin is not None else None) or COST_AT_MARKET_RATE
     rupee_cost = m.cost_amount + m.allocated_acq_fees
-    purchase = origin if origin is not None and origin.fx_rate is not None else None
-    native_cost: Decimal | None = None
-    if cost_basis != EMPLOYEE_COST_EMPLOYER_VALUE:
-        if rupee_cost == ZERO:
-            native_cost = ZERO
-        elif purchase is not None and purchase.fx_rate is not None:
-            native_cost = to_paisa(rupee_cost / purchase.fx_rate)
-    native_sale = to_paisa(m.sale_amount / sale.fx_rate)
-    native_fees = to_paisa(m.allocated_sell_fees / sale.fx_rate)
+    employer_valued = cost_basis == EMPLOYEE_COST_EMPLOYER_VALUE
+    # A rate is shown only when it turned something into rupees.
+    converted = m.allocated_acq_fees if employer_valued else rupee_cost
+    purchase = origin if origin is not None and converted != ZERO else None
+    purchase_rate = purchase.fx_rate if purchase is not None else None
+
+    def native(rupees: Decimal) -> Decimal | None:
+        if rupees == ZERO:
+            return ZERO
+        return rupees / purchase_rate if purchase_rate is not None else None
+
+    native_cost = None if employer_valued else native(rupee_cost)
+    native_sale = m.sale_amount / sale.fx_rate
+    native_fees = m.allocated_sell_fees / sale.fx_rate
 
     other_gain: Decimal | None = None
     other_term: str | None = None
@@ -252,11 +294,11 @@ def foreign_gain_detail(
         other_note = OTHER_METHOD_RATE_NOTE
     else:
         other_note = None
-        other_gain = to_paisa((native_sale - native_fees - native_cost) * sale.fx_rate)
+        other_gain = (native_sale - native_fees - native_cost) * sale.fx_rate
         other_term = classify_foreign_share(
             acq_date=m.acq_date,
             sell_date=m.sell_date,
-            gain=other_gain > ZERO,
+            gain=to_paisa(other_gain) > ZERO,
             split_date=m.split_date,
         ).term
     return ForeignGainDetail(
@@ -264,9 +306,10 @@ def foreign_gain_detail(
         cost_basis=cost_basis,
         origin_event_id=origin.id if origin is not None else None,
         native_cost=native_cost,
+        native_purchase_fees=native(m.allocated_acq_fees),
         native_sale=native_sale,
         native_sale_fees=native_fees,
-        purchase_rate=purchase.fx_rate if purchase is not None else None,
+        purchase_rate=purchase_rate,
         purchase_rate_date=purchase.fx_date if purchase is not None else None,
         purchase_rate_for=purchase.fx_requested_date if purchase is not None else None,
         sale_rate=sale.fx_rate,
@@ -280,35 +323,51 @@ def foreign_gain_detail(
 
 
 def other_method_totals(
-    rows: Iterable[tuple[ForeignGainDetail, Decimal, str, int, bool]],
+    rows: Iterable[RealizedGainRow], incomplete: Iterable[IncompleteGainRow]
 ) -> OtherMethodTotals | None:
-    """Totals of `(detail, gain, term, sale id, held out)` rows; None without any foreign sale.
+    """Totals of the person's foreign sales; None when none is due to be worked out.
 
     An employee share's cost is a rupee figure, so its gain is the same under both methods. A
-    held-out loss is not set off in either.
+    held-out loss is not set off in either. A sale with anything missing makes both totals
+    unknown; one left to work out by hand is only counted.
     """
     totals = {"STCG": ZERO, "LTCG": ZERO}
     employee: set[int] = set()
-    missing: set[int] = set()
+    missing: dict[int, str] = {}
+    by_hand: set[int] = set()
     seen = False
-    for detail, gain, term, sale_id, held_out in rows:
+
+    def add_missing(r: RealizedGainRow | IncompleteGainRow) -> None:
+        missing[r.sell_event_id] = f"{r.instrument_name} sold on {r.sell_date.isoformat()}"
+
+    for r in rows:
+        detail = r.foreign
+        if detail is None:
+            continue
         seen = True
-        if held_out:
+        if r.loss_not_set_off:
             continue
         if detail.cost_basis != COST_AT_MARKET_RATE:
-            employee.add(sale_id)
-            totals[term] += gain
+            employee.add(r.sell_event_id)
+            totals[r.term] += r.gain
         elif detail.other_gain is None or detail.other_term is None:
-            missing.add(sale_id)
+            add_missing(r)
         else:
             totals[detail.other_term] += detail.other_gain
+    for left_out in incomplete:
+        if left_out.incomplete_foreign:
+            seen = True
+            add_missing(left_out)
+        elif left_out.foreign:
+            by_hand.add(left_out.sell_event_id)
     if not seen:
         return None
     return OtherMethodTotals(
         short_gain=None if missing else to_paisa(totals["STCG"]),
         long_gain=None if missing else to_paisa(totals["LTCG"]),
         employee_sales=len(employee),
-        missing_sales=len(missing),
+        missing=tuple(missing.values()),
+        by_hand_sales=len(by_hand),
     )
 
 
@@ -437,6 +496,7 @@ def foreign_gain_payload(detail: ForeignGainDetail) -> dict[str, object]:
         "currency": detail.currency,
         "cost_basis": detail.cost_basis,
         "native_cost": _amount(detail.native_cost),
+        "native_purchase_fees": _amount(detail.native_purchase_fees),
         "native_sale": _amount(detail.native_sale),
         "native_sale_fees": _amount(detail.native_sale_fees),
         "purchase_rate": _rate_payload(
@@ -457,6 +517,7 @@ def other_method_payload(totals: OtherMethodTotals) -> dict[str, object]:
         "long_gain": _amount(totals.long_gain),
         "employee_sales": totals.employee_sales,
         "missing_sales": totals.missing_sales,
+        "note": totals.note,
     }
 
 

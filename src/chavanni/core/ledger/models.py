@@ -1055,6 +1055,9 @@ class Ledger:
     # (PAN, tax year) -> resident and ordinarily resident. Unanswered years are absent; loaded only
     # with foreign currency, the only thing the answer affects.
     tax_residency: dict[tuple[str, str], bool] = field(default_factory=dict)
+    # Shares anyone in the ledger got from an employer (RSU or ESPP). A fact about the share, so a
+    # copy limited to some PANs keeps it.
+    employer_share_ids: frozenset[int] = frozenset()
     per_holding_lookups_enabled: bool = True
 
     @property

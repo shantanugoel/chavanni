@@ -392,6 +392,60 @@ def test_espp_with_no_market_value_is_left_out_until_the_employers_value(
     assert kept["plan_type"] == "ESPP"
 
 
+def test_espp_purchase_added_by_hand_uses_the_employers_value(book: Book) -> None:
+    client = book.client()
+    base = {
+        "pan": PAN_A,
+        "kind": "equity",
+        "currency": "USD",
+        "name": "Example Inc",
+        "ticker": "EXMP",
+        "quantity": "20",
+        "fees": "0",
+    }
+    for extra in (
+        {
+            "event_type": "BUY",
+            "trade_date": "2025-02-20",
+            "price": "85",
+            "amount": "1700",
+            "employer_tax_inr_per_share": "8620",
+        },
+        {"event_type": "SELL", "trade_date": "2026-11-16", "price": "120", "amount": "2400"},
+    ):
+        added = client.post("/api/manual-events", json={**base, **extra}, headers=HDRS)
+        assert added.status_code == 200, added.text
+    book.resident()
+    [row] = book.gains().rows
+    assert row.cost_of_acquisition == Decimal("172400.00")
+    refused = client.post(
+        "/api/manual-events",
+        json={
+            **base,
+            "currency": "INR",
+            "name": "Indian Ltd",
+            "ticker": "INDL",
+            "event_type": "BUY",
+            "trade_date": "2025-02-20",
+            "price": "85",
+            "amount": "1700",
+            "employer_tax_inr_per_share": "8620",
+        },
+        headers=HDRS,
+    )
+    assert refused.status_code in (400, 422) and "foreign currency" in refused.text
+
+
+def test_vest_cost_follows_its_one_market_value(book: Book) -> None:
+    """A vest has no second market value beside its price, so an edited price is the new value."""
+    _employee_sale(book, "RSU_VEST", "420", {"rsu_vest_key": "v1", "vested_shares": "10"})
+    lot = book.gains().rows[0].lot_id
+    edit_event(book.conn, lot, price="400")
+    assert book.gains().rows[0].cost_of_acquisition == Decimal("344800.00")
+    edit_event(book.conn, book.gains().rows[0].lot_id, quantity="10", amount="4200")
+    assert book.gains().rows[0].cost_of_acquisition == Decimal("362040.00")
+
+
 def test_an_edit_keeps_the_espp_values_and_the_employers_value(book: Book) -> None:
     detail = {
         "plan_type": "ESPP",
@@ -442,6 +496,192 @@ def test_employers_value_needs_no_rate_unless_there_are_fees(book: Book) -> None
     [left_out] = rep.incomplete_rows
     assert left_out.instrument_name == "With Fees Inc"
     assert (left_out.status, left_out.fx_missing_date) == ("needs_fx_rate", date(2015, 1, 31))
+
+
+# --- Edge cases of the sale and cost figures ----------------------------------------------------
+
+
+@pytest.mark.parametrize("fees", ["0", "5"])
+def test_sale_for_nothing_is_a_loss_at_the_sales_rate(book: Book, fees: str) -> None:
+    inst = book.share()
+    book.add(inst, "BUY", "2024-01-15", "1", "100")
+    book.add(inst, "SELL", "2026-11-16", "1", "0", fees=fees)
+    book.resident()
+    [row] = book.gains().rows
+    # 100 x 82.78 and fees x 94.36
+    assert row.gain == Decimal("-8278.00") - Decimal(fees) * Decimal("94.36")
+    assert row.foreign is not None
+    assert (row.foreign.sale_rate, row.foreign.sale_rate_for) == (Decimal("94.36"), date(2026, 10, 31))
+    assert row.foreign.other_gain == (Decimal("-100") - Decimal(fees)) * Decimal("94.36")
+
+
+def test_sale_for_nothing_without_a_rate_is_left_out(book: Book) -> None:
+    inst = book.share(currency="CHF")
+    book.add(inst, "BUY", "2024-01-15", "1", "0", detail={"cost_known": True}, currency="CHF")
+    book.add(inst, "SELL", "2026-11-16", "1", "0", currency="CHF")
+    book.resident()
+    rep = book.gains()
+    assert rep.rows == []
+    [left_out] = rep.incomplete_rows
+    assert (left_out.status, left_out.fx_missing_date) == ("needs_fx_rate", date(2026, 10, 31))
+
+
+def test_bonus_shares_have_no_purchase_rate_to_show(book: Book) -> None:
+    inst = book.share()
+    book.add(inst, "BUY", "2024-01-15", "1", "0", detail={"cost_known": True})
+    book.add(inst, "SELL", "2026-11-16", "1", "100")
+    book.resident()
+    [sale, *_] = _csv_rows(book.pack(), "foreign_sales.csv")
+    assert (sale["Cost (Currency)"], sale["Purchase Rate"]) == ("0.00", "not applicable")
+
+
+def test_espp_cost_stays_at_market_value_when_the_price_paid_is_entered(book: Book) -> None:
+    inst = book.share(company=None)
+    detail = {"plan_type": "ESPP", "purchase_date_fmv": "100", "purchase_price": "85"}
+    lot = book.add(inst, "BUY", "2025-02-20", "20", "100", fees="10", detail=detail)
+    book.add(inst, "SELL", "2026-11-16", "20", "120")
+    book.resident()
+    expected = Decimal("173262.00")  # (20 x 100 + 10) x 86.20
+    assert book.gains().rows[0].cost_of_acquisition == expected
+    edit_event(book.conn, lot, price="85")
+    [row] = book.gains().rows
+    assert row.cost_of_acquisition == expected
+    assert row.foreign is not None and row.foreign.native_cost == Decimal("2010.00")
+
+
+def test_espp_market_value_is_the_cost_when_the_statement_gave_no_amount(book: Book) -> None:
+    inst = book.share(company=None)
+    detail = {"plan_type": "ESPP", "purchase_date_fmv": "100"}
+    book.add(inst, "BUY", "2025-02-20", "20", "0", detail=detail)
+    book.add(inst, "SELL", "2026-11-16", "20", "120")
+    book.resident()
+    assert [r.cost_of_acquisition for r in book.gains().rows] == [Decimal("172400.00")]
+
+
+def _half_priced_sale(book: Book) -> None:
+    """One share bought before any bundled rate and one after, sold together."""
+    inst = book.share()
+    book.add(inst, "BUY", "2015-02-20", "1", "50")
+    book.add(inst, "BUY", "2024-01-15", "1", "150")
+    book.add(inst, "SELL", "2026-11-16", "2", "220")
+    book.resident()
+
+
+def test_both_method_totals_are_unknown_while_part_of_a_sale_is(book: Book) -> None:
+    _half_priced_sale(book)
+    rep = book.gains()
+    assert len(rep.rows) == len(rep.incomplete_rows) == 1
+    other = rep.other_method
+    assert other is not None
+    assert (other.short_gain, other.long_gain, other.missing_sales) == (None, None, 1)
+    pack = book.pack()
+    totals = [r for r in _csv_rows(pack, "foreign_sales.csv") if r["Row Type"] == "total"]
+    assert {(r["Gain"], r["Other Method Gain"]) for r in totals} == {("unknown", "unknown")}
+    assert "Not known: Example Inc sold on 2026-11-16" in _summary(pack)
+
+
+@pytest.mark.parametrize("missing", ["cost", "date", "purchase"])
+def test_any_missing_detail_makes_the_other_method_unknown(book: Book, missing: str) -> None:
+    _sample_sale(book)
+    inst = book.share("Second Inc")
+    if missing == "cost":
+        book.add(inst, "BUY", "2024-01-15", "1", "0")
+    elif missing == "date":
+        book.add(inst, "OPENING_LOT", "2024-01-15", "1", "100", detail={"acquired_known": False})
+    book.add(inst, "SELL", "2026-11-16", "1", "220")
+    book.resident()
+    other = book.gains().other_method
+    assert other is not None
+    assert (other.long_gain, other.missing_sales) == (None, 1)
+
+
+def test_sales_left_by_hand_do_not_hide_the_other_method(book: Book) -> None:
+    _sample_sale(book)
+    fund = book.share("Example Fund", company=False)
+    book.add(fund, "BUY", "2024-01-15", "1", "100")
+    book.add(fund, "SELL", "2026-11-16", "1", "220")
+    book.resident()
+    other = book.gains().other_method
+    assert other is not None
+    assert (other.long_gain, other.missing_sales) == (Decimal("66052.00"), 0)
+    assert other.note == "Covers worked-out sales only; 1 sale is left to work out by hand."
+    assert other.note in _summary(book.pack())
+
+
+def test_other_method_does_not_drift_when_a_lot_is_sold_in_parts(book: Book) -> None:
+    inst = book.share()
+    book.add(inst, "BUY", "2024-01-15", "3", "100", fees="1")
+    for day in ("2026-11-16", "2026-11-17", "2026-11-18"):
+        book.add(inst, "SELL", day, "1", "125")
+    book.resident()
+    rep = book.gains()
+    assert rep.other_method is not None
+    # (375 - 301) x 94.36
+    assert rep.other_method.long_gain == Decimal("6982.64")
+    for row in rep.rows:
+        assert row.foreign is not None and row.foreign.other_gain is not None
+        exact = (Decimal("125") - Decimal("301") / 3) * Decimal("94.36")
+        assert abs(row.foreign.other_gain - exact) < Decimal("0.01")
+
+
+def test_another_persons_vest_settles_the_share_kind_for_everyone(book: Book) -> None:
+    inst = book.share(company=None)
+    book.add(inst, "BUY", "2024-01-15", "10", "150")
+    book.add(inst, "SELL", "2026-11-16", "10", "220")
+    book.add(inst, "RSU_VEST", "2025-02-20", "1", "100", pan=PAN_B)
+    book.resident()
+    limited = restrict_ledger(book.ledger(), {PAN_A})
+    assert all(ev.event_type != "RSU_VEST" for ev in limited.events)
+    [full_row] = book.gains().rows
+    [limited_row] = realized_gains(limited, FY, PAN_A).rows
+    assert limited_row.gain == full_row.gain == Decimal("83422.00")
+    ids = pan_ids(book.conn)
+    svc = create_ext_read_service(
+        lambda: book.cfg, lambda: TokenScope(allowed_pan_ids=frozenset({ids[PAN_A]}))
+    )
+    [mcp_row] = svc.get_realized_gains(pan=PAN_A, fy=FY, include_rows=True)["rows"]
+    assert mcp_row["gain"] == "83422.00"
+    limited_pack = build_tax_pack(
+        ledger=limited,
+        gains=realized_gains(limited, FY, PAN_A),
+        income=compute_income(limited, FY, pan=PAN_A),
+    )
+    assert _csv_rows(limited_pack, "foreign_sales.csv")[0]["Gain"] == "83422.00"
+
+
+def test_pack_shows_the_fee_and_its_rate_beside_an_employers_value(book: Book) -> None:
+    detail = {"employer_tax_inr_per_share": "8700"}
+    for name, fees in (("No Fees Inc", "0"), ("With Fees Inc", "5")):
+        inst = book.share(name, company=None)
+        book.add(inst, "RSU_VEST", "2025-02-20", "10", "100", fees=fees, detail=detail)
+        book.add(inst, "SELL", "2026-11-16", "10", "120")
+    book.resident()
+    rows = {r["Instrument"]: r for r in _csv_rows(book.pack(), "foreign_sales.csv")}
+    with_fees = rows["With Fees Inc"]
+    assert (with_fees["Cost (Currency)"], with_fees["Cost"]) == ("not applicable", "87431.00")
+    assert (with_fees["Purchase Fees (Currency)"], with_fees["Purchase Rate"]) == ("5.00", "86.2")
+    assert with_fees["Purchase Rate For"] == "2025-01-31"
+    assert rows["No Fees Inc"]["Purchase Fees (Currency)"] == "0.00"
+    assert rows["No Fees Inc"]["Purchase Rate"] == "not applicable"
+
+
+def test_figures_of_a_sale_left_by_hand_are_said_not_to_be_tax_figures(book: Book) -> None:
+    _sample_sale(book)
+    note = "These rupee figures use the exchange rate on each trade day. They aren't tax figures."
+    [row] = book.gains().incomplete_rows
+    assert row.figures_note == note
+    pack = book.pack()
+    [left_out] = _csv_rows(pack, "sales_left_out.csv")
+    assert note in left_out["Note"]
+    assert note.replace("'", "&#x27;") in _summary(pack)
+    pan_id = pan_ids(book.conn)[PAN_A]
+    body = book.client().get(f"/api/gains?fy={FY}&pan_id={pan_id}").json()
+    assert body["incomplete_rows"][0]["figures_note"] == note
+    # With no residency problem and only a rate missing, the figures shown are month-end ones.
+    book.resident()
+    _half_priced_sale(book)
+    [month_end] = book.gains().incomplete_rows
+    assert month_end.figures_note is None
 
 
 # --- What is left out --------------------------------------------------------------------------

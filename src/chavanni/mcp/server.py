@@ -884,6 +884,7 @@ def _format_incomplete_row(
         "status": r.status,
         "reasons": list(r.reasons),
         "note": r.note,
+        **({"figures_note": r.figures_note} if r.figures_note else {}),
         "needs_employer_value": r.needs_employer_value,
         "scheme_basis": r.scheme_basis,
         "scheme_basis_source": r.basis_source,

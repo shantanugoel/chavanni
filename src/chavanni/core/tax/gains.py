@@ -74,6 +74,7 @@ from chavanni.core.tax.foreign import (
     COST_AT_MARKET_RATE,
     SAME_DAY_LOSS_NOTE,
     SAME_DAY_NOTE,
+    TRADE_DAY_FIGURES_NOTE,
     ForeignGainDetail,
     ForeignTaxStatus,
     OtherMethodTotals,
@@ -266,6 +267,14 @@ class SpeculativeGainRow:
     rule_evidence: str | None = "unverified"
 
 
+_BY_HAND_REASONS = (
+    CUSTOM_ASSET_TAX_UNSUPPORTED,
+    LISTING_NOT_KNOWN,
+    FOREIGN_KIND_NOT_KNOWN,
+    RESIDENCY_NOT_KNOWN,
+)
+
+
 @dataclass(frozen=True, slots=True)
 class IncompleteGainRow:
     """A sale (one FIFO slice or unmatched units) whose gain can't be worked out. It is listed,
@@ -327,6 +336,27 @@ class IncompleteGainRow:
     origin_event_id: int | None = None
     # The cost needs the rupee value the employer used for salary tax.
     needs_employer_value: bool = False
+    # The share is recorded in a foreign currency.
+    foreign: bool = False
+
+    @property
+    def left_by_hand(self) -> bool:
+        """No tax rule is applied to this sale, whatever else is missing."""
+        return any(code in self.reasons for code in _BY_HAND_REASONS)
+
+    @property
+    def incomplete_foreign(self) -> bool:
+        """A foreign sale that would be worked out if nothing were missing."""
+        return self.foreign and not self.left_by_hand
+
+    @property
+    def figures_note(self) -> str | None:
+        """Says which rate is behind the rupee cost, proceeds and gain of a sale left by hand."""
+        if not (self.foreign and self.left_by_hand):
+            return None
+        if self.actual_cost is None and self.sale_consideration is None:
+            return None
+        return TRADE_DAY_FIGURES_NOTE
 
     @property
     def edit_event_id(self) -> int | None:
@@ -344,15 +374,7 @@ class IncompleteGainRow:
             return "nps_tax_unsupported"
         if FX_RATE_MISSING in self.reasons:
             return "needs_fx_rate"
-        if any(
-            code in self.reasons
-            for code in (
-                CUSTOM_ASSET_TAX_UNSUPPORTED,
-                LISTING_NOT_KNOWN,
-                FOREIGN_KIND_NOT_KNOWN,
-                RESIDENCY_NOT_KNOWN,
-            )
-        ):
+        if self.left_by_hand:
             return "work_this_out_by_hand"
         if UNMATCHED_DISPOSAL in self.reasons:
             return "needs_earlier_purchase"
@@ -1419,6 +1441,7 @@ def _foreign_share_rows(
                     fx_missing_currency=inst.currency if fx_missing is not None else None,
                     origin_event_id=origin.id if origin is not None else None,
                     needs_employer_value=employee_cost == EMPLOYEE_COST_UNKNOWN,
+                    foreign=True,
                 )
             )
             continue
@@ -1746,6 +1769,7 @@ def realized_gains(
             basis_source=cls.source,
             sell_date=sell_date,
             units=units,
+            foreign=is_foreign_currency(inst),
             **kwargs,
         )
 
@@ -2618,11 +2642,7 @@ def realized_gains(
         exemption_order_note=exemption_order_note,
         section_totals=_section_totals_by_rate(rows, fy),
         foreign_tax=foreign_tax_status(ledger, fy, pan, rep),
-        other_method=other_method_totals(
-            (r.foreign, r.gain, r.term, r.sell_event_id, r.loss_not_set_off)
-            for r in rows
-            if r.foreign is not None
-        ),
+        other_method=other_method_totals(rows, incomplete),
     )
 
 
