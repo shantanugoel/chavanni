@@ -313,11 +313,21 @@ def _inspect(staged: Path, source: Path) -> int:
 
 
 def _finish_running_jobs(conn: sqlite3.Connection, now: str) -> None:
-    """Mark jobs that were still running when a backup was taken as interrupted by the restore.
+    """Finish jobs that were still running when a backup was taken.
 
     A backup taken while the backup job (or any other job) was running contains its `running`
-    row with no finish time. Restoring that copy must not leave the job looking alive.
+    row with no finish time. Restoring that copy must not leave the job looking alive. The backup
+    job's own latest row counts as successful, because the checked file being restored is what it
+    wrote; every other job was interrupted.
     """
+    conn.execute(
+        """
+        UPDATE job_runs
+        SET status = 'ok', finished_at = started_at
+        WHERE status = 'running'
+          AND id = (SELECT MAX(id) FROM job_runs WHERE job_name = 'backup')
+        """
+    )
     conn.execute(
         """
         UPDATE job_runs
@@ -422,9 +432,10 @@ def finalize_staged_database(
 ) -> None:
     """Finalize a staged, migrated database before saving the live DB or swapping files.
 
-    Marks any in-flight `job_runs` rows as interrupted, pauses active MCP tokens, pauses enabled
-    alert webhooks and user-installed WASM plugins, clears cached plugin cards, and when `post_stage_hook` is provided, runs it inside a
-    single IMMEDIATE transaction on the staged database.
+    Finishes any in-flight `job_runs` rows, pauses active MCP tokens, pauses enabled alert
+    webhooks and user-installed WASM plugins, clears cached plugin cards, and when
+    `post_stage_hook` is provided, runs it inside a single IMMEDIATE transaction on the staged
+    database.
     """
     conn = sqlite3.connect(str(staged), isolation_level=None)
     conn.row_factory = sqlite3.Row
