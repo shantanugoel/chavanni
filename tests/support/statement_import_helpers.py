@@ -192,7 +192,7 @@ def summary_cas_model(
                     rta_code="PP001",
                     rta="CAMS",
                     isin=sch.get("isin", SUMMARY_ISIN),
-                    amfi="122639",
+                    amfi=sch.get("amfi", "122639"),
                     open=Decimal("0"),
                     close=close,
                     close_calculated=close,

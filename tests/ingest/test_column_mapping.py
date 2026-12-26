@@ -1845,6 +1845,55 @@ def test_negative_charge_is_an_error_unless_marked_as_credit(tmp_path: Path) -> 
     conn.close()
 
 
+def test_an_stt_credit_survives_export_and_restore(tmp_path: Path) -> None:
+    cfg, conn = setup(tmp_path / "source")
+    raw = (
+        "Date,ISIN,Name,Type,Qty,Price,Amount,Fees,STT\n"
+        f"2026-04-10,{REL},Reliance,Buy,10,100,1000,0,0\n"
+        f"2026-04-20,{REL},Reliance,Sell,10,120,1200,5,-20\n"
+    ).encode()
+    plan = plan_file(conn, raw, "credit.csv")
+    mapping = unique_mapping(
+        plan, kind="shares_etf", account_name="Made Up Broker", amount_basis="before_charges"
+    )
+    mapping["charges_are_credits"] = True
+    imported = commit_mapped(conn, cfg, raw, "credit.csv", mapping)
+    archive = export_ledger_archive(conn)
+
+    restored_cfg, restored = setup(tmp_path / "restored")
+    commit_import(
+        restored, restored_cfg, preview_import(restored, archive, "ledger.zip"), archive
+    )
+
+    (sale,) = replay_lots(load_ledger(conn)).closed_matches
+    assert (sale.sale_amount, sale.allocated_sell_fees, sale.stt) == (
+        Decimal("1200"), Decimal("5"), Decimal("-20"),
+    )
+    assert replay_lots(load_ledger(restored)).closed_matches == [sale]
+    # An undone row stays in the export, so it has to be readable too.
+    reverse_import(conn, imported.import_file_id)
+    assert export_ledger_archive(conn)
+    conn.close()
+    restored.close()
+
+
+def test_charges_that_add_up_out_of_range_are_refused(tmp_path: Path) -> None:
+    cfg, conn = setup(tmp_path)
+    add_instrument(conn, kind="equity", isin=REL, ticker="MADEUP", name="Made Up Ltd")
+    raw = (
+        b"Date,Ticker,Type,Qty,Price,Amount,Brokerage,GST\n"
+        b"2026-04-10,MADEUP,Buy,10,100,1000,600000000000000,600000000000000\n"
+    )
+    plan = plan_file(conn, raw, "charges.csv")
+    mapping = unique_mapping(
+        plan, kind="shares_etf", account_name="Made Up Broker", amount_basis="before_charges"
+    )
+    assert mapping["fields"][-2:] == ["fees", "fees"]
+    with pytest.raises(IngestionError, match="fees for Made Up Ltd on 2026-04-10"):
+        preview_mapped(conn, raw, "charges.csv", mapping)
+    conn.close()
+
+
 def test_xlsx_unpacked_size_and_row_limits_are_refused_before_reading(tmp_path: Path) -> None:
     import zipfile
 

@@ -31,6 +31,7 @@ from chavanni.core.ingest.models import (
 )
 from chavanni.core.ingest.parsers.interface import Detection, Parser
 from chavanni.core.ingest.xlsx_workbook import open_xlsx_checked
+from chavanni.core.ledger.mutations import number_range_problem
 
 PARSER_VERSION = "etrade-v1"
 SOURCE_KIND_BENEFIT_HISTORY = "etrade_benefit_history"
@@ -102,6 +103,17 @@ def _normalize_company_key(name: str) -> str:
 
 
 def _parse_decimal(val: object) -> Decimal | None:
+    """Read a cell's number. One out of range refuses the file, before any sum or detail uses it."""
+    dec = _read_decimal(val)
+    problem = number_range_problem(dec) if dec is not None else None
+    if problem is not None:
+        raise IngestionError(
+            f"A number in this E*TRADE file {problem}. Correct it and try again. Nothing was saved."
+        )
+    return dec
+
+
+def _read_decimal(val: object) -> Decimal | None:
     if val is None or isinstance(val, bool):
         return None
     if isinstance(val, Decimal):
@@ -128,7 +140,8 @@ def _parse_decimal(val: object) -> Decimal | None:
         return None
     if not dec.is_finite():
         return None
-    return -dec if neg else dec
+    # Unlike `-dec`, this never rounds, so a tiny number still reaches the range check.
+    return dec.copy_negate() if neg else dec
 
 
 def _is_percent_cell(val: object) -> bool:
@@ -1361,6 +1374,8 @@ def _parse_gl_expanded(
             continue
 
         pps = _parse_decimal(_cell(row, cols.get("proceeds_per_share")))
+        if pps is not None and pps <= 0:
+            pps = None  # The price then comes from the total proceeds.
         total_proc = _parse_decimal(_cell(row, cols.get("total_proceeds")))
         if total_proc is None and pps is not None:
             total_proc = (qty * pps).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)

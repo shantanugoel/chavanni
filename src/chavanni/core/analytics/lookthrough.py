@@ -1454,7 +1454,10 @@ def _compute_look_through(
         val = h.market_value or ZERO
         if val <= ZERO:
             continue
-        plan_t = (h.plan_type or ("regular" if "regular" in h.name.lower() else "direct")).lower()
+        name_low = h.name.lower()
+        # "Direct" first: "Direct Plan - Regular IDCW" is a Direct plan with a regular payout.
+        named_regular = "regular" in name_low and "direct" not in name_low
+        plan_t = (h.plan_type or ("regular" if named_regular else "direct")).lower()
         drag: Decimal | None = None
         if plan_t == "regular":
             regular_val += val

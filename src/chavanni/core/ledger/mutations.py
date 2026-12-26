@@ -1201,6 +1201,25 @@ def check_event_decimal_bounds(fld_name: str, value: Decimal) -> Decimal:
     return value
 
 
+# A price worked out by division has up to 28 significant digits, so long fractions are normal in a
+# statement. Far longer ones, such as 1e-999999, would be written out in full wherever they show.
+_MAX_STATEMENT_DECIMAL_PLACES = 60
+
+
+def number_range_problem(value: Decimal) -> str | None:
+    """Say why a number from a statement can't be kept, or None when it can."""
+    if not value.is_finite():
+        return "is not a number"
+    if value == ZERO:
+        return None
+    if value.adjusted() >= MAX_INTEGER_DIGITS:
+        return f"is too large (at most {MAX_INTEGER_DIGITS} digits before the decimal point)"
+    exponent = value.as_tuple().exponent
+    if isinstance(exponent, int) and exponent < -_MAX_STATEMENT_DECIMAL_PLACES:
+        return "has too many decimal places"
+    return None
+
+
 def _limit_decimal_places(fld_name: str, value: Decimal, places: int) -> Decimal:
     try:
         exponent = value.as_tuple().exponent

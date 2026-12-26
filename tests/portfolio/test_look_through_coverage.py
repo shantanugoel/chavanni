@@ -1952,3 +1952,24 @@ def test_every_option_of_a_fund_is_matched_to_the_same_entry(option: str) -> Non
         {"id": 2, "isin": None, "amfi_code": None, "amc": "", "name": f"Sample Large Cap Income Fund - Direct Plan - {option}"},
     ]
     assert _match_held_to_scheme_id(held, feed, isin_map={}, amfi_map={}) == {1: "LARGE", 2: "INCOME"}
+
+
+def test_plan_audit_reads_a_direct_plan_with_a_regular_payout_as_direct(tmp_path: Path) -> None:
+    _cfg, conn = _setup(tmp_path)
+    _pan(conn)
+    acc = _account(conn, kind="mf_folio")
+    names = {
+        "INF000A02011": "Sample Arbitrage Fund - Direct Plan - Regular IDCW Payout",
+        "INF000A02012": "Sample Arbitrage Fund - Regular Plan - Growth",
+    }
+    for isin, name in names.items():
+        fund = _inst(conn, kind="mutual_fund", isin=isin, name=name, category="Equity Scheme")
+        _event(conn, acc, fund, "10")
+        _price(conn, fund, "100")
+
+    lt = _report(conn)
+    assert {p.isin: (p.plan_type, p.estimated_annual_drag) for p in lt.plan_audit} == {
+        "INF000A02011": ("direct", None),
+        "INF000A02012": ("regular", Decimal("7.50")),
+    }
+    conn.close()

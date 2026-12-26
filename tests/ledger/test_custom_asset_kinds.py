@@ -286,7 +286,7 @@ def test_bad_custom_value_order_in_archive_is_refused(tmp_path: Path, raw: str) 
 
 
 @pytest.mark.parametrize(
-    "raw", ["NaN", "1e999", '"abc"', "[]", "true", "null", "-1", '"1_0"', '"१०"']
+    "raw", ["NaN", "1e999", '"abc"', "[]", "true", "null", "-1", '"1_0"', '"१०"', '"1E+16"', '"-1E-7"']
 )
 def test_bad_statement_detail_number_in_archive_is_refused(tmp_path: Path, raw: str) -> None:
     cfg0, conn0 = setup(tmp_path / "build")
@@ -1142,6 +1142,37 @@ def test_archive_roundtrip_keeps_tradebook_share_kind_and_statement_price(tmp_pa
     assert h.units == D("15") and h.market_value == D("16500")
     rec = [r for r in compute_reconcile(ledger) if r.isin == BOND_ISIN]
     assert rec and rec[0].status == "match"
+    conn2.close()
+
+
+@pytest.mark.parametrize(
+    ("units", "value", "stored_price"),
+    [
+        ("10.000", "10000.00", "1.00E+3"),
+        ("100000", "0.01", "1E-7"),
+    ],
+)
+def test_a_bond_price_worked_out_from_its_value_survives_export_and_restore(
+    tmp_path: Path, units: str, value: str, stored_price: str
+) -> None:
+    spec = _bond_cas("stmt", "2026-08-31", qty=1, price=0)
+    bond = spec["cas"].accounts[0].bonds[0]
+    bond.num_bonds, bond.market_price, bond.value = D(units), D("0"), D(value)
+
+    def stored(db) -> str:
+        detail = db.execute("SELECT detail FROM ledger_events").fetchone()["detail"]
+        return json.loads(detail)["statement_price"]
+
+    cfg, conn = setup(tmp_path / "source")
+    import_file(conn, cfg, spec)
+    assert stored(conn) == stored_price
+    archive = export_ledger_archive(conn)
+    conn.close()
+    cfg2, conn2 = setup(tmp_path / "restored")
+    commit_import(conn2, cfg2, preview_import(conn2, archive, "ledger.zip"), archive)
+    assert stored(conn2) == stored_price
+    holding = compute_holdings(load_ledger(conn2, as_of=date(2026, 12, 20)))[0]
+    assert (holding.units, holding.market_value) == (D(units), D(value))
     conn2.close()
 
 

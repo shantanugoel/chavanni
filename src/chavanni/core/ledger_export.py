@@ -1256,11 +1256,18 @@ def _convert_events(rows: list[dict[str, str]]) -> list[dict[str, Any]]:
                 number = Decimal(str(raw_value))
             except InvalidOperation as exc:
                 raise IngestionError(
-                    f"{file} line {index}: detail_json.{key} must be a non-negative decimal number."
+                    f"{file} line {index}: detail_json.{key} must be a decimal number."
                 ) from exc
-            if not number.is_finite() or number < 0 or number > Decimal("1000000000000000"):
+            # A broker's STT credit is stored as a negative charge, as fees are.
+            can_be_negative = key == "stt"
+            if (
+                not number.is_finite()
+                or abs(number) > Decimal("1000000000000000")
+                or (number < 0 and not can_be_negative)
+            ):
+                wanted = "decimal" if can_be_negative else "non-negative decimal"
                 raise IngestionError(
-                    f"{file} line {index}: detail_json.{key} must be a non-negative decimal number."
+                    f"{file} line {index}: detail_json.{key} must be a {wanted} number."
                 )
         _need_date(file, index, "original_acq_date", row["original_acq_date"], nullable=True)
         qty = _need_nonnegative_decimal(file, index, "quantity", row["quantity"])

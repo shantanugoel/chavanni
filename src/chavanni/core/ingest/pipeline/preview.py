@@ -9,7 +9,7 @@ import sqlite3
 from collections import defaultdict
 from collections.abc import Callable, Collection, Mapping
 from datetime import UTC, date, datetime
-from decimal import Decimal
+from decimal import Decimal, DecimalException, Underflow, localcontext
 
 from chavanni.core.account_labels import account_label as format_account_label
 from chavanni.core.clock import today_ist
@@ -113,6 +113,7 @@ from chavanni.core.ledger.models import (
 from chavanni.core.ledger.mutations import (
     list_ignored_instruments,
     match_ignored_instrument,
+    number_range_problem,
 )
 from chavanni.core.ledger.quality import (
     statement_display_amount,
@@ -192,6 +193,37 @@ def _refuse_long_names(stmt: ParsedStatement) -> None:
                 )
 
 
+def _refuse_out_of_range_numbers(stmt: ParsedStatement) -> None:
+    """Refuse a number the ledger export can't read back; once saved, undo can't remove its row."""
+
+    def check(label: str, value: Decimal, instrument_key: str, on: date) -> None:
+        problem = number_range_problem(value)
+        if problem is None:
+            return
+        inst = stmt.instruments.get(instrument_key)
+        raise IngestionError(
+            f"The {label} for {inst.name if inst else instrument_key} on {on.isoformat()} "
+            f"{problem}. Check that row in the file and try again. Nothing was saved."
+        )
+
+    for ev in (*stmt.events, *stmt.cancelled):
+        numbers = [
+            ("quantity", ev.quantity),
+            ("price", ev.price),
+            ("amount", ev.amount),
+            ("fees", ev.fees),
+        ]
+        # CAS keeps STT apart from fees.
+        if ev.detail.get("stt"):
+            numbers.append(("STT", Decimal(str(ev.detail["stt"]))))
+        for label, value in numbers:
+            check(label, value, ev.instrument_key, ev.trade_date)
+    for snap in stmt.snapshots:
+        check("reported units", snap.reported_units, snap.instrument_key, snap.as_of)
+        if snap.reported_value is not None:
+            check("reported value", snap.reported_value, snap.instrument_key, snap.as_of)
+
+
 def detect_and_parse(
     raw_bytes: bytes,
     filename: str,
@@ -204,17 +236,29 @@ def detect_and_parse(
     from_saved_mapping: bool = False,
 ) -> ParsedStatement:
     """Detect statement format from explicit override or extension/content and parse."""
-    stmt = _detect_and_parse(
-        raw_bytes,
-        filename,
-        password=password,
-        source_kind=source_kind,
-        mapping=mapping,
-        recipe_id=recipe_id,
-        conn=conn,
-        from_saved_mapping=from_saved_mapping,
-    )
+    try:
+        with localcontext() as ctx:
+            # Fail at the first sum on a number such as 1e999999, before it is written out in full
+            # for a dedup key, and never let a tiny one quietly become zero.
+            ctx.Emax, ctx.Emin = 1024, -1024
+            ctx.traps[Underflow] = True
+            stmt = _detect_and_parse(
+                raw_bytes,
+                filename,
+                password=password,
+                source_kind=source_kind,
+                mapping=mapping,
+                recipe_id=recipe_id,
+                conn=conn,
+                from_saved_mapping=from_saved_mapping,
+            )
+    except DecimalException as exc:
+        raise IngestionError(
+            "A number in this file can't be read or is out of range. Check its quantities, prices "
+            "and amounts and try again. Nothing was saved."
+        ) from exc
     _refuse_long_names(stmt)
+    _refuse_out_of_range_numbers(stmt)
     return stmt
 
 

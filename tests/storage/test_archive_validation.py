@@ -392,6 +392,15 @@ def test_archive_refuses_too_large_numbers_bad_dates_and_wrong_schema_version(
     msg = attempt(_mutate_archive(archive, mutated))
     assert "schema version 99" in msg and "newer" in msg
 
+    # Only STT can be negative (a credit), and it has the same size limit.
+    for detail, name in (
+        ('{"employee_amount": "-1"}', "employee_amount"),
+        ('{"stt": "-1000000000000001"}', "stt"),
+    ):
+        mutated = dict(files)
+        mutated["ledger_events.csv"] = _edit_csv_cell(events_text, 1, "detail_json", detail)
+        assert f"detail_json.{name} must be" in attempt(_mutate_archive(archive, mutated))
+
 
 def test_tax_residency_answers_roundtrip_and_bad_rows_are_refused(tmp_path: Path) -> None:
     src = _demo(tmp_path, "src")

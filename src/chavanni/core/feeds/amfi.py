@@ -32,13 +32,13 @@ class AmfiRow:
     amc: str | None
     category: str | None
     sub_category: str | None
-    plan_type: str
+    plan_type: str | None  # None when neither the Plan column nor the name says
     option_type: str
 
 
-def _infer_plan_option(name: str) -> tuple[str, str]:
+def _infer_plan_option(name: str) -> tuple[str | None, str]:
     low = name.lower()
-    plan = "regular" if "regular" in low and "direct" not in low else "direct"
+    plan = "direct" if "direct" in low else ("regular" if "regular" in low else None)
     option = "idcw" if ("idcw" in low or "dividend" in low) else "growth"
     return plan, option
 
@@ -150,12 +150,14 @@ def parse_nav_all(
             date_str = parts[7]
             plan_low = plan_col.lower()
             opt_low = option_col.lower()
-            if "regular" in plan_low:
+            if "regular" in plan_low and opt_low == "direct":
+                plan_type = None  # the row contradicts itself: AMFI lists HSBC Liquid Fund Direct so
+            elif "regular" in plan_low:
                 plan_type = "regular"
             elif "direct" in plan_low:
                 plan_type = "direct"
             else:
-                plan_type, _ = _infer_plan_option(scheme_name)
+                plan_type = None  # not guessed: "Regular Saving Fund" is a name, not a plan
             if "idcw" in opt_low or "dividend" in opt_low:
                 option_type = "idcw"
             elif "growth" in opt_low:
@@ -291,6 +293,7 @@ def sync_amfi_nav(
                 for iid in existing_by_isin.get(code, ()):
                     if iid not in matched_ids:
                         matched_ids.append(iid)
+            matched_by_isin = bool(matched_ids)
             if not matched_ids:
                 for iid in existing_by_amfi.get(r.amfi_code, ()):
                     if iid not in matched_ids:
@@ -390,6 +393,14 @@ def sync_amfi_nav(
                             r.plan_type,
                             iid,
                         ),
+                    )
+                # The saved plan is a guess when the statement's name gave none, so use AMFI's. Not on
+                # a code match: a saved AMFI code can be another plan's.
+                if matched_by_isin and r.plan_type:
+                    conn.execute(
+                        "UPDATE instruments SET plan_type = ? "
+                        "WHERE id = ? AND kind = 'mutual_fund' AND name NOT LIKE '%direct%'",
+                        (r.plan_type, iid),
                     )
                 if scheme_clean:
                     existing_meta[iid] = _with_amfi_name(existing_meta.get(iid), scheme_clean)
