@@ -343,7 +343,8 @@ class UnheldDividends:
         return (
             f"{what} though {self.account_name} held no {self.symbol} shares in the "
             f"{_DIVIDEND_AFTER_SALE_DAYS} days before, so vests are missing. Add every {self.symbol} "
-            "RSU vest to that account, also those you haven't sold.",
+            "RSU vest to that account, also those you haven't sold. If a dividend was paid "
+            "on unvested shares, or long after all were sold, delete it and enter it again by hand.",
             WHERE_SCHWAB_VESTS_ARE,
         )
 
@@ -914,7 +915,7 @@ def unheld_dividends(ledger: Ledger) -> tuple[UnheldDividends, ...]:
         for ev in ledger.events:
             if ev.event_type in ACQUISITION_EVENTS:
                 arrived[(ev.account_id, ev.instrument_id)].append(ev.trade_date)
-        # Shares held on any of those days were there when they began, or arrived during them.
+        # Shares held on any of those days were there when they began, or arrived during them or that day.
         begins = {
             ev.id: ev.trade_date - timedelta(days=_DIVIDEND_AFTER_SALE_DAYS + 1) for ev in paid
         }
@@ -925,7 +926,7 @@ def unheld_dividends(ledger: Ledger) -> tuple[UnheldDividends, ...]:
             keys = [(ev.account_id, iid) for iid in index.shares(ledger, ev.instrument_id)]
             if not any(
                 (key in states and states[key][days.index(begin)][0] > _TOLERANCE)
-                or any(begin < day < ev.trade_date for day in arrived[key])
+                or any(begin < day <= ev.trade_date for day in arrived[key])
                 for key in keys
             ):
                 found[(ev.account_id, ev.instrument_id)].append(ev)

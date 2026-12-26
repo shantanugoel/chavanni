@@ -14,6 +14,7 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from decimal import Decimal
+from itertools import product
 from typing import Any
 
 from chavanni.core.clock import today_ist
@@ -80,7 +81,7 @@ _DATE_RE = re.compile(r"(\d\d/\d\d/\d{4})(?: as of (\d\d/\d\d/\d{4}))?")
 _SYMBOL_RE = re.compile(r"[A-Z][A-Z0-9]{0,5}(?:[./][A-Z]{1,2})?")
 _AWARD_RE = re.compile(r"[A-Za-z0-9-]{1,30}")
 _PLAIN_TEXT_RE = re.compile(r"[A-Za-z0-9 .,&'()/+-]{1,60}")
-_ACCOUNT_DIGITS_RE = re.compile(r"(?<![A-Za-z0-9])XXX(\d{3})(?![A-Za-z0-9])")
+_ACCOUNT_DIGITS_RE = re.compile(r"(?<![A-Za-z0-9])XXX([0-9]{3})(?![^\W_])")
 
 _AWARDS_FIELDS = (
     "date", "action", "symbol", "description", "quantity", "feesandcommissions", "amount",
@@ -503,14 +504,24 @@ def _add_dividends(
     """Put each day's tax on its dividend. Only one reading may fit, or the day is held out."""
     days: dict[tuple[str, date], tuple[list[_Row], list[_Row]]] = defaultdict(lambda: ([], []))
     # A day with a row that can't be used has no figure to trust: that row may be part of its tax.
-    unusable: set[tuple[str, date]] = set()
+    # None stands for a symbol or date that can't be read, so the row may belong to any of them.
+    unusable: set[tuple[str | None, date | None]] = set()
     for is_tax, group in ((False, rows), (True, taxes)):
         for row in group:
+            symbol = day = None
             try:
-                key = (_symbol(row), _dates(row.get("date"))[0])
+                day = _dates(row.get("date"))[0]
             except _BadRow as why:
-                out.problem(row, why)
+                unread = why
+            try:
+                symbol = _symbol(row)
+            except _BadRow as why:
+                unread = why
+            if symbol is None or day is None:
+                out.problem(row, unread)
+                unusable.add((symbol, day))
                 continue
+            key = (symbol, day)
             if row.action == "tax reversal":
                 out.hold(row, _AWARDS_ADVICE[row.action])
                 unusable.add(key)
@@ -539,12 +550,12 @@ def _add_dividends(
         out.add(row, "DIVIDEND", amount=_money(row), same_row=f"TAX:{decimal_text(tax)}", detail=detail)
 
     for key, (dividends, withheld) in days.items():
-        if key in unusable:
+        if not unusable.isdisjoint(product((key[0], None), (key[1], None))):
             for row in (*dividends, *withheld):
                 out.hold(
                     row,
-                    "Another dividend or tax row of this share and date can't be used, so none of "
-                    "them were added. Enter the dividend by hand with all its tax.",
+                    "Another dividend or tax row that may belong with it can't be used, so neither "
+                    "was added. Enter the dividend by hand with all its tax.",
                 )
             continue
         tax = sum((_money(row, negative=True) for row in withheld), _ZERO)
@@ -678,7 +689,7 @@ def _parse_brokerage(data: bytes, filename: str) -> ParsedStatement:
             trades.append(row)
         elif row.action in _BROKERAGE_DIVIDENDS or _is_other_dividend(row.action):
             dividends.append(row)
-        elif row.action == "nra tax adj" and row.symbol:
+        elif row.action == "nra tax adj" and not cash_only:
             taxes.append(row)
         elif row.action in ("credit interest", "nra tax adj") and cash_only:
             try:

@@ -8,17 +8,19 @@ from __future__ import annotations
 
 import io
 import zipfile
-from datetime import date
+from datetime import UTC, date, datetime
 from decimal import Decimal
 from pathlib import Path
 
 import pytest
 
+from chavanni.core import clock
 from chavanni.core.analytics.data_health import build_data_health
 from chavanni.core.db.connect import write_tx
 from chavanni.core.ledger.engine import load_ledger, replay_lots
 from chavanni.core.ledger.reported_sales import missing_vests, unheld_dividends
 from chavanni.core.rsu import SOLD_AWARD_LOTS_KEY, check_vests_note
+from chavanni.core.settings import create_mcp_token, set_app_settings
 from tests.tax.test_foreign_assets import AFTER, FY, AssetBook
 from tests.tax.test_foreign_share_tax import PAN_A
 
@@ -359,6 +361,67 @@ def test_a_dividend_on_no_shares_puts_the_year_and_later_sales_in_doubt(book: Aw
     assert not any(book.places(sale).values()) and not any(book.places(first).values())
     assert [g.sell_event_id for g in book.gains(FY).rows] == [sale]
     assert all(r.dividends.amount is not None for r in book.assets().rows)
+
+
+@pytest.mark.parametrize("sold_vest_entered", [False, True])
+def test_the_closing_total_is_not_known_while_vests_are_missing(
+    book: AwardBook, monkeypatch: pytest.MonkeyPatch, sold_vest_entered: bool
+) -> None:
+    monkeypatch.setattr(clock, "now_utc", lambda: datetime(2026, 1, 5, 6, tzinfo=UTC))
+    other = book.share("Certain Inc")
+    book.prices(other, "50")
+    book.add(other, "BUY", VESTED, "10", "40")
+    if sold_vest_entered:
+        book.vest(qty="12.5")
+    book.award_sale()
+    book.dividend("2025-09-12")
+
+    sheet = book.assets()
+    assert sheet.closing_total is not None and sheet.closing_total.amount is None
+    (certain,) = [r for r in sheet.rows if r.instrument_id == other]
+    assert certain.closing.amount == D(40000)
+    with zipfile.ZipFile(io.BytesIO(book.assets_pack().zip_bytes)) as made:
+        assert "Add every ACME RSU vest" in made.read("schedule_fa.csv").decode()
+    pan_id = book.conn.execute("SELECT pan_id FROM pans WHERE pan = ?", (PAN_A,)).fetchone()[0]
+    set_app_settings(book.conn, {"mcp_http_enabled": "true"})
+    _, _, token = create_mcp_token(book.conn, "One person", allowed_pan_ids=[pan_id])
+    with book.client() as client:
+        tab = client.get("/api/tax/foreign-worksheets", params={"fy": FY, "pan_id": pan_id})
+        app = client.get(
+            "/api/ext/foreign-tax-worksheets", params={"fy": FY},
+            headers={"Authorization": f"Bearer {token}"},
+        )
+    for answer in (tab, app):
+        assert answer.json()["assets"]["closing_total"]["amount"] is None
+
+    book.vest()
+    book.vest("2023-01-25", "20", "90")
+    sheet = book.assets()
+    assert sheet.closing_total is not None and sheet.closing_total.amount is not None
+
+
+def test_a_year_after_the_dividend_still_asks_for_the_vests(book: AwardBook) -> None:
+    book.dividend("2024-06-14")
+    # Nothing recorded is held in 2025, but the missing vests may be.
+    sheet = book.assets()
+    assert (sheet.rows, sheet.untied) == ((), ())
+    assert sheet.closing_total is not None and sheet.closing_total.amount is None
+    assert [m.kind for m in sheet.missing] == ["earlier_sales"]
+    assert "schedule_fa.csv" in book.assets_pack().files
+
+
+def test_a_dividend_on_the_day_shares_arrive_is_not_questioned(book: AwardBook) -> None:
+    book.vest("2025-06-13")
+    book.dividend("2025-06-13")
+    assert book.unheld() is None
+
+
+def test_the_dividends_transaction_links_to_its_holding(book: AwardBook) -> None:
+    paid = book.dividend("2025-06-13")
+    (row,) = [row for row in book.client().get("/api/events").json() if row["id"] == paid]
+    (reason,) = row["quality"]["reasons"]
+    assert reason["link_label"] == "Open holding"
+    assert reason["link_path"].startswith(f"/holdings?instrument={book.acme}")
 
 
 def test_quality_says_once_where_the_vests_are_listed(book: AwardBook) -> None:

@@ -2316,7 +2316,14 @@ def event_quality(ledger, ev, *, pan_id: str | None = None, replay=None) -> Qual
         from chavanni.core.ledger.reported_sales import unheld_dividend_request
 
         if (note := unheld_dividend_request(ledger, ev)) is not None:
-            reasons.append(make_reason(UNMATCHED_DISPOSAL, detail=note))
+            reasons.append(
+                make_reason(
+                    UNMATCHED_DISPOSAL,
+                    detail=note,
+                    link_path=f"/holdings?instrument={ev.instrument_id}",
+                    link_label="Open holding",
+                )
+            )
     if not reasons:
         from chavanni.core.ledger.engine import provident_valuation_note
 

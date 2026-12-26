@@ -552,7 +552,8 @@ export const ForeignAssetsTab: React.FC<{
               {assets && !assets.year_confirmed && " Check the return form for these dates."}
             </p>
           </div>
-          {assets === null || (assets.rows.length === 0 && assets.untied.length === 0) ? (
+          {assets === null ||
+          assets.rows.length + assets.untied.length + assets.missing.length === 0 ? (
             <p className="text-sm">No foreign shares held in {year}.</p>
           ) : (
             <>

@@ -24,6 +24,7 @@ from chavanni.core.ingest.parsers.interface import detect
 from chavanni.core.ingest.pipeline import commit_import, preview_import, reverse_import
 from chavanni.core.ingest.pipeline.reread import commit_reread_import, reread_import_preview
 from chavanni.core.ledger.engine import load_ledger, replay_lots
+from chavanni.core.ledger.reported_sales import unheld_dividends
 from chavanni.core.settings import set_app_settings
 from chavanni.web.app import create_app
 from chavanni.web.auth import create_session, session_cookie_name
@@ -420,6 +421,38 @@ def test_an_awards_row_that_cannot_be_used_holds_out_the_whole_day(bad: dict[str
     assert len(not_added(parsed)) == 3
 
 
+@pytest.mark.parametrize(
+    ("bad", "added"),
+    [
+        # The symbol says which share, the date says which day, and with neither it may be any.
+        ({"day": "3/28/25"}, [("EXFD", 4)]),
+        ({"day": "03/28/2999"}, [("EXFD", 4)]),
+        ({"day": "03/28/2025", "symbol": "EX FD"}, [("XMPL", 5)]),
+        ({"day": "3/28/25", "symbol": "EX FD"}, []),
+    ],
+)
+@pytest.mark.parametrize("action", ["NRA Tax Adj", "Qualified Dividend"])
+def test_a_row_with_an_unreadable_date_or_symbol_holds_out_all_it_could_belong_to(
+    bad: dict[str, str], added: list[tuple[str, int]], action: str
+) -> None:
+    amount = "-$1.50" if action == "NRA Tax Adj" else "$1.50"
+    parsed = parse(
+        brokerage_csv(
+            [
+                trade("03/28/2025", "Qualified Dividend", amount="$10.00", symbol="XMPL"),
+                trade("03/28/2025", "NRA Tax Adj", amount="-$2.50", symbol="XMPL"),
+                trade("06/27/2025", "Qualified Dividend", amount="$5.00", symbol="XMPL"),
+                trade("03/28/2025", "Qualified Dividend", amount="$4.00"),
+                trade(**{"action": action, "amount": amount, "symbol": "XMPL", **bad}),
+            ]
+        )
+    )
+    assert [(e.instrument_key.split(":")[1], e.amount) for e in parsed.events] == added
+    held = [line for line in not_added(parsed) if "belong with it" in line or "It is tax" in line]
+    assert len(parsed.events) + len(held) == 4
+    assert len(not_added(parsed)) == len(held) + 1
+
+
 def test_tax_without_a_symbol_is_totalled_beside_the_interest() -> None:
     parsed = parse(
         brokerage_csv(
@@ -631,7 +664,8 @@ def test_a_renamed_brokerage_file_asks_for_its_account_digits(files: Files) -> N
 @pytest.mark.parametrize(
     "name",
     ["Schwab_xxx_2025.csv", "Individual_XXXX1234_Transactions.csv", "Individual_XXX1234.csv",
-     "Individual_xxx123.csv", "FOXXX123.csv", "XXX12.csv"],
+     "Individual_xxx123.csv", "FOXXX123.csv", "XXX12.csv", "Individual_XXX\u0661\u0662\u0663.csv",
+     "Individual_XXX123\u0664.csv"],
 )
 def test_other_digits_in_the_name_are_not_the_account(name: str) -> None:
     with pytest.raises(IngestionError, match="last 3 digits"):
@@ -860,3 +894,32 @@ def test_shares_moved_to_the_brokerage_keep_their_vest_date_and_price(files: Fil
     (lot,) = [lot for lot in replay_lots(ledger).open_lots if ledger.instruments[lot.instrument_id].ticker == "ACME"]
     assert ledger.accounts[lot.account_id].external_id == "BROKERAGE-123"
     assert (lot.acq_date.isoformat(), lot.unit_cost, lot.remaining_units) == ("2021-01-25", D(80), D(13))
+
+
+def test_a_dividend_on_no_shares_can_be_entered_by_hand_instead(files: Files) -> None:
+    raw = sample_awards()
+    files.add(raw)
+    assert unheld_dividends(load_ledger(files.conn))
+    session = create_session(files.conn, scope="full")
+    client = TestClient(create_app(files.cfg), base_url="https://localhost")
+    client.cookies.set(session_cookie_name(files.cfg), session.session_id)
+    origin = {"Origin": "https://localhost"}
+    (row,) = [row for row in client.get("/api/events").json() if row["event_type"] == "DIVIDEND"]
+    assert client.delete(f"/api/events/{row['id']}", headers=origin).status_code == 200
+    account_id = files.conn.execute("SELECT id FROM accounts").fetchone()[0]
+    body = {
+        "pan": PAN, "account_id": account_id, "kind": "equity", "ticker": "ACME", "name": "ACME",
+        "event_type": "DIVIDEND", "trade_date": "2025-03-17", "quantity": "0", "price": "0",
+        "amount": "10.00", "currency": "USD", "foreign_tax_withheld": "2.50",
+        "dividend_tax_date": "2025-03-17", "dividend_tax_country": "US",
+    }
+    assert client.post("/api/manual-events", json=body, headers=origin).status_code == 200
+    assert not unheld_dividends(load_ledger(files.conn))
+
+    # The file still has the deleted row. It is named, not added back.
+    again = files.preview(raw, force_reparse=True)
+    assert again.new_count == 0
+    assert "Previously deleted or edited by user" in [d.reason for d in again.diff_events]
+    files.add(raw, prev=again)
+    assert len(files.events("DIVIDEND")) == 1
+    assert not unheld_dividends(load_ledger(files.conn))

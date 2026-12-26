@@ -804,7 +804,9 @@ class _Builder:
             year_confirmed=self.fy in _CONFIRMED_YEARS,
             rows=tuple(rows),
             untied=untied,
-            closing_total=_sum_figures(r.closing for r in rows),
+            closing_total=_MISSING
+            if _vests_missing(self.native, self.full, self.pan, self.last)
+            else _sum_figures(r.closing for r in rows),
             dividends_total=self._payments_total(DIVIDENDS, by_event, rows),
             proceeds_total=self._payments_total(PROCEEDS, by_event, rows),
             missing=tuple(self.missing.values()),
@@ -1053,6 +1055,13 @@ def _sum_figures(figures: Iterable[AssetFigure]) -> AssetFigure:
     return AssetFigure(KNOWN, None, sum((f.amount or ZERO for f in found), ZERO))
 
 
+def _vests_missing(ledger: Ledger, replay: ReplayResult, pan: str, last: date) -> bool:
+    """Whether shares that aren't recorded may have been held on `last`."""
+    return any(u.owner_pan == pan and u.since <= last for u in unheld_dividends(ledger)) or any(
+        v.owner_pan == pan and v.day <= last for v in missing_vests(ledger, replay)
+    )
+
+
 def foreign_assets_worksheet(
     ledger: Ledger, native: Ledger | None, fy: str, pan: str, replay: ReplayResult
 ) -> ForeignAssetsWorksheet | None:
@@ -1065,7 +1074,10 @@ def foreign_assets_worksheet(
         return None
     year = fy_bounds(fy)[0].year
     period = (date(year, 1, 1), date(year, 12, 31))
-    status = foreign_tax_status(ledger, fy, pan, replay, period=period)
+    status = foreign_tax_status(
+        ledger, fy, pan, replay, period=period,
+        involved=_vests_missing(ledger, replay, pan, period[1]),
+    )
     if status is None or ledger.as_of < period[0]:
         return None
     if status.residency != "yes":

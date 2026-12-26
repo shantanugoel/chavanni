@@ -45,7 +45,7 @@ Trades, dividends and the tax taken from them are added. These are not, so enter
 - **Transfers between your Schwab accounts:** add a **Transfer Out** and a **Transfer In** no more than 3 days apart. The vest date and cost move with the shares.
 - **Splits:** record the split for the share, with the ratio from the company's announcement. The file shows only how many shares were added. Don't add those shares. If it has a **Cash In Lieu** row, enter a sale of the fraction it paid for. Check older rows of that share, as a later download may show them in split-adjusted shares.
 - **Interest and US tax on it:** the preview and History give the totals.
-- **Special dividends,** and rows whose numbers don't agree. When one dividend or tax row of a share can't be used, that share's others of the same day are left out too.
+- **Special dividends,** and rows whose numbers don't agree. When one dividend or tax row of a share can't be used, the others it may belong with are left out too.
 
 Brokerage sales and the Cash, Qualified and Non-Qualified dividend rows were built from public samples, not a real file. Check those against Schwab after importing.
 
