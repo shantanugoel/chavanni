@@ -650,7 +650,7 @@ def test_exemption_needs_an_indian_payer(
 
 
 def test_foreign_currency_dividend_event_is_left_out_for_manual_tax(tmp_path: Path) -> None:
-    """Dividends recorded in another currency stay out of tax totals ('work out by hand') until #334."""
+    """Dividends recorded in another currency stay out of tax totals until residency is answered."""
     cfg, conn = _db(tmp_path)
     with write_tx(conn):
         acc = _account(conn, PAN_A)
