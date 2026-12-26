@@ -149,13 +149,10 @@ def _collect_known_identifiers(
             if len(digits) == 12:
                 prans.add(digits)
     if conn is not None:
-        try:
-            for row in conn.execute("SELECT external_id FROM accounts WHERE kind = 'nps'").fetchall():
-                digits = "".join(ch for ch in str(row[0] or "") if ch.isdigit())
-                if len(digits) == 12:
-                    prans.add(digits)
-        except sqlite3.Error:
-            pass
+        for row in conn.execute("SELECT external_id FROM accounts WHERE kind = 'nps'").fetchall():
+            digits = "".join(ch for ch in str(row[0] or "") if ch.isdigit())
+            if len(digits) == 12:
+                prans.add(digits)
     return known_pans, frozenset(prans)
 
 

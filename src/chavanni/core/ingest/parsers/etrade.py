@@ -280,7 +280,7 @@ def detect_etrade(
     if gl_sheet is not None and gl_sheet.get("path"):
         try:
             rows = peek_sheet_rows(data, str(gl_sheet["path"]), limit=5)
-        except Exception:  # noqa: BLE001
+        except Exception:  # noqa: BLE001 - not a sheet we can recognise
             return None
         if _classify_gl_rows(rows):
             return Detection("etrade", "E*TRADE Gains & Losses Expanded workbook", 0.92)
@@ -293,7 +293,7 @@ def detect_etrade(
                 continue
             try:
                 rows = peek_sheet_rows(data, str(sheet["path"]), limit=5)
-            except Exception:  # noqa: BLE001
+            except Exception:  # noqa: BLE001 - not a sheet we can recognise
                 return None
             if _classify_benefit_history_rows(rows):
                 return Detection("etrade", "E*TRADE BenefitHistory workbook", 0.92)
@@ -307,7 +307,7 @@ def detect_etrade(
             continue
         try:
             rows = peek_sheet_rows(data, path, limit=5)
-        except Exception:  # noqa: BLE001
+        except Exception:  # noqa: BLE001 - not a sheet we can recognise
             return None
         if _classify_gl_rows(rows):
             return Detection("etrade", "E*TRADE Gains & Losses Expanded workbook", 0.92)
@@ -1729,7 +1729,7 @@ def parse_etrade(
         refusal_message=XLSX_REFUSAL,
     )
     if isinstance(result, dict) and result.get("unknown_file_kind") == "etrade_by_benefit_type":
-        raise etrade_by_benefit_type_error(filename or "")
+        raise etrade_by_benefit_type_error()
     return statement_from_jsonable(result)
 
 

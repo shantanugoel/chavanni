@@ -550,7 +550,7 @@ def _convert_event_to_inr(
             native_detail=raw_detail,
         )
     if ev.event_type in ACQUISITION_EVENTS:
-        base_facts = acquisition_facts(ev.event_type, raw_detail, ev.amount, ev.fees)
+        base_facts = acquisition_facts(ev.event_type, raw_detail, ev.amount)
         if not base_facts.acquired_known:
             cleaned_detail = {
                 k: v for k, v in raw_detail.items() if k not in CONVERTED_DETAIL_MONEY_KEYS
@@ -1795,7 +1795,7 @@ def event_facts(_ledger: Ledger, ev: LedgerEvent) -> AcquisitionFacts:
                 cost_known=False, acquired_known=False, note=OPENING_PARTIAL_NOTE
             )
     raw_detail = ev.raw_detail
-    base = acquisition_facts(ev.event_type, raw_detail, ev.raw_amount, ev.raw_fees)
+    base = acquisition_facts(ev.event_type, raw_detail, ev.raw_amount)
     if ev.employee_cost == EMPLOYEE_COST_EMPLOYER_VALUE or (
         ev.employee_cost == EMPLOYEE_COST_MONTH_END and ev.event_type == "BUY"
     ):

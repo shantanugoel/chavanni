@@ -10,7 +10,7 @@ import sqlite3
 from collections import Counter, defaultdict
 from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
 from datetime import date, timedelta
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from typing import Any
 
 from chavanni.core.account_labels import account_label
@@ -1421,7 +1421,7 @@ def _best_conflict_assignment(
                 day = None
         try:
             qty_abs: Decimal | None = abs(Decimal(text("quantity")))
-        except Exception:  # noqa: BLE001
+        except InvalidOperation:
             qty_abs = None
         detail_raw = text("detail")
         try:

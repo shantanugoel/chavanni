@@ -634,7 +634,7 @@ def _weekday(day: date) -> date:
     return day - timedelta(days=max(0, day.weekday() - 4))
 
 
-def _add_fixed_deposit(conn: sqlite3.Connection, config: Config) -> None:
+def _add_fixed_deposit(conn: sqlite3.Connection, _config: Config) -> None:
     today = today_ist()
     opened = today - timedelta(days=200)
     now = datetime.now(UTC).isoformat()
@@ -659,7 +659,7 @@ def _add_fixed_deposit(conn: sqlite3.Connection, config: Config) -> None:
         )
 
 
-def _add_waiting_statement(conn: sqlite3.Connection, config: Config) -> None:
+def _add_waiting_statement(conn: sqlite3.Connection, _config: Config) -> None:
     """Trades in two shares the demo doesn't hold, so approving them can also be undone.
 
     An undo is refused when it touches a share from the demo's imports, which have no saved copy.
@@ -706,7 +706,7 @@ def _add_waiting_statement(conn: sqlite3.Connection, config: Config) -> None:
     )
 
 
-def _add_bonus_proposal(conn: sqlite3.Connection, config: Config) -> None:
+def _add_bonus_proposal(conn: sqlite3.Connection, _config: Config) -> None:
     """A 1:10 bonus, small because the made-up prices don't fall on the ex-date."""
     today = today_ist()
     ex_date = _weekday(today - timedelta(days=5)).isoformat()

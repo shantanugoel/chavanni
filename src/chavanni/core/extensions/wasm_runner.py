@@ -150,7 +150,7 @@ def _read_process_rss_bytes(pid: int) -> int | None:
             text = proc.stdout.strip()
             if text.isdigit():
                 return int(text) * 1024
-        except Exception:
+        except Exception:  # no reading this time; the next check asks again
             return None
     return None
 
@@ -162,7 +162,7 @@ def _kill_process(proc: subprocess.Popen[bytes]) -> None:
         pass
     try:
         proc.wait(timeout=5.0)
-    except Exception:
+    except Exception:  # asked to stop; waiting longer would hold up the caller
         pass
 
 
@@ -345,7 +345,7 @@ def run_wasm_plugin(
                     parsed_env = json.loads(raw_stdout.decode("utf-8"))
                     if isinstance(parsed_env, dict):
                         envelope = parsed_env
-                except Exception:
+                except Exception:  # reported below as a protocol error
                     envelope = None
 
             if envelope is None:

@@ -68,7 +68,7 @@ _CTRL_CHARS_RE = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
 def _scrub_home_paths(text: str) -> str:
     try:
         home_str = str(Path.home())
-    except Exception:
+    except Exception:  # no home folder to hide
         home_str = ""
     if home_str and len(home_str) > 3 and home_str not in ("/", "\\"):
         text = text.replace(home_str, "~")
@@ -141,7 +141,7 @@ class DiagnosticsRingHandler(logging.Handler):
             scrubbed = [scrub_diagnostic_line(ln) for ln in raw_lines]
             with self._buf_lock:
                 self._buf.extend(scrubbed)
-        except Exception:
+        except Exception:  # handleError reports it
             self.handleError(record)
 
     def snapshot(self) -> list[str]:
@@ -183,7 +183,7 @@ def _load_known_identifiers(real_config: Config) -> tuple[tuple[str, ...], tuple
     """Read PANs and NPS PRANs from the real DB read-only for defense-in-depth scrubbing."""
     try:
         conn = connect_ro(real_config.db_path, check_version=False)
-    except Exception:
+    except Exception:  # diagnostics must work on a broken database; the patterns still mask
         return (), ()
     try:
         pans: list[str] = []
@@ -193,7 +193,7 @@ def _load_known_identifiers(real_config: Config) -> tuple[tuple[str, ...], tuple
                 val = str(row[0]).strip().upper()
                 if val:
                     pans.append(val)
-        except Exception:
+        except Exception:  # as above
             pass
         try:
             for row in conn.execute(
@@ -202,7 +202,7 @@ def _load_known_identifiers(real_config: Config) -> tuple[tuple[str, ...], tuple
                 val = str(row[0]).strip().upper()
                 if val:
                     prans.append(val)
-        except Exception:
+        except Exception:  # as above
             pass
         if prans:
             register_known_prans(prans)
@@ -295,11 +295,11 @@ def read_scheduler_logs(real_config: Config, *, max_lines: int = 200) -> list[st
 def _read_db_schema_version(real_config: Config) -> int | None:
     try:
         conn = connect_ro(real_config.db_path, check_version=False)
-    except Exception:
+    except Exception:  # shown as unknown
         return None
     try:
         return read_schema_version(conn)
-    except Exception:
+    except Exception:  # shown as unknown
         return None
     finally:
         conn.close()
@@ -337,7 +337,7 @@ def _recent_job_runs_for_diagnostics(
     """Last `limit` job runs with scrubbed errors only (never summary JSON); None if unreadable."""
     try:
         conn = connect_ro(real_config.db_path, check_version=False)
-    except Exception:
+    except Exception:  # the text says the runs could not be read
         return None
     try:
         rows = conn.execute(
@@ -349,7 +349,7 @@ def _recent_job_runs_for_diagnostics(
             """,
             (limit,),
         ).fetchall()
-    except Exception:
+    except Exception:  # the text says the runs could not be read
         return None
     finally:
         conn.close()

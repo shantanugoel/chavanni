@@ -598,7 +598,6 @@ def _evaluate(
     requested_order = mapping.get("date_order")
     requested_order = str(requested_order).lower() if requested_order else None
     date_order, date_question, date_missing = _resolve_date_order(
-        table,
         date_rows,
         date_col,
         date_heading,

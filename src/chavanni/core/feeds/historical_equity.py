@@ -696,7 +696,7 @@ def sync_historical_equity_prices(
                     parsed, splits = _parse_yahoo_chart(resp.json(), recorded_splits)
                     if parsed:
                         break
-                except Exception:
+                except Exception:  # counted as a failed download
                     had_network_error = True
                     continue
 
@@ -1221,7 +1221,7 @@ def sync_us_equity_prices(
                     )
                     if ccy_err is not None:
                         parsed = []
-            except Exception:
+            except Exception:  # counted as a failed download
                 had_network_error = True
 
             if not parsed:
@@ -1255,7 +1255,7 @@ def sync_us_equity_prices(
                         )
                         if full_ccy_err is not None:
                             full_parsed = []
-                except Exception:
+                except Exception:  # counted as a failed download
                     had_network_error = True
                 if not full_parsed:
                     failed_tickers.append(ticker)

@@ -1102,7 +1102,7 @@ def _import_transaction(
             )
         return active_count_cache[ckey]
 
-    def _check_duplicate_is_held(diff: DiffEvent, acc_id: int, inst_id: int) -> None:
+    def _check_duplicate_is_held(diff: DiffEvent, acc_id: int) -> None:
         """Refuse a commit whose preview called a row a duplicate of a row that is gone now.
 
         When an equal row is still there (the PAN correction merged two blocks of the file into
@@ -1134,9 +1134,7 @@ def _import_transaction(
         for diff in preview.diff_events:
             if diff.held_duplicate:
                 ev = diff.event
-                _check_duplicate_is_held(
-                    diff, account_ids[ev.account_key], instrument_ids[ev.instrument_key]
-                )
+                _check_duplicate_is_held(diff, account_ids[ev.account_key])
         _check_new_rows_are_still_new(conn, preview, account_ids, account_pans, instrument_ids)
 
     incoming_rows: list[IncomingRow] = []

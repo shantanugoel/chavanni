@@ -289,7 +289,7 @@ def _detect_style_from_table(
             detected = detect_csv_delimiter(text)
             if detected in _ALLOWED_DELIMITERS:
                 delimiter = detected  # type: ignore[assignment]
-        except Exception:  # noqa: BLE001
+        except Exception:  # noqa: BLE001 - keep the usual comma
             delimiter = ","
 
     default_date_fmt = (

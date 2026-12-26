@@ -324,7 +324,7 @@ def _sample_is_usable(config: Config) -> bool:
         return False
     try:
         state = inspect_database(cfg.db_path)
-    except Exception:
+    except Exception:  # an unreadable sample is made again
         return False
     if not state.exists or state.is_new or state.version != SCHEMA_VERSION:
         return False
@@ -339,7 +339,7 @@ def _sample_is_usable(config: Config) -> bool:
             is not None
         )
         return str(problems) == "ok" and has_ledger
-    except sqlite3.Error:
+    except sqlite3.Error:  # an unreadable sample is made again
         return False
     finally:
         if conn is not None:
@@ -388,7 +388,7 @@ def ensure_sample_database(config: Config, *, fresh: bool = False) -> Config:
     except Exception:
         try:
             _drop_sample_folder(real_cfg)
-        except Exception:
+        except Exception:  # report the first error, raised below
             pass
         raise
     return cfg
@@ -500,7 +500,7 @@ class DataModeController:
             except Exception:
                 try:
                     _drop_sample_folder(self.real_config)
-                except Exception:
+                except Exception:  # report the first error, raised below
                     pass
                 raise
             return "sample"

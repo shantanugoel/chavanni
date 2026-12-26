@@ -9,7 +9,7 @@ import sqlite3
 from collections import defaultdict
 from collections.abc import Callable, Collection, Mapping
 from datetime import UTC, date, datetime
-from decimal import Decimal, DecimalException, Underflow, localcontext
+from decimal import Decimal, DecimalException, InvalidOperation, Underflow, localcontext
 
 from chavanni.core.account_labels import account_label as format_account_label
 from chavanni.core.clock import today_ist
@@ -336,7 +336,7 @@ def _detect_and_parse(
 def _same_decimal(a: object, b: object) -> bool:
     try:
         return Decimal(str(a)) == Decimal(str(b))
-    except Exception:  # noqa: BLE001
+    except InvalidOperation:
         return str(a).strip() == str(b).strip()
 
 
@@ -540,27 +540,14 @@ def _known_app_kind(conn: sqlite3.Connection, inst: object) -> str | None:
     ticker = str(getattr(inst, "ticker", "") or "")
     etf_like = "ETF" in name.upper() or "BEES" in name.upper()
     if not etf_like:
-        try:
-            etf_like = bool(
-                is_etf_instrument(
-                    kind="mutual_fund",
-                    name=name,
-                    ticker=ticker,
-                    isin=isin,
-                )
-            )
-        except Exception:
-            etf_like = False
+        etf_like = is_etf_instrument(kind="mutual_fund", name=name, ticker=ticker, isin=isin)
     if listed_fmv_for_isin(isin) is not None:
         # The 2018 list holds shares and exchange-traded units; an INF ISIN is never a share.
         return "etf" if etf_like or isin.startswith("INF") else "equity"
-    try:
-        found = conn.execute(
-            "SELECT kind FROM price_feed_candidates WHERE upper(isin) = ? ORDER BY trade_date DESC LIMIT 1",
-            (isin,),
-        ).fetchone()
-    except sqlite3.Error:
-        found = None
+    found = conn.execute(
+        "SELECT kind FROM price_feed_candidates WHERE upper(isin) = ? ORDER BY trade_date DESC LIMIT 1",
+        (isin,),
+    ).fetchone()
     if found is not None and str(found["kind"] or "").lower() in (
         "equity",
         "etf",
@@ -574,7 +561,7 @@ def _known_app_kind(conn: sqlite3.Connection, inst: object) -> str | None:
             with MFISINDb() as isin_db:
                 if isin_db.direct_isin_lookup(isin):
                     return "etf" if etf_like else "mutual_fund"
-        except Exception:
+        except Exception:  # the bundled fund list is only a hint
             pass
     return None
 
@@ -1792,7 +1779,7 @@ def preview_statement(
             ev_detail = ev.detail if isinstance(ev.detail, dict) else {}
             lookup_date: date | None = ev.trade_date
             if ev.event_type in ACQUISITION_EVENTS:
-                base_facts = acquisition_facts(ev.event_type, ev_detail, ev.amount, ev.fees)
+                base_facts = acquisition_facts(ev.event_type, ev_detail, ev.amount)
                 if not base_facts.acquired_known:
                     lookup_date = None
                 else:
@@ -2315,7 +2302,7 @@ def preview_statement(
                     continue
                 try:
                     gl_fmv = Decimal(fmv_text)
-                except Exception:  # noqa: BLE001
+                except InvalidOperation:
                     continue
                 vests = active_vests_for_key(
                     conn,
@@ -2326,7 +2313,7 @@ def preview_statement(
                 for vrow in vests:
                     try:
                         stored_price = Decimal(str(vrow["price"]))
-                    except Exception:  # noqa: BLE001
+                    except InvalidOperation:
                         continue
                     if stored_price <= Decimal("0"):
                         continue
@@ -3142,7 +3129,7 @@ def _run_with_saved_pdf_passwords(
         for sname in secret_names:
             try:
                 cand_pw = get_secret(conn, config, sname)
-            except Exception:
+            except Exception:  # try the other saved passwords
                 cand_pw = None
             if not cand_pw:
                 continue

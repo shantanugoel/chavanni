@@ -70,7 +70,7 @@ from chavanni.core.ledger.user_actions import (
     recount_saved_actions,
 )
 from chavanni.core.log_redaction import redact_text, redact_text_keep_example
-from chavanni.core.number_format import plain_decimal
+from chavanni.core.number_format import plain_decimal, plain_detail_decimal
 from chavanni.core.rounding import to_paisa
 from chavanni.core.secrets import mask_pan
 from chavanni.core.tax.gains import realized_gains
@@ -1306,16 +1306,6 @@ def _fetch_active_event_row(conn: sqlite3.Connection, event_id: int) -> sqlite3.
     ).fetchone()
 
 
-def _detail_decimal_str(detail: Mapping[str, Any], key: str) -> str | None:
-    raw = detail.get(key)
-    if raw is None or raw == "":
-        return None
-    try:
-        return plain_decimal(Decimal(str(raw)))
-    except InvalidOperation:
-        return str(raw)
-
-
 def _row_snapshot_values(row: sqlite3.Row) -> dict[str, Any]:
     detail = _detail_dict(row["detail"])
     ev_type = str(row["event_type"])
@@ -1330,14 +1320,14 @@ def _row_snapshot_values(row: sqlite3.Row) -> dict[str, Any]:
         "fees": plain_decimal(Decimal(str(row["fees"]))),
         "cost_known": facts.cost_known,
         "acquired_on": str(acq_on) if acq_on else None,
-        "employee_amount": _detail_decimal_str(detail, EPF_EMPLOYEE_KEY),
-        "employer_amount": _detail_decimal_str(detail, EPF_EMPLOYER_KEY),
-        "voluntary_amount": _detail_decimal_str(detail, "voluntary_amount"),
-        "taxable_corpus": _detail_decimal_str(detail, EPF_TAXABLE_CORPUS_KEY),
-        "vested_shares": _detail_decimal_str(detail, "vested_shares"),
-        "withheld_shares": _detail_decimal_str(detail, "withheld_shares"),
-        "salary_tax_withheld": _detail_decimal_str(detail, "salary_tax_withheld"),
-        "employer_tax_inr_per_share": _detail_decimal_str(detail, "employer_tax_inr_per_share"),
+        "employee_amount": plain_detail_decimal(detail, EPF_EMPLOYEE_KEY),
+        "employer_amount": plain_detail_decimal(detail, EPF_EMPLOYER_KEY),
+        "voluntary_amount": plain_detail_decimal(detail, "voluntary_amount"),
+        "taxable_corpus": plain_detail_decimal(detail, EPF_TAXABLE_CORPUS_KEY),
+        "vested_shares": plain_detail_decimal(detail, "vested_shares"),
+        "withheld_shares": plain_detail_decimal(detail, "withheld_shares"),
+        "salary_tax_withheld": plain_detail_decimal(detail, "salary_tax_withheld"),
+        "employer_tax_inr_per_share": plain_detail_decimal(detail, "employer_tax_inr_per_share"),
         "rsu_vest_key": (
             redact_text(str(detail["rsu_vest_key"]))
             if detail.get("rsu_vest_key")

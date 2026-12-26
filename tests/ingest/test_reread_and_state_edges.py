@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import sqlite3
 from datetime import UTC, date, datetime
 from decimal import Decimal
 from pathlib import Path
@@ -358,6 +359,18 @@ def test_state_fingerprint_ignores_price_and_nav_refresh_writes(tmp_path: Path) 
     set_app_settings(conn2, {"staleness_cas_days": "20"})
     assert state_fingerprint(conn2) != base3
     conn2.close()
+
+
+def test_state_fingerprint_refuses_a_table_it_cannot_read(tmp_path: Path) -> None:
+    from chavanni.core.ingest.pipeline.reread import state_fingerprint
+
+    _, conn = ig.setup(tmp_path)
+    try:
+        conn.execute("ALTER TABLE ledger_events RENAME TO unreadable")
+        with pytest.raises(sqlite3.OperationalError, match="no such table: ledger_events"):
+            state_fingerprint(conn)
+    finally:
+        conn.close()
 
 
 # 4. Remembered skips include the partner row of a scheme change.

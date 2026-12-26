@@ -49,6 +49,7 @@ from chavanni.core.ledger.quality import (
     incomplete_row_quality,
     realized_row_quality,
 )
+from chavanni.core.pans import pan_id_for as _pan_id_for
 from chavanni.core.pans import pan_ids
 from chavanni.core.tax.class_override import (
     ClassOverrideError,
@@ -99,7 +100,6 @@ from chavanni.web.auth import (
 from chavanni.web.presenters import (
     _event_dto,
     _pan_file_part,
-    _pan_id_for,
     _quality_dto,
     _s,
     _safe_filename_part,
@@ -745,9 +745,7 @@ def get_gains(
                     ),
                     bonus_stripping_note=r.bonus_stripping_note,
                     quality=_quality_dto(
-                        realized_row_quality(ledger, r, pan_id=g_pan_id),
-                        pan_id=g_pan_id,
-                        instrument_id=r.instrument_id,
+                        realized_row_quality(ledger, r),
                     ),
                     foreign=(
                         ForeignGainDto(
@@ -814,8 +812,6 @@ def get_gains(
                     needs_employer_value=r.needs_employer_value,
                     quality=_quality_dto(
                         incomplete_row_quality(r, pan_id=g_pan_id, pan=pan),
-                        pan_id=g_pan_id,
-                        instrument_id=r.instrument_id,
                     ),
                 )
                 for r in rep.incomplete_rows
@@ -903,8 +899,8 @@ def get_gains(
                 for t in section_totals
             ],
             rows_filter=rep.rows_filter,
-            gains_quality=_quality_dto(gains_q, pan_id=g_pan_id),
-            tax_quality=_quality_dto(tax_q, pan_id=g_pan_id),
+            gains_quality=_quality_dto(gains_q),
+            tax_quality=_quality_dto(tax_q),
             foreign_tax=_foreign_tax_dto(rep.foreign_tax),
             other_method=(
                 OtherMethodDto(**other_method_payload(rep.other_method))
@@ -1043,10 +1039,8 @@ def get_tax_harvest(
                 section_labels=list(c.section_labels),
                 quality=_quality_dto(
                     harvest_suggestion_quality(
-                        ledger, c, pan_id=h_pan_id, staleness_days=staleness
+                        ledger, c, staleness_days=staleness
                     ),
-                    pan_id=h_pan_id,
-                    instrument_id=c.instrument_id,
                 ),
             )
 
@@ -1101,7 +1095,6 @@ def get_tax_harvest(
                 gains_report_quality(
                     ledger, h_gains, pan_id=h_pan_id, tax=True, figure="harvesting"
                 ),
-                pan_id=h_pan_id,
             ),
         )
 
@@ -1172,7 +1165,7 @@ def get_income(
                     total_amount=_s(r.total_amount),
                     taxable_amount=_s(r.taxable_amount),
                     exempt_amount=_s(r.exempt_amount),
-                    quality=_quality_dto(r.quality, pan_id=_pan_id_for(ledger, pan) if pan else None),
+                    quality=_quality_dto(r.quality),
                     unknown_interest=_s(r.unknown_interest) or "0.00",
                 )
                 for r in rep.by_instrument
@@ -1204,7 +1197,7 @@ def get_income(
                     rules=[TaxRuleDto(**item) for item in rules_payload(e.rule_ids, rep.fy)],
                     assumptions=list(e.assumptions),
                     rule_version=e.rule_version,
-                    quality=_quality_dto(e.quality, pan_id=_pan_id_for(ledger, pan) if pan else None),
+                    quality=_quality_dto(e.quality),
                     foreign=(
                         ForeignDividendDto(**foreign_dividend_payload(e.foreign))
                         if e.foreign is not None
@@ -1213,7 +1206,7 @@ def get_income(
                 )
                 for e in rep.events
             ],
-            quality=_quality_dto(rep.quality, pan_id=_pan_id_for(ledger, pan) if pan else None),
+            quality=_quality_dto(rep.quality),
             unknown_interest=_s(rep.unknown_interest) or "0.00",
             rule_version=rep.rule_version,
             total_dividend=_s(rep.total_dividend),

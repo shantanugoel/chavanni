@@ -110,7 +110,7 @@ def _session_status(config: Config, scope: dict[str, Any]) -> tuple[int, str | N
             "SELECT scope, expires_at FROM sessions WHERE token_hash = ?",
             (hash_session_id(token),),
         ).fetchone()
-    except Exception:  # noqa: BLE001
+    except Exception:  # noqa: BLE001 - let nobody in when the session cannot be read
         row = None
     finally:
         conn.close()
@@ -194,7 +194,7 @@ def _authenticate_ext_request(
         )
     try:
         conn_ro = connect_ro(config.db_path)
-    except Exception:  # noqa: BLE001
+    except Exception:  # noqa: BLE001 - no database, so no token can be right
         return (
             401,
             "Valid Bearer token required (Authorization: Bearer chv_...).",
@@ -266,7 +266,7 @@ def _mcp_token_valid(config: Config, scope: dict[str, Any]) -> bool:
             return check is not None and not check.paused
         finally:
             conn.close()
-    except Exception:  # noqa: BLE001
+    except Exception:  # noqa: BLE001 - let nobody in when the token cannot be checked
         return False
 
 

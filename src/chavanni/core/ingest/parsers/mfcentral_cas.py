@@ -276,7 +276,7 @@ def diagnose_mfcentral_failure(data: bytes, password: str) -> str | None:
                 chunks.append(_extract_page_text_simple(page))
             finally:
                 page.close()
-    except Exception:  # noqa: BLE001
+    except Exception:  # noqa: BLE001 - the reader reports a damaged PDF
         return None
     finally:
         doc.close()

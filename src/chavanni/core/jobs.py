@@ -326,7 +326,7 @@ def failed_parts(summary: object) -> list[dict[str, str]]:
     ]
 
 
-def _sync_nav_with_nps(conn: sqlite3.Connection, config: Config | None = None) -> dict[str, object]:
+def _sync_nav_with_nps(conn: sqlite3.Connection) -> dict[str, object]:
     """AMFI NAVs, plus the official NPS bulk NAV file when an NPS scheme is held and the feed is on."""
     from chavanni.core.settings import get_app_settings
 
@@ -350,7 +350,7 @@ def _sync_all(conn: sqlite3.Connection, config: Config) -> dict[str, object]:
 
     def nav() -> dict:
         try:
-            return _sync_nav_with_nps(conn, config)
+            return _sync_nav_with_nps(conn)
         except _NpsNavFailed as exc:
             return exc.partial_summary
 
@@ -664,7 +664,7 @@ def _run_plugins(_conn: sqlite3.Connection, cfg: Config) -> dict[str, object]:
 
 
 JOBS: dict[str, Callable[[sqlite3.Connection, Config], dict]] = {
-    "sync-nav": lambda conn, cfg: _sync_nav_with_nps(conn, cfg),
+    "sync-nav": lambda conn, _cfg: _sync_nav_with_nps(conn),
     "sync-nps-nav": lambda conn, _cfg: sync_nps_nav(conn),
     "sync-historical-nav": lambda conn, _cfg: sync_historical_mf_navs(conn),
     "sync-historical-equity": lambda conn, _cfg: sync_historical_equity_prices(conn),
@@ -1009,7 +1009,7 @@ def _execute_locked_job(
                                 run_id,
                             ),
                         )
-                except Exception:
+                except Exception:  # report the job's own error, raised below
                     pass
                 raise
         finally:

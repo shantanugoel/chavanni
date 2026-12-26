@@ -1402,7 +1402,6 @@ def _validate_archive_custom(tables: dict[str, list[dict[str, Any]]]) -> None:
                 event_type=event_type,
                 instrument_kind="custom",
                 quantity=qty,
-                amount=amt,
             )
             if str(event_type).strip().upper() == "VALUATION":
                 expected = custom_valuation_price(amt, qty)

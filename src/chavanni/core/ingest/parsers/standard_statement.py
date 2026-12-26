@@ -119,7 +119,7 @@ def detect(data: bytes, filename: str, source_kind: str | None = None) -> Detect
     if filename.lower().endswith(".json") and head.startswith(b"{"):
         try:
             decoded = json.loads(data.decode("utf-8-sig", errors="strict"))
-        except Exception:  # noqa: BLE001
+        except Exception:  # noqa: BLE001 - not JSON, so not this format
             return None
         if isinstance(decoded, dict) and decoded.get("format") == STATEMENT_V1_FORMAT:
             return Detection(NAME, "JSON statement-v1 format", 0.95)

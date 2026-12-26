@@ -242,7 +242,7 @@ def sync_historical_mf_navs(
                 for iid, isin_val in missing_amfi:
                     try:
                         info = isin_db.direct_isin_lookup(isin_val)
-                    except Exception:
+                    except Exception:  # a fund the bundled list cannot look up stays without a code
                         info = None
                     code = _extract_amfi_code(info)
                     if code:

@@ -570,7 +570,7 @@ def test_a_made_up_new_reason_appears_without_a_page_change(tmp_path: Path, monk
             make_reason("future_reason", value=Decimal("123.45"), detail="New fact."),
             make_reason("future_no_fix", value=None),
         ]
-        return build_quality(reasons, pan_id=kwargs.get("pan_id"))
+        return build_quality(reasons)
 
     monkeypatch.setattr(data_health_mod, "holding_quality", with_future)
     with _client(cfg, conn) as client:

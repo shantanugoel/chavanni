@@ -91,7 +91,7 @@ def empty_write_ahead_log(conn: sqlite3.Connection) -> None:
     conn.execute("PRAGMA busy_timeout = 0")
     try:
         conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchall()
-    except sqlite3.OperationalError:
+    except sqlite3.OperationalError:  # someone is using the log; SQLite reuses it later
         pass
     finally:
         conn.execute(f"PRAGMA busy_timeout = {timeout}")

@@ -519,10 +519,7 @@ def _upsert_latest(conn: sqlite3.Connection, rows: list[BhavcopyRow]) -> int:
             == LISTING_STATUS_NOT_INDIAN
         ):
             continue
-        try:
-            row_group = set(instrument_group_ids(conn, int(hr["id"])))
-        except Exception:
-            row_group = {int(hr["id"])}
+        row_group = set(instrument_group_ids(conn, int(hr["id"])))
         if len(row_group) > 1:
             # An already linked share needs no hint for another ISIN.
             continue
@@ -548,11 +545,8 @@ def _upsert_latest(conn: sqlite3.Connection, rows: list[BhavcopyRow]) -> int:
     def record_candidate(r: BhavcopyRow, inst_id: int) -> None:
         if inst_id in in_use_ids:
             return
-        try:
-            if set(instrument_group_ids(conn, inst_id)) & held_group_ids:
-                return
-        except Exception:
-            pass
+        if set(instrument_group_ids(conn, inst_id)) & held_group_ids:
+            return
         code = r.isin.strip().upper()
         if not code or code in held_isins:
             return

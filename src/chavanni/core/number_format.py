@@ -5,7 +5,9 @@ API values, CSV files and stored values stay plain numbers.
 
 from __future__ import annotations
 
-from decimal import ROUND_HALF_UP, Context, Decimal
+from collections.abc import Mapping
+from decimal import ROUND_HALF_UP, Context, Decimal, InvalidOperation
+from typing import Any
 
 from chavanni.core.rounding import without_noise
 
@@ -77,3 +79,14 @@ def format_decimal_min_places(value: Decimal, min_places: int) -> str:
         trimmed = frac.rstrip("0")
         frac = trimmed if len(trimmed) >= min_places else frac[:min_places]
     return f"{sign}{int_part}.{frac}"
+
+
+def plain_detail_decimal(detail: Mapping[str, Any], key: str) -> str | None:
+    """An event detail as a plain number, or as stored when it isn't one."""
+    raw = detail.get(key)
+    if raw is None or raw == "":
+        return None
+    try:
+        return plain_decimal(Decimal(str(raw)))
+    except InvalidOperation:
+        return str(raw)

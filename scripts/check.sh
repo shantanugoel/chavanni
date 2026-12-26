@@ -128,6 +128,7 @@ lane_ruff() { uv run ruff check src tests apps/imap-cas; }
 lane_imap_cas() { uv --directory apps/imap-cas run --extra dev pytest -q; }
 lane_dead_python() { uv run python scripts/check_dead_code.py; }
 lane_copies() { uv run python scripts/check_copied_functions.py; }
+lane_hidden_errors() { uv run python scripts/check_hidden_errors.py; }
 lane_dead_frontend() { pnpm --dir frontend unused; }
 lane_typecheck() { pnpm --dir frontend typecheck; }
 lane_vitest() { pnpm --dir frontend test; }
@@ -143,6 +144,7 @@ check_static() {
     dead-python lane_dead_python \
     copies lane_copies \
     dead-frontend lane_dead_frontend \
+    hidden-errors lane_hidden_errors \
     imap-cas lane_imap_cas \
     openapi check_openapi \
     typecheck lane_typecheck \

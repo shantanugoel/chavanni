@@ -458,7 +458,7 @@ def test_classification_guessed_code_is_estimated_and_worst_order_respected(tmp_
     q = holding_quality(ledger, holding, replay=replay_lots(ledger), classification_guessed=True)
     assert q.state == "estimated"
     assert any(r.code == CLASSIFICATION_GUESSED for r in q.reasons)
-    payload = quality_payload(q, pan_id=_pid(conn), instrument_id=inst.id)
+    payload = quality_payload(q)
     assert payload["reasons"][0]["code"] == CLASSIFICATION_GUESSED
     # The field shape PR #117 adds (`scheme_basis_source == "guess"`) is picked up without a
     # separate quality flag on holding, lot, realized row, incomplete row and harvest candidate.
@@ -556,20 +556,19 @@ def test_quality_links_never_contain_a_pan() -> None:
     raw = "QQQQQ1111Q"
     q = build_quality(
         [make_reason(COST_UNKNOWN, value=Decimal("100"))],
-        pan_id=raw,  # a caller passing a raw PAN by mistake is ignored, not echoed
+        # a caller passing a raw PAN by mistake is ignored, not echoed
         instrument_id=42,
     )
-    payload = quality_payload(q, pan_id=raw, instrument_id=42)
+    payload = quality_payload(q)
     text = json.dumps(payload)
     assert raw not in text
     assert "QQQQQ" not in text
     assert payload["link_path"] == "/holdings?instrument=42&fix=cost"
     q2 = build_quality(
         [make_reason(PRICE_MISSING)],
-        pan_id="p123456789012",
         instrument_id=42,
     )
-    payload2 = quality_payload(q2, pan_id="p123456789012", instrument_id=42)
+    payload2 = quality_payload(q2)
     assert payload2["link_path"] == "/inbox?tab=jobs"
     assert "p123456789012" not in json.dumps(payload2)
 
