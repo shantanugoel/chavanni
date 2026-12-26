@@ -134,7 +134,7 @@ from chavanni.core.sgb import effective_sgb_details
 from chavanni.core.tax.foreign import (
     foreign_dividend_payload,
     foreign_gain_payload,
-    foreign_lot_by_hand,
+    foreign_lot_no_term_reason,
     is_foreign_currency,
     other_method_payload,
 )
@@ -1825,7 +1825,7 @@ def create_ext_read_service(
                     "holding_from": decision.holding_from.isoformat() if decision else None,
                     "rule_note": _join_notes(
                         lot_rule_note,
-                        foreign_lot_by_hand(ledger, lot, eff_date)
+                        foreign_lot_no_term_reason(ledger, lot, eff_date)
                         if is_foreign_currency(inst)
                         else None,
                         lot.bonus_stripping_note,

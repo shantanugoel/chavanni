@@ -19,6 +19,7 @@ from chavanni.core.db.connect import write_tx
 from chavanni.core.feeds import historical_equity
 from chavanni.core.fx import load_fx_store
 from chavanni.core.ledger.engine import load_ledger, replay_lots
+from chavanni.core.ledger.models import Ledger
 from chavanni.core.ledger.reported_sales import BenefitHistory, ListedSale
 from chavanni.core.settings import create_mcp_token, set_app_settings
 from chavanni.core.tax.foreign_assets import (
@@ -33,7 +34,7 @@ from chavanni.core.tax.foreign_assets import (
 from chavanni.core.tax.gains import realized_gains
 from chavanni.core.tax.pack import PACK_FILES, RULES_CSV, TaxPackResult, build_tax_pack
 from chavanni.core.us_market_days import is_us_trading_day, last_us_trading_day
-from tests.tax.test_foreign_share_tax import PAN_A, PAN_B, Book, _csv_rows, _summary
+from tests.tax.test_foreign_share_tax import PAN_A, PAN_B, Book, _csv_rows, _summary, open_lot_terms
 
 FY = "2025-26"
 AFTER = date(2026, 1, 5)
@@ -79,22 +80,6 @@ class AssetBook(Book):
                         (inst, day.isoformat(), close),
                     )
                 day += timedelta(days=1)
-
-    def rate(self, day: str, value: str) -> None:
-        with write_tx(self.conn):
-            self.conn.execute(
-                "INSERT OR REPLACE INTO fx_rates (base, quote, as_of, source, rate)"
-                " VALUES ('USD', 'INR', ?, 'manual', ?)",
-                (day, value),
-            )
-
-    def split(self, inst: int, day: str, new: str = "2", old: str = "1", kind: str = "SPLIT") -> None:
-        with write_tx(self.conn):
-            self.conn.execute(
-                "INSERT INTO corporate_actions (instrument_id, ex_date, action_kind, ratio_num, "
-                "ratio_den, source, created_at) VALUES (?, ?, ?, ?, ?, 'manual', ?)",
-                (inst, day, kind, new, old, day),
-            )
 
     def move(self, inst: int, out: str, into: str, qty: str, **detail: str) -> None:
         self.add(inst, "TRANSFER_OUT", out, qty, "0", detail=dict(detail))
@@ -785,11 +770,9 @@ def test_a_sale_with_no_purchase_is_kept_apart_and_asked_about(book: AssetBook) 
 # --- Sales that may be missing -------------------------------------------------------------------
 
 
-def _with_missing_sale(book: AssetBook, inst: int, day: date) -> ForeignAssetsWorksheet:
-    """The worksheet when E*TRADE lists a sale of 3 shares the ledger doesn't have."""
-    ledger = book.ledger(AFTER)
-    native = load_ledger(book.conn, as_of=AFTER, basis="native")
-    native.benefit_histories = (
+def _lists_a_sale(book: AssetBook, inst: int, day: date) -> tuple[BenefitHistory, ...]:
+    """E*TRADE lists a sale of 3 shares."""
+    return (
         BenefitHistory(
             import_file_id=1,
             account_id=book.accounts[PAN_A],
@@ -799,6 +782,13 @@ def _with_missing_sale(book: AssetBook, inst: int, day: date) -> ForeignAssetsWo
             balances=(),
         ),
     )
+
+
+def _with_missing_sale(book: AssetBook, inst: int, day: date) -> ForeignAssetsWorksheet:
+    """The worksheet when E*TRADE lists a sale of 3 shares the ledger doesn't have."""
+    ledger = book.ledger(AFTER)
+    native = load_ledger(book.conn, as_of=AFTER, basis="native")
+    native.benefit_histories = _lists_a_sale(book, inst, day)
     sheet = foreign_assets_worksheet(ledger, native, FY, PAN_A, replay_lots(ledger))
     assert sheet is not None
     return sheet
@@ -825,6 +815,28 @@ def test_a_missing_sale_never_leaves_a_confident_closing_value(
     assert found == states
     # The person was still paid this much, whichever lots it was for.
     assert sheet.dividends_total.native is None and sheet.dividends_total.state == "known"
+
+
+@pytest.mark.parametrize(("listed", "missing"), [("2025-09-10", True), ("2026-01-02", False)])
+def test_an_open_lot_has_no_term_once_a_listed_sale_is_missing(
+    book: AssetBook, listed: str, missing: bool
+) -> None:
+    inst = book.share()
+    book.add(inst, "RSU_VEST", "2024-05-15", "10", "80")
+    today = date(2025, 12, 15)
+
+    def ledger() -> Ledger:
+        found = book.ledger(today)
+        found.benefit_histories = _lists_a_sale(book, inst, date.fromisoformat(listed))
+        return found
+
+    reason = "Earlier sales may not be recorded, so it isn't known which shares are left. See Quality."
+    assert open_lot_terms(ledger(), D(8000)) == [(None, reason) if missing else ("STCG", None)]
+    sale = book.add(inst, "SELL", today.isoformat(), "10", "100")
+    report = realized_gains(ledger(), FY, PAN_A)
+    assert [r.term for r in report.rows] == ([] if missing else ["STCG"])
+    left_out = [r.reasons for r in report.incomplete_rows if r.sell_event_id == sale]
+    assert left_out == ([("earlier_sales_missing",)] if missing else [])
 
 
 def test_a_lot_gone_before_the_missing_sale_keeps_its_figures(book: AssetBook) -> None:

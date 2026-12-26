@@ -16,6 +16,7 @@ from datetime import UTC, date, datetime, time
 from decimal import Decimal
 from itertools import count
 from pathlib import Path
+from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
@@ -40,7 +41,8 @@ from chavanni.core.ledger.models import Ledger
 from chavanni.core.ledger.mutations import edit_event
 from chavanni.core.ledger.quality import UNMATCHED_FOREIGN_SALE_NOTE, UNMATCHED_SALE_NOTE
 from chavanni.core.pans import pan_ids
-from chavanni.core.tax.foreign import FOREIGN_TAX_DISCLAIMER
+from chavanni.core.tax import foreign
+from chavanni.core.tax.foreign import FOREIGN_TAX_DISCLAIMER, foreign_lot_no_term_reason
 from chavanni.core.tax.gains import GainsReport, realized_gains, tax_harvesting
 from chavanni.core.tax.pack import PACK_FILES, TaxPackResult, build_tax_pack
 from chavanni.core.tax.residency import set_tax_residency
@@ -143,6 +145,22 @@ class Book:
 
     def resident(self, answer: bool | None = True, *, pan: str = PAN_A, fy: str = FY) -> None:
         set_tax_residency(self.conn, pan, fy, answer)
+
+    def rate(self, day: str, value: str) -> None:
+        with write_tx(self.conn):
+            self.conn.execute(
+                "INSERT OR REPLACE INTO fx_rates (base, quote, as_of, source, rate)"
+                " VALUES ('USD', 'INR', ?, 'manual', ?)",
+                (day, value),
+            )
+
+    def split(self, inst: int, day: str, new: str = "2", old: str = "1", kind: str = "SPLIT") -> None:
+        with write_tx(self.conn):
+            self.conn.execute(
+                "INSERT INTO corporate_actions (instrument_id, ex_date, action_kind, ratio_num, "
+                "ratio_den, source, created_at) VALUES (?, ?, ?, ?, ?, 'manual', ?)",
+                (inst, day, kind, new, old, day),
+            )
 
     def ledger(self, as_of: date = AS_OF) -> Ledger:
         return load_ledger(self.conn, as_of=as_of)
@@ -751,23 +769,113 @@ def test_an_open_lot_shows_the_term_a_sale_today_would_get(
     assert {r.acq_date.isoformat(): r.term for r in book.gains().rows} == terms
 
 
-def test_an_open_split_lot_needs_a_price_for_its_term(book: Book) -> None:
+def open_lot_terms(ledger: Ledger, price: Decimal | None) -> list[tuple[str | None, str | None]]:
+    """Each open lot's term at a rupee price, with the reason when it has none."""
+    shown = []
+    for lot in replay_lots(ledger).open_lots:
+        decision, _note, _cls = open_lot_tax_context(ledger, lot, price=price)
+        reason = foreign_lot_no_term_reason(ledger, lot, ledger.as_of)
+        assert (decision is None) == (reason is not None)
+        shown.append((decision.term if decision else None, reason))
+    return shown
+
+
+def test_a_lot_an_earlier_short_sale_may_have_sold_has_no_term(book: Book) -> None:
+    inst = book.share()
+    book.resident()
+    book.add(inst, "RSU_VEST", "2024-01-15", "10", "100")
+    book.add(inst, "SELL", "2025-06-16", "15", "120")
+    book.add(inst, "RSU_VEST", "2025-07-15", "10", "100")
+    assert open_lot_terms(book.ledger(), Decimal("9000")) == [
+        (None, "An earlier sale is short, so it isn't known which shares are left. See Quality.")
+    ]
+    sale = book.add(inst, "SELL", AS_OF.isoformat(), "10", "120")
+    report = book.gains()
+    assert report.rows == []
+    assert [r.reasons for r in report.incomplete_rows if r.sell_event_id == sale] == [
+        ("unmatched_disposal",)
+    ]
+
+
+def test_a_purchase_after_a_short_sale_keeps_its_term(book: Book) -> None:
+    inst = book.share()
+    book.resident()
+    book.add(inst, "BUY", "2024-01-15", "10", "100")
+    book.add(inst, "SELL", "2025-06-16", "15", "120")
+    book.add(inst, "BUY", "2025-07-15", "10", "100")
+    assert open_lot_terms(book.ledger(), Decimal("9000")) == [("STCG", None)]
+    book.add(inst, "SELL", AS_OF.isoformat(), "10", "120")
+    assert [r.term for r in book.gains().rows] == ["STCG"]
+
+
+def test_an_open_lot_whose_split_changes_its_term_shows_none(book: Book) -> None:
     book.resident()
     inst = book.share()
-    book.add(inst, "BUY", "2024-01-15", "10", "150")
+    book.rate("2024-01-15", "80")
+    book.rate(AS_OF.isoformat(), "94")
+    book.rate("2026-11-30", "94")
+    book.add(inst, "BUY", "2024-01-15", "10", "100")
+    book.split(inst, "2025-06-10")
+    reason = "Split on 10 Jun 2025, so the term depends on whether the sale is at a gain."
+    # $44 at 94 is above the cost at the trade day's 80 and below it at the month-end 82.78.
+    for price in (Decimal(44 * 94), None):
+        assert open_lot_terms(book.ledger(), price) == [(None, reason)]
+    book.add(inst, "SELL", AS_OF.isoformat(), "20", "44")
+    [row] = book.gains().rows
+    assert row.gain is not None and row.gain < 0 and row.term == "LTCG"
+
+
+@pytest.mark.parametrize(
+    ("bought", "split", "term"),
+    [("2023-01-16", "2024-06-10", "LTCG"), ("2025-01-15", "2025-06-10", "STCG")],
+)
+def test_an_open_lot_keeps_a_term_its_split_cannot_change(
+    book: Book, bought: str, split: str, term: str
+) -> None:
+    book.resident()
+    inst = book.share()
+    book.add(inst, "BUY", bought, "10", "100")
+    book.split(inst, split)
+    for price in (Decimal("9000"), Decimal("100"), None):
+        assert open_lot_terms(book.ledger(), price) == [(term, None)]
+    book.add(inst, "SELL", AS_OF.isoformat(), "20", "44")
+    assert [r.term for r in book.gains().rows] == [term]
+
+
+def test_an_open_foreign_lot_with_no_owner_asks_for_one(book: Book) -> None:
+    inst = book.share()
     with write_tx(book.conn):
-        book.conn.execute(
-            "INSERT INTO corporate_actions (instrument_id, ex_date, action_kind, ratio_num, ratio_den,"
-            " source, created_at) VALUES (?, '2025-06-10', 'SPLIT', '2', '1', 'manual', '2025-06-10')",
-            (inst,),
-        )
+        book.conn.execute("UPDATE accounts SET owner_pan = NULL WHERE id = ?", (book.accounts[PAN_A],))
+    book.add(inst, "BUY", "2024-01-15", "10", "100")
+    assert open_lot_terms(book.ledger(), None) == [(None, "Set the account's owner in Settings.")]
+
+
+def test_open_lots_share_one_reading_of_what_may_be_missing(
+    book: Book, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls = []
+    real = foreign.holdings_in_doubt
+
+    def counted(*args: Any) -> Any:
+        calls.append(args)
+        return real(*args)
+
+    monkeypatch.setattr(foreign, "holdings_in_doubt", counted)
+    book.resident()
+    indian = book.share("Indian Ltd", currency="INR", isin="INE002A01018")
+    for day in ("2025-01-15", "2025-02-17"):
+        book.add(indian, "BUY", day, "10", "100", currency="INR")
     ledger = book.ledger()
-    [lot] = replay_lots(ledger).open_lots
-    decision, note, _cls = open_lot_tax_context(ledger, lot, price=None)
-    assert decision is None and "sold at a gain" in (note or "")
-    for price, term in ((Decimal("9000"), "STCG"), (Decimal("100"), "LTCG")):
-        decision, note, _cls = open_lot_tax_context(ledger, lot, price=price)
-        assert decision is not None and decision.term == term and note is not None
+    for lot in replay_lots(ledger).open_lots:
+        open_lot_tax_context(ledger, lot, price=None)
+    assert calls == []
+    inst = book.share()
+    for day in ("2025-01-15", "2025-02-17", "2025-03-17"):
+        book.add(inst, "BUY", day, "10", "100")
+    ledger = book.ledger()
+    for lot in replay_lots(ledger).open_lots:
+        open_lot_tax_context(ledger, lot, price=None)
+    assert len(calls) == 1
 
 
 def test_a_short_foreign_sale_says_a_split_may_be_missing(book: Book) -> None:
