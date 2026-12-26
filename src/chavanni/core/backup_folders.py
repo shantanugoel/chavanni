@@ -118,13 +118,25 @@ def marker_encryption_id(folder: Path) -> str | None:
 
 def _write_json_atomic(target: Path, payload: dict[str, object]) -> None:
     tmp = target.with_name(f".{target.name}.{os.getpid()}.tmp")
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, PRIVATE_FILE_MODE)
     try:
-        os.write(fd, (json.dumps(payload, sort_keys=True) + "\n").encode("utf-8"))
-        os.fsync(fd)
-    finally:
-        os.close(fd)
-    os.replace(tmp, target)
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, PRIVATE_FILE_MODE)
+        try:
+            # os.write may write less than asked (a full disk, a signal), so keep
+            # feeding the rest instead of trusting one call to land the whole payload.
+            remaining = memoryview((json.dumps(payload, sort_keys=True) + "\n").encode("utf-8"))
+            while remaining:
+                written = os.write(fd, remaining)
+                if written <= 0:
+                    raise OSError(f"short write to {tmp}")
+                remaining = remaining[written:]
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        os.replace(tmp, target)
+    except BaseException:
+        # A failed write, fsync or replace must not leave the partial temp file behind.
+        tmp.unlink(missing_ok=True)
+        raise
     fsync_dir(target.parent)
 
 
