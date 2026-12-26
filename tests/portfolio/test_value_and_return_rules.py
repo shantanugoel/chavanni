@@ -384,6 +384,49 @@ def test_twr_money_switched_between_holdings_the_same_day_is_not_new_money(
     assert res.twr_pct == Decimal(expected)
 
 
+def test_twr_day_trade_profit_and_loss_are_not_a_switch(tmp_path: Path) -> None:
+    """₹10,000 held; two ₹1,00,000 day trades make ₹20,000 and lose ₹10,000: 220,000 / 210,000."""
+    cfg, conn = _setup(tmp_path)
+    _pan(conn, PAN_A, primary=True)
+    acc = _account(conn, PAN_A)
+    held = _inst(conn, isin="INE000A01001", ticker="H", name="Held")
+    _event(conn, acc, held, "BUY", "2026-03-02", "100", "100", "10000.00")
+    for day in ("2026-03-02", "2026-03-12", "2026-12-09"):
+        _price(conn, held, day, "100")
+    for isin, sold_at in (("INE000A01002", "1200"), ("INE000A01003", "900")):
+        traded = _inst(conn, isin=isin, ticker=isin[-3:], name=f"Traded {isin}")
+        _event(conn, acc, traded, "BUY", "2026-03-12", "100", "1000", "100000.00")
+        _event(conn, acc, traded, "SELL", "2026-03-12", "100", sold_at, f"{sold_at}00.00")
+        _price(conn, traded, "2026-03-12", sold_at)
+    ledger = load_ledger(conn)
+    res = twr_and_series(ledger, date(2026, 3, 2), date(2026, 12, 9), replay=replay_lots(ledger))
+    conn.close()
+    assert res.twr_pct == Decimal("4.8")
+
+
+def test_twr_units_transferred_out_do_not_pay_for_a_purchase(tmp_path: Path) -> None:
+    """₹10,000 of A is between own accounts while ₹10,000 of new money buys B, which falls 10%."""
+    cfg, conn = _setup(tmp_path)
+    _pan(conn, PAN_A, primary=True)
+    acc = _account(conn, PAN_A)
+    other_acc = _account(conn, PAN_A, "ACC-2")
+    a = _inst(conn, isin="INE000A01001", ticker="A", name="Share A")
+    b = _inst(conn, isin="INE000A01002", ticker="B", name="Share B")
+    _event(conn, acc, a, "BUY", "2026-03-02", "100", "100", "10000.00")
+    _event(conn, acc, a, "TRANSFER_OUT", "2026-03-12", "100", "100", "10000.00")
+    _event(conn, other_acc, a, "TRANSFER_IN", "2026-03-13", "100", "100", "10000.00")
+    _event(conn, acc, b, "BUY", "2026-03-12", "100", "100", "10000.00")
+    for day in ("2026-03-02", "2026-03-12", "2026-03-13", "2026-12-09"):
+        _price(conn, a, day, "100")
+    for day in ("2026-03-12", "2026-03-13", "2026-12-09"):
+        _price(conn, b, day, "90")
+    ledger = load_ledger(conn)
+    res = twr_and_series(ledger, date(2026, 3, 2), date(2026, 12, 9), replay=replay_lots(ledger))
+    conn.close()
+    # (9,000 + 10,000) / (10,000 + 10,000)
+    assert res.twr_pct == Decimal("-5.0")
+
+
 def test_twr_keeps_the_interest_of_a_deposit_renewed_the_same_day(tmp_path: Path) -> None:
     """₹1,00,000 earns ₹7,000 in a year; all of it goes into a new deposit that day: +7%."""
     cfg, conn = _setup(tmp_path)
