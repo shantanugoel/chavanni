@@ -88,10 +88,11 @@ from chavanni.core.ledger.quality import (
     realized_row_quality,
     reason_spec,
 )
-from chavanni.core.ledger.reported_sales import missing_reported_sales, missing_vests
+from chavanni.core.ledger.reported_sales import missing_reported_sales, vest_requests
 from chavanni.core.ledger.settlement import find_possible_double_counts
 from chavanni.core.log_redaction import redact_text
 from chavanni.core.pans import pan_id_for as _pan_id_for
+from chavanni.core.rsu import WHERE_SCHWAB_VESTS_ARE
 from chavanni.core.secrets import mask_pan, master_key_path
 from chavanni.core.settings import (
     effective_staleness_days,
@@ -175,6 +176,10 @@ _DISPOSAL_REASONS = frozenset(
     {UNMATCHED_DISPOSAL, SALE_PRICE_UNKNOWN, DISPOSAL_VALUE_UNKNOWN}
 )
 _VEST_REQUESTS_SHOWN = 5
+_VESTS_TO_FIX = (
+    "Schwab stock-award sales or dividends don't match the vests recorded. Add or correct the vests "
+    "in Holdings."
+)
 _BACKUP_CACHE_LOCK = threading.Lock()
 _BACKUP_CHECK_CACHE: dict[tuple[str, int, int], bool] = {}
 
@@ -2082,10 +2087,7 @@ def build_data_health(
                     category="reconcile",
                 )
 
-        vest_requests: dict[int, list[str]] = defaultdict(list)
-        for vest in missing_vests(ledger, rep):
-            if not pan or vest.owner_pan == pan:
-                vest_requests[vest.instrument_id].append(" ".join(vest.requests()))
+        asked_vests = vest_requests(ledger, rep, pan)
 
         for bucket_data in reason_buckets.values():
             code = str(bucket_data["code"])
@@ -2135,14 +2137,20 @@ def build_data_health(
                         prefix = prefix[:-1] + " may have used shares from another demat."
                         clean = clean[len(sentence) :].strip()
                     bucket_detail = f"{prefix} {clean}".strip() if clean else prefix
-            if code == UNMATCHED_DISPOSAL and (requests := vest_requests.get(inst_id)):
+            if code == UNMATCHED_DISPOSAL and (requests := asked_vests.get(inst_id)):
+                explanation = _VESTS_TO_FIX
                 more = len(requests) - _VEST_REQUESTS_SHOWN
                 bucket_detail = " ".join(requests[:_VEST_REQUESTS_SHOWN]) + (
                     f" {more} more sale{'s' if more > 1 else ''} of this share also "
-                    f"name{'' if more > 1 else 's'} a missing vest; see its transactions."
+                    f"need{'' if more > 1 else 's'} vests; see its transactions."
                     if more > 0
                     else ""
                 )
+                if bucket_detail.count(WHERE_SCHWAB_VESTS_ARE) > 1:
+                    bucket_detail = (
+                        f"{bucket_detail.replace(f' {WHERE_SCHWAB_VESTS_ARE}', '')} "
+                        f"{WHERE_SCHWAB_VESTS_ARE}"
+                    )
             if (
                 code == SALE_PRICE_UNKNOWN
                 and bucket_detail

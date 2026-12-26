@@ -36,15 +36,16 @@ Removing a holding from Holdings does not make a later file re-add it. Tick **Ig
 
 ### Charles Schwab files
 
-On Schwab's site, open **Accounts → History**. Choose your brokerage account, or **Equity Award Center** for stock awards, then the longest date range and all transaction types, and **Search → Export → CSV**. Upload both files as downloaded, in any order. Files may overlap. Keep the brokerage file's name: its last three account digits are only there.
+On Schwab's site, open **Accounts → History**. Choose your brokerage account, or **Equity Award Center** for stock awards, then the longest date range and all transaction types, and **Search → Export → CSV**. Upload both files as downloaded, in any order. Files may overlap. Keep the brokerage file's name: its last three account digits are only there, as in `Individual_XXX123_Transactions….csv`.
 
 Trades, dividends and the tax taken from them are added. These are not, so enter them by hand. The preview names each row, and **Inbox → History → rows not added** keeps the list.
 
-- **RSU vests:** add one **RSU vest** in the account the shares arrived in, with all the shares received after tax withholding. If the share split later, enter the count and price from before the split. A sale of award shares names its vests, and stays out of gains until they are recorded.
+- **RSU vests:** add one **RSU vest** in the account the shares arrived in, with all the shares received after tax withholding. If the share split later, enter the count and price from before the split. A sale of award shares names its vests, and stays out of gains until they are recorded. Schwab's files don't list vests you haven't sold, so check them all against its **Equity Details** report, whose share counts and prices are after any split. To enter many at once, use the Chavanni CSV template with `RSU_VEST` rows in USD, account `EQUITY-AWARDS` and institution `Charles Schwab`. Add your PAN to those rows.
 - **ESPP purchases:** add a buy, with the market value on the purchase date.
 - **Transfers between your Schwab accounts:** add a **Transfer Out** and a **Transfer In** no more than 3 days apart. The vest date and cost move with the shares.
-- **Splits:** record the split for the share. Don't add the extra shares. Check older rows of that share, as a later download may show them in split-adjusted shares.
-- **Interest, special dividends** and rows whose numbers don't agree.
+- **Splits:** record the split for the share, with the ratio from the company's announcement. The file shows only how many shares were added. Don't add those shares. If it has a **Cash In Lieu** row, enter a sale of the fraction it paid for. Check older rows of that share, as a later download may show them in split-adjusted shares.
+- **Interest and US tax on it:** the preview and History give the totals.
+- **Special dividends,** and rows whose numbers don't agree. When one dividend or tax row of a share can't be used, that share's others of the same day are left out too.
 
 Brokerage sales and the Cash, Qualified and Non-Qualified dividend rows were built from public samples, not a real file. Check those against Schwab after importing.
 

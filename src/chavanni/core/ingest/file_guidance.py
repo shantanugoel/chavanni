@@ -23,6 +23,10 @@ XLSX_MAX_UNPACKED_BYTES = 100 * 1024 * 1024
 XLSX_MAX_ROWS = 200_000
 XLSX_MAX_COLUMNS = 16_384
 XLSX_MAX_USED_COLUMNS = 256
+_PEEK_MAX_SHEET_BYTES = 512 * 1024
+_PEEK_MAX_SHARED_BYTES = 512 * 1024
+_PEEK_MAX_ROW_EVENTS = 50
+_PEEK_MAX_CELLS_PER_ROW = 80
 
 
 @dataclass(frozen=True, slots=True)
@@ -701,6 +705,128 @@ def _xlsx_rows(raw_bytes: bytes, limit: int = MAX_GUIDANCE_ROWS) -> list[list[st
             else:
                 out_row.append(str(value))
         out.append(out_row)
+    return out
+
+
+def peek_sheet_rows(raw_bytes: bytes, sheet_path: str, limit: int = 5) -> list[list[str]]:
+    """Strictly bounded XML row peek for detection without loading openpyxl in the parent process.
+
+    Bounds BOTH raw XML bytes read (512 KiB) and total `<row>` elements scanned (50), so a
+    malicious or styled-empty 2M-row sheet finishes in milliseconds with negligible RSS.
+    """
+    if not sheet_path:
+        return []
+    rows: list[list[tuple[str, object] | str]] = []
+    needed_shared: set[int] = set()
+    with zipfile.ZipFile(io.BytesIO(raw_bytes)) as zf:
+        names = set(zf.namelist())
+        if sheet_path not in names:
+            return []
+        parser = ET.XMLPullParser(events=("end",))
+        row_events_seen = 0
+        bytes_read = 0
+        done = False
+        with zf.open(sheet_path) as fh:
+            while not done and bytes_read < _PEEK_MAX_SHEET_BYTES:
+                chunk = fh.read(min(65_536, _PEEK_MAX_SHEET_BYTES - bytes_read))
+                if not chunk:
+                    break
+                bytes_read += len(chunk)
+                try:
+                    parser.feed(chunk)
+                    events_batch = list(parser.read_events())
+                except ET.ParseError:
+                    return []
+                for _, elem in events_batch:
+                    if _local(elem.tag) != "row":
+                        continue
+                    row_events_seen += 1
+                    cells: list[tuple[int, tuple[str, object] | str]] = []
+                    col_cursor = 0
+                    for c in elem:
+                        if _local(c.tag) != "c":
+                            continue
+                        if len(cells) >= _PEEK_MAX_CELLS_PER_ROW:
+                            break
+                        ref = c.attrib.get("r", "")
+                        letters = "".join(ch for ch in ref if ch.isalpha()).upper()
+                        col = 0
+                        for ch in letters:
+                            col = col * 26 + (ord(ch) - 64)
+                        if col <= 0:
+                            col_cursor += 1
+                            col = col_cursor
+                        else:
+                            col_cursor = col
+                        cell_type = c.attrib.get("t", "")
+                        value: tuple[str, object] | str = ""
+                        if cell_type == "inlineStr":
+                            value = "".join(
+                                t.text or "" for t in c.iter() if _local(t.tag) == "t"
+                            )
+                        else:
+                            v = next((ch for ch in c if _local(ch.tag) == "v"), None)
+                            raw_v = v.text if v is not None and v.text is not None else ""
+                            if cell_type == "s":
+                                try:
+                                    idx = int(raw_v)
+                                except ValueError:
+                                    idx = -1
+                                if idx >= 0:
+                                    needed_shared.add(idx)
+                                value = ("shared", idx)
+                            else:
+                                value = raw_v
+                        cells.append((col, value))
+                    cells.sort(key=lambda item: item[0])
+                    row_vals = [val for _, val in cells if val != ""]
+                    elem.clear()
+                    if row_vals:
+                        rows.append(row_vals)
+                        if len(rows) >= limit:
+                            done = True
+                            break
+                    if row_events_seen >= _PEEK_MAX_ROW_EVENTS:
+                        done = True
+                        break
+        shared: dict[int, str] = {}
+        if needed_shared and "xl/sharedStrings.xml" in names:
+            max_needed = max(needed_shared)
+            ss_parser = ET.XMLPullParser(events=("end",))
+            ss_bytes = 0
+            index = 0
+            ss_done = False
+            with zf.open("xl/sharedStrings.xml") as fh:
+                while not ss_done and ss_bytes < _PEEK_MAX_SHARED_BYTES:
+                    chunk = fh.read(min(65_536, _PEEK_MAX_SHARED_BYTES - ss_bytes))
+                    if not chunk:
+                        break
+                    ss_bytes += len(chunk)
+                    try:
+                        ss_parser.feed(chunk)
+                        ss_events = list(ss_parser.read_events())
+                    except ET.ParseError:
+                        break
+                    for _, elem in ss_events:
+                        if _local(elem.tag) != "si":
+                            continue
+                        if index in needed_shared:
+                            shared[index] = "".join(
+                                t.text or "" for t in elem.iter() if _local(t.tag) == "t"
+                            )
+                        index += 1
+                        elem.clear()
+                        if index > max_needed:
+                            ss_done = True
+                            break
+    out: list[list[str]] = []
+    for row in rows:
+        out.append(
+            [
+                shared.get(int(v[1]), "") if isinstance(v, tuple) and v[0] == "shared" else str(v)
+                for v in row
+            ]
+        )
     return out
 
 

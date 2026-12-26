@@ -18,7 +18,7 @@ import sqlite3
 from collections import defaultdict
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field, replace
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal
 from itertools import chain
 from typing import TYPE_CHECKING
@@ -28,6 +28,9 @@ from chavanni.core.clock import to_ist_date
 from chavanni.core.rsu import (
     RSU_VEST_DATE_KEY,
     RSU_WITHHELD_SHARES_KEY,
+    SCHWAB_AWARDS_KIND,
+    SCHWAB_BROKERAGE_KIND,
+    WHERE_SCHWAB_VESTS_ARE,
     AwardLot,
     add_vests_request,
     employee_cost_basis,
@@ -56,6 +59,8 @@ _NEARBY_DAYS = 7
 _ESPP = "ESPP"
 # A vest entered by hand may have the day the shares arrived instead.
 _VEST_ENTRY_DAYS = 5
+# Shares sold after the day that fixes who is paid still get the dividend, which comes weeks later.
+_DIVIDEND_AFTER_SALE_DAYS = 60
 _PURCHASE_TYPES = frozenset({"RSU_VEST", "BUY", "OPENING_LOT", "TRANSFER_IN"})
 
 ETRADE_BENEFIT_HISTORY_SQL = """
@@ -248,8 +253,9 @@ class ShortSale:
             one = len(self.recorded_vests) == 1
             return (
                 f"{short} The {_join_days(self.recorded_vests)} "
-                f"{'vest is' if one else 'vests are'} recorded. Check {'its' if one else 'their'} "
-                "date, the shares you received and any split.",
+                f"{'vest is' if one else 'vests are'} recorded. Check that "
+                f"{'it is' if one else 'they are'} dated on or before the sale, and check the shares "
+                "you received and any split.",
             )
         if self.from_plan:
             return (
@@ -298,7 +304,48 @@ class MissingVest:
                 f"{self.account_name}, dated on or before this sale and no more than "
                 f"{_transfer_days()} days apart."
             )
+        if self.not_recorded:
+            out.append(WHERE_SCHWAB_VESTS_ARE)
         return tuple(out)
+
+
+@dataclass(frozen=True, slots=True)
+class UnheldDividends:
+    """Dividends of a share that the awards account held none of, so vests must be missing."""
+
+    symbol: str
+    owner_pan: str | None
+    account_id: int
+    instrument_id: int
+    account_name: str
+    # Event id -> payment day, oldest first.
+    paid: tuple[tuple[int, date], ...]
+
+    @property
+    def since(self) -> date:
+        return self.paid[0][1]
+
+    @property
+    def account_ids(self) -> tuple[int, ...]:
+        return (self.account_id,)
+
+    @property
+    def instrument_ids(self) -> tuple[int, ...]:
+        return (self.instrument_id,)
+
+    def requests(self) -> tuple[str, ...]:
+        first = self.since.isoformat()
+        what = (
+            f"The {self.symbol} dividend of {first} was paid"
+            if len(self.paid) == 1
+            else f"{len(self.paid)} {self.symbol} dividends, the first on {first}, were paid"
+        )
+        return (
+            f"{what} though {self.account_name} held no {self.symbol} shares in the "
+            f"{_DIVIDEND_AFTER_SALE_DAYS} days before, so vests are missing. Add every {self.symbol} "
+            "RSU vest to that account, also those you haven't sold.",
+            WHERE_SCHWAB_VESTS_ARE,
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -306,7 +353,7 @@ class Doubt:
     """From `since`, the purchases left in one account aren't known."""
 
     since: date
-    missing: MissingSales | ShortSale | MissingVest
+    missing: MissingSales | ShortSale | MissingVest | UnheldDividends
 
 
 @dataclass(slots=True)
@@ -746,7 +793,7 @@ def _purchases(ledger: Ledger) -> _Purchases:
         if (
             ev.event_type not in _PURCHASE_TYPES
             # A buy or reinvestment that happens to be near a vest would hide that it's missing.
-            or ev.source_kind == "schwab_brokerage"
+            or ev.source_kind == SCHWAB_BROKERAGE_KIND
             or (ev.event_type == "TRANSFER_IN" and not ev.detail.get(ACQUIRED_ON_KEY))
             or not _live(ledger, ev.account_id)
         ):
@@ -843,6 +890,84 @@ def missing_vests(ledger: Ledger, replay: ReplayResult) -> tuple[MissingVest, ..
         if ev.event_type == "SELL" and ev.trade_date <= ledger.as_of
     )
     return tuple(missing for missing in found if missing is not None)
+
+
+def unheld_dividends(ledger: Ledger) -> tuple[UnheldDividends, ...]:
+    """Dividends in Schwab's awards file for shares its account hadn't held for weeks."""
+    from chavanni.core.ledger.engine import ACQUISITION_EVENTS, replay_checkpoints
+
+    cached = ledger.memo.get("unheld_dividends")
+    if cached is not None:
+        return cached
+    paid = [
+        ev
+        for ev in ledger.events
+        if ev.event_type == "DIVIDEND"
+        and ev.source_kind == SCHWAB_AWARDS_KIND
+        and ev.trade_date <= ledger.as_of
+        and _live(ledger, ev.account_id)
+    ]
+    found: dict[tuple[int, int], list[LedgerEvent]] = defaultdict(list)
+    if paid:
+        index = _purchases(ledger)
+        arrived: dict[tuple[int, int], list[date]] = defaultdict(list)
+        for ev in ledger.events:
+            if ev.event_type in ACQUISITION_EVENTS:
+                arrived[(ev.account_id, ev.instrument_id)].append(ev.trade_date)
+        # Shares held on any of those days were there when they began, or arrived during them.
+        begins = {
+            ev.id: ev.trade_date - timedelta(days=_DIVIDEND_AFTER_SALE_DAYS + 1) for ev in paid
+        }
+        days = sorted(set(begins.values()))
+        states = replay_checkpoints(ledger, days)
+        for ev in paid:
+            begin = begins[ev.id]
+            keys = [(ev.account_id, iid) for iid in index.shares(ledger, ev.instrument_id)]
+            if not any(
+                (key in states and states[key][days.index(begin)][0] > _TOLERANCE)
+                or any(begin < day < ev.trade_date for day in arrived[key])
+                for key in keys
+            ):
+                found[(ev.account_id, ev.instrument_id)].append(ev)
+    out = []
+    for (account_id, instrument_id), events in found.items():
+        acc, inst = ledger.accounts[account_id], ledger.instruments[instrument_id]
+        out.append(
+            UnheldDividends(
+                symbol=inst.ticker or inst.name,
+                owner_pan=acc.owner_pan,
+                account_id=account_id,
+                instrument_id=instrument_id,
+                account_name=account_label(acc.institution, acc.external_id, acc.kind),
+                paid=tuple(sorted(((ev.id, ev.trade_date) for ev in events), key=lambda p: (p[1], p[0]))),
+            )
+        )
+    ledger.memo["unheld_dividends"] = tuple(out)
+    return tuple(out)
+
+
+def unheld_dividend_request(ledger: Ledger, dividend: LedgerEvent) -> str | None:
+    for unheld in unheld_dividends(ledger):
+        if any(event_id == dividend.id for event_id, _day in unheld.paid):
+            return " ".join(unheld.requests())
+    return None
+
+
+def vest_requests(ledger: Ledger, replay: ReplayResult, pan: str | None) -> dict[int, list[str]]:
+    """Share -> what its award dividends and sales still need, each cause as one text."""
+    out: dict[int, list[str]] = defaultdict(list)
+    for unheld in unheld_dividends(ledger):
+        if not pan or unheld.owner_pan == pan:
+            out[unheld.instrument_id].append(" ".join(unheld.requests()))
+    for ev in ledger.events:
+        if (
+            ev.event_type == "SELL"
+            and ev.trade_date <= ledger.as_of
+            and (not pan or ledger.accounts[ev.account_id].owner_pan == pan)
+            and (request := award_sale_request(ledger, replay, ev)) is not None
+        ):
+            out[ev.instrument_id].append(request)
+    return out
 
 
 def award_sale_request(ledger: Ledger, replay: ReplayResult, sale: LedgerEvent) -> str | None:
@@ -943,6 +1068,9 @@ def holdings_in_doubt(
                 len(out) - 1,
                 _follow(ledger, replay, [((aid, short.instrument_id), doubt) for aid in mine]),
             )
+    for unheld in unheld_dividends(ledger):
+        key = (unheld.account_id, unheld.instrument_id)
+        out.append(_follow(ledger, replay, [(key, Doubt(unheld.since, unheld))]))
     return out
 
 
@@ -1009,7 +1137,7 @@ def missing_before(
     m: ClosedLotMatch,
     doubts: list[dict[tuple[int, int], Doubt]],
     events_by_id: dict[int, LedgerEvent],
-) -> MissingSales | ShortSale | MissingVest | None:
+) -> MissingSales | ShortSale | MissingVest | UnheldDividends | None:
     """What may have taken the purchase FIFO gave this sale."""
     if m.linked_vest_key is not None and m.rsu_vest_key == m.linked_vest_key:
         # A cover sale draws only from its own vest.

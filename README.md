@@ -2,6 +2,8 @@
 
 **Chavanni** is a local-first portfolio and Indian tax workbench for a multi-PAN household — stocks, mutual funds, SGBs, EPF/PPF and NPS, with no paid APIs and your ledger kept on your own machine.
 
+It's for people who file tax in India, including residents with foreign shares, RSUs and ESPPs. Rupees are the base currency, and tax returns in other countries aren't covered.
+
 ## Table of contents
 
 - [Showcase](#showcase)

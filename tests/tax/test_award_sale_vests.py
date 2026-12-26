@@ -6,6 +6,8 @@ with a $0.10 fee. All of it is made up.
 
 from __future__ import annotations
 
+import io
+import zipfile
 from datetime import date
 from decimal import Decimal
 from pathlib import Path
@@ -15,8 +17,8 @@ import pytest
 from chavanni.core.analytics.data_health import build_data_health
 from chavanni.core.db.connect import write_tx
 from chavanni.core.ledger.engine import load_ledger, replay_lots
-from chavanni.core.ledger.reported_sales import missing_vests
-from chavanni.core.rsu import SOLD_AWARD_LOTS_KEY
+from chavanni.core.ledger.reported_sales import missing_vests, unheld_dividends
+from chavanni.core.rsu import SOLD_AWARD_LOTS_KEY, check_vests_note
 from tests.tax.test_foreign_assets import AFTER, FY, AssetBook
 from tests.tax.test_foreign_share_tax import PAN_A
 
@@ -54,6 +56,18 @@ class AwardBook(AssetBook):
                 ]
             },
         )
+
+    def dividend(self, day: str, source: str = "schwab_awards_transactions") -> int:
+        self.rate(day, "80")
+        return self.add(self.acme, "DIVIDEND", day, "0", "0", amount="10", source_kind=source)
+
+    def unheld(self) -> tuple[str, list[str]] | None:
+        """What dividends paid on no recorded shares ask for, and the days they were paid."""
+        found = unheld_dividends(self.native())
+        assert len(found) <= 1
+        if not found:
+            return None
+        return " ".join(found[0].requests()), [day.isoformat() for _id, day in found[0].paid]
 
     def in_brokerage(self, event_type: str, day: str, qty: str, price: str, **more: object) -> int:
         first, self.accounts[PAN_A] = self.accounts[PAN_A], self.second
@@ -279,3 +293,124 @@ def test_an_indian_sale_without_a_purchase_reads_as_before(book: AwardBook) -> N
     indian = book.share("Indian Co", currency="INR")
     short = book.add(indian, "SELL", SOLD, "5", "100", currency="INR")
     assert book.places(short)["transaction"] == []
+
+
+QUARTERS = [f"{year}-{day}" for year in (2024, 2025) for day in ("03-14", "06-13", "09-12", "12-12")]
+
+
+def test_dividends_after_every_recorded_share_was_sold_ask_for_vests(book: AwardBook) -> None:
+    book.vest(qty="12.5")
+    book.award_sale("2024-05-06")
+    for day in QUARTERS:
+        book.dividend(day)
+    # June's was paid 38 days after the sale, so those shares may have earned it.
+    asked = book.unheld()
+    assert asked is not None and asked[1] == QUARTERS[2:]
+    assert "every ACME RSU vest" in asked[0] and "Equity Details" in asked[0]
+
+    book.vest("2023-01-25", "20", "90")
+    assert book.unheld() is None
+
+
+@pytest.mark.parametrize(("sold", "asked"), [("2025-04-14", False), ("2025-04-13", True)])
+def test_shares_sold_within_sixty_days_may_have_earned_the_dividend(
+    book: AwardBook, sold: str, asked: bool
+) -> None:
+    book.vest(qty="12.5")
+    book.award_sale(sold)
+    book.dividend("2025-06-13")
+    assert (book.unheld() is not None) is asked
+
+
+def test_only_the_awards_file_pays_dividends_on_vests_alone(book: AwardBook) -> None:
+    book.dividend("2025-06-13", "manual")
+    book.dividend("2025-06-13", "schwab_brokerage")
+    assert book.unheld() is None
+
+
+def test_a_dividend_on_no_shares_puts_the_year_and_later_sales_in_doubt(book: AwardBook) -> None:
+    first = book.dividend("2025-03-14")
+    book.vest("2025-09-02", "13", "90")
+    book.rate("2025-09-02", "80")
+    book.dividend("2025-12-12")
+
+    # Nothing left the lot, so only its part of the year's dividends isn't known.
+    sheet = book.assets()
+    (row,) = sheet.rows
+    assert row.dividends.amount is None and row.closing.amount is not None
+    assert sheet.dividends_total is not None and sheet.dividends_total.amount == D(1600)
+
+    book.rate("2025-12-15", "80")
+    sale = book.add(book.acme, "SELL", "2025-12-15", "5", "110")
+    asked = book.unheld()
+    assert asked is not None and asked[1] == ["2025-03-14"]
+    found = book.places(sale)
+    # The sale has its shares. The dividend is what shows the gap in the transaction list.
+    assert found.pop("transaction") == []
+    found["transaction"] = book.places(first)["transaction"]
+    for place, texts in found.items():
+        assert any(asked[0] in text for text in texts), place
+    assert book.gains(FY).rows == []
+    (row,) = book.assets().rows
+    assert (row.closing.amount, row.dividends.amount, row.proceeds.amount) == (None, None, None)
+
+    book.vest()
+    assert book.unheld() is None
+    assert not any(book.places(sale).values()) and not any(book.places(first).values())
+    assert [g.sell_event_id for g in book.gains(FY).rows] == [sale]
+    assert all(r.dividends.amount is not None for r in book.assets().rows)
+
+
+def test_quality_says_once_where_the_vests_are_listed(book: AwardBook) -> None:
+    book.dividend("2025-03-14")
+    sale = book.award_sale()
+    (detail,) = book.places(sale)["quality"]
+    assert "2025-03-14" in detail and "C000001" in detail
+    assert detail.count("Equity Details") == 1
+
+
+def test_a_sale_before_the_dividend_is_not_in_doubt(book: AwardBook) -> None:
+    book.vest(qty="12.5")
+    sale = book.award_sale()
+    book.dividend("2025-12-12")
+    assert book.unheld() is not None
+    assert [g.sell_event_id for g in book.gains(FY).rows] == [sale]
+
+
+def test_a_partly_entered_list_of_vests_gets_only_a_reminder(book: AwardBook) -> None:
+    book.vest()
+    book.dividend("2025-03-14")
+    note = check_vests_note(["ACME"])
+    sheet, pack = book.assets(), book.assets_pack()
+    assert note in sheet.notes
+    with zipfile.ZipFile(io.BytesIO(pack.zip_bytes)) as made:
+        assert note in made.read("schedule_fa.csv").decode()
+    assert book.unheld() is None
+    assert sheet.missing == () and not [m for m in pack.missing if "ACME" in m.what_to_enter]
+    (row,) = sheet.rows
+    assert row.dividends.amount == D(800)
+
+
+def test_people_without_schwab_awards_get_no_reminder(book: AwardBook) -> None:
+    book.vest()
+    book.dividend("2025-03-14", "manual")
+    assert not any("Schwab" in note for note in book.assets().notes)
+
+
+def test_a_vest_entered_after_its_sale_gives_one_explanation(book: AwardBook) -> None:
+    book.vest("2025-05-08", qty="12.5")
+    sale = book.add(
+        book.acme, "SELL", SOLD, "12.5", "100",
+        detail={SOLD_AWARD_LOTS_KEY: [{
+            "grant": "C000001", "vest_date": SOLD, "vest_price": "80", "shares": "12.5", "proceeds": "1250",
+        }]},
+    )
+    (note,) = book.places(sale)["transaction"]
+    assert "vest is recorded" in note and "on or before the sale" in note
+    assert "No earlier purchase" not in note
+    (item,) = [
+        i
+        for i in build_data_health(book.ledger(AFTER), book.conn, book.cfg, pan=PAN_A)["items"]
+        if i["code"] == "unmatched_disposal"
+    ]
+    assert "No earlier purchase" not in item["explanation"] + item["detail"]

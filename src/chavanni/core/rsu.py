@@ -59,6 +59,13 @@ ESPP_VALUE_NEEDED_NOTE = (
 # kept as evidence and to ask for missing vests; which purchases a sale uses is still first-in,
 # first-out.
 SOLD_AWARD_LOTS_KEY = "schwab_lots"
+SCHWAB_AWARDS_KIND = "schwab_awards_transactions"
+SCHWAB_BROKERAGE_KIND = "schwab_brokerage"
+WHERE_SCHWAB_VESTS_ARE = (
+    "Schwab's Equity Details report lists your vests, with share counts and prices after any later "
+    "split. To enter many at once, use the Chavanni CSV template in Inbox → Import: RSU_VEST rows "
+    "in USD, with account EQUITY-AWARDS and institution Charles Schwab."
+)
 
 UNMATCHED_REASON_VEST_MISSING = "linked_vest_missing"
 UNMATCHED_REASON_VEST_SHORTAGE = "linked_vest_shortage"
@@ -231,7 +238,17 @@ def add_vests_request(symbol: str, lots: Iterable[AwardLot], *, known_missing: b
     return (
         f"Schwab says it sold {'; '.join(str(lot) for lot in lots)}. {add} Enter all the shares you "
         f"received, after tax withholding, not only those sold. If {symbol} split after "
-        f"{'the vest' if one else 'a vest'}, enter the share count and price from before the split."
+        f"{'the vest' if one else 'a vest'}, enter the share count and price from before the split, "
+        "and record the split too."
+    )
+
+
+def check_vests_note(symbols: Iterable[str]) -> str:
+    """Shown wherever Schwab's awards rows are used: nothing in them shows a vest nobody sold."""
+    names = ", ".join(sorted(set(symbols)))
+    return (
+        "Schwab's transactions files aren't a full list of your vests, so check that every "
+        f"{names} vest is entered. {WHERE_SCHWAB_VESTS_ARE}"
     )
 
 

@@ -30,6 +30,7 @@ from chavanni.web.auth import create_session, session_cookie_name
 
 D = Decimal
 PAN = "ABCDE1234F"
+TEMPLATE = Path(__file__).parents[2] / "frontend/src/assets/chavanni_import_template.csv"
 AWARDS_NAME = "EquityAwardsCenter_Transactions_20250601.csv"
 BROKERAGE_NAME = "Individual_XXX123_Transactions_20250601.csv"
 AWARD_HEADINGS = [
@@ -367,10 +368,74 @@ def test_a_special_or_prior_year_dividend_is_held_out_with_its_tax() -> None:
         )
     )
     assert parsed.events == []
-    special, prior, orphan = sorted(not_added(parsed), key=lambda t: t.split(" was")[0].split()[-1])
+    special, tax, prior, orphan = sorted(not_added(parsed), key=lambda t: t.split(" was")[0].split()[-1])
     assert "Special Dividend AAA" in special and "the tax taken from it" in special
+    assert "NRA Tax Adj AAA" in tax and "tax on a dividend that was not added" in tax
     assert "Pr Yr Cash Div BBB" in prior
     assert "NRA Tax Adj CCC" in orphan and "no dividend of that share and date" in orphan
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        trade("03/28/2025", "NRA Tax Adj", amount="$2.50"),
+        trade("03/28/2025", "NRA Tax Adj", amount="-$2.5O"),
+        trade("03/28/2025", "NRA Tax Adj", "1", amount="-$2.50"),
+        trade("03/28/2025", "Qualified Dividend", amount="-$10.00"),
+        trade("03/28/2025", "Special Dividend", "2", amount="$10.00"),
+    ],
+)
+def test_a_row_that_cannot_be_used_holds_out_that_shares_whole_day(bad: dict[str, str]) -> None:
+    parsed = parse(
+        brokerage_csv(
+            [
+                trade("03/28/2025", "Qualified Dividend", amount="$10.00"),
+                trade("03/28/2025", "NRA Tax Adj", amount="-$2.50"),
+                bad,
+                trade("03/28/2025", "NRA Tax Adj", amount="-$1.50"),
+                trade("03/28/2025", "Qualified Dividend", amount="$4.00", symbol="XMPL"),
+                trade("06/27/2025", "Qualified Dividend", amount="$5.00"),
+            ]
+        )
+    )
+    assert sorted((e.instrument_key, e.amount) for e in parsed.events) == [
+        ("EQUITY:EXFD", D(5)), ("EQUITY:XMPL", D(4)),
+    ]
+    lines = not_added(parsed)
+    assert len(lines) == 4 and all(line.startswith("2025-03-28 ") and "EXFD" in line for line in lines)
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        award_row("03/17/2025", "Tax Withholding", "$2.50"),
+        award_row("03/17/2025", "Tax Reversal", "$2.50"),
+        award_row("03/17/2025", "Dividend", ""),
+    ],
+)
+def test_an_awards_row_that_cannot_be_used_holds_out_the_whole_day(bad: dict[str, str]) -> None:
+    good = [award_row("03/17/2025", "Tax Withholding", "-$2.50"), award_row("03/17/2025", "Dividend", "$10.00")]
+    parsed = parse(awards_csv([good[0], bad, good[1]]))
+    assert parsed.events == []
+    assert len(not_added(parsed)) == 3
+
+
+def test_tax_without_a_symbol_is_totalled_beside_the_interest() -> None:
+    parsed = parse(
+        brokerage_csv(
+            [
+                trade("06/11/2025", "Credit Interest", amount="$1.20", symbol=""),
+                trade("06/11/2025", "NRA Tax Adj", amount="-$0.30", symbol=""),
+                trade("06/10/2025", "Credit Interest", amount="$0.80", symbol=""),
+                trade("06/10/2025", "NRA Tax Adj", amount="-$0.20", symbol=""),
+                trade("06/09/2025", "NRA Tax Adj", amount="$0.10", symbol=""),
+            ]
+        )
+    )
+    refund, totals = not_added(parsed)
+    assert "2025-06-09 NRA Tax Adj" in refund
+    assert "$2.00 in total" in totals and "$0.50 in total" in totals
+    assert totals in parsed.info_notes
 
 
 # --- Rows that are held out ------------------------------------------------------------------------
@@ -379,7 +444,7 @@ def test_a_special_or_prior_year_dividend_is_held_out_with_its_tax() -> None:
 @pytest.mark.parametrize(
     ("action", "quantity", "advice"),
     [
-        ("Stock Split", "40", "Record the split for ACME"),
+        ("Stock Split", "40", "added 40 shares for a split. Record the split for ACME with the ratio"),
         ("Stock Plan Activity", "5", "exactly 5 shares in this account"),
         ("Journal", "5", "Transfer Out"),
         ("Security Transfer", "5", "Transfer Out"),
@@ -437,6 +502,19 @@ def test_one_vest_with_two_rows_is_asked_for_once() -> None:
         "The ACME vest of 2025-06-13 (award C000002)",
     ]
     assert all("add the vest there instead, once" in line for line in lines)
+    assert not any("one vest or more" in line for line in lines)
+
+
+def test_two_deposits_of_one_vest_are_both_shown() -> None:
+    rows = [
+        award_row("06/16/2025", "Deposit", Description="RS", Quantity="5"),
+        {"AwardId": "C000001", "VestDate": "06/13/2025"},
+        award_row("06/16/2025", "Deposit", Description="RS", Quantity="3"),
+        {"AwardId": "C000001", "VestDate": "06/13/2025"},
+    ]
+    (line,) = not_added(parse(awards_csv(rows)))
+    assert "Deposit ACME, 5 shares" in line and "Deposit ACME, 3 shares" in line
+    assert "one vest or more" in line
 
 
 def test_only_the_first_twenty_lines_are_shown_before_commit() -> None:
@@ -548,6 +626,16 @@ def test_a_renamed_brokerage_file_asks_for_its_account_digits(files: Files) -> N
     with pytest.raises(IngestionError, match="last 3 digits"):
         files.preview(sample_brokerage(), "download.csv")
     assert files.preview(sample_brokerage(), "Joint-XXX987-Transactions (1).csv").accounts[0].external_id == "BROKERAGE-987"
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["Schwab_xxx_2025.csv", "Individual_XXXX1234_Transactions.csv", "Individual_XXX1234.csv",
+     "Individual_xxx123.csv", "FOXXX123.csv", "XXX12.csv"],
+)
+def test_other_digits_in_the_name_are_not_the_account(name: str) -> None:
+    with pytest.raises(IngestionError, match="last 3 digits"):
+        schwab.parse_schwab(sample_brokerage(), name)
 
 
 # --- Importing, again and in any order -------------------------------------------------------------
@@ -705,6 +793,33 @@ def test_the_preview_names_the_vests_a_sale_needs(files: Files) -> None:
     (request,) = [w for w in prev.warnings if "C000001" in w]
     for fact in ("12.5 shares", "2021-01-25", "$80.00", "isn't in Chavanni yet", "after tax withholding"):
         assert fact in request
+
+
+def test_a_file_without_a_sale_still_says_vests_are_not_listed(files: Files) -> None:
+    prev = files.preview(awards_csv([award_row("03/17/2025", "Dividend", "$10.00")]))
+    (note,) = [w for w in prev.warnings if "Equity Details" in w]
+    assert "every ACME vest is entered" in note
+
+
+@pytest.mark.parametrize(("institution", "files_first"), [("Charles Schwab", True), ("charles schwab", False)])
+def test_the_csv_template_adds_dollar_vests_to_the_awards_account(
+    files: Files, institution: str, files_first: bool
+) -> None:
+    headings = TEMPLATE.read_text().splitlines()[0].split(",")
+    rows = [
+        {
+            "account": "EQUITY-AWARDS", "institution": institution, "pan": PAN, "kind": "equity",
+            "ticker": "ACME", "name": "ACME", "event_type": "RSU_VEST", "trade_date": day,
+            "quantity": quantity, "price": "80", "currency": "USD",
+        }
+        for day, quantity in (("2021-01-25", "13"), ("2022-01-25", "4"))
+    ]
+    order = [(sample_awards(), None), (_csv(headings, rows), "vests.csv")]
+    for raw, name in order if files_first else order[::-1]:
+        files.add(raw, name)
+    assert files.held() == {("EQUITY-AWARDS", "ACME"): D("4.5")}
+    assert files.conn.execute("SELECT COUNT(*) FROM accounts").fetchone()[0] == 1
+    assert {lot.unit_cost for lot in replay_lots(load_ledger(files.conn, basis="native")).open_lots} == {D(80)}
 
 
 def test_adding_the_vest_leaves_the_unsold_shares(files: Files) -> None:

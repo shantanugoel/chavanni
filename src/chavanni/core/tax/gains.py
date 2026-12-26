@@ -67,6 +67,7 @@ from chavanni.core.ledger.quality import (
 from chavanni.core.ledger.reported_sales import (
     MissingSales,
     MissingVest,
+    UnheldDividends,
     award_sale_request,
     holdings_in_doubt,
     missing_before,
@@ -1498,6 +1499,8 @@ def _foreign_share_rows(
                         if earlier_missing
                         else "a vest that a sale names isn't in its account. "
                         if isinstance(missing_first, MissingVest)
+                        else "vests are missing from its account. "
+                        if isinstance(missing_first, UnheldDividends)
                         else "an earlier sale didn't find all its shares and may have sold these. "
                     )
                     + request,

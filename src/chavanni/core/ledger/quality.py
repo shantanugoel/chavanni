@@ -1756,6 +1756,9 @@ def _reason_note(r: QualityReason) -> str:
     spec = _REASON_SPECS[r.code]
     detail = f" {r.detail.strip()}" if r.detail and r.detail.strip() else ""
     amount = _fmt_value(r.value)
+    if detail and r.code == UNMATCHED_DISPOSAL:
+        # It says what is missing. The purchase may be recorded with a wrong date or count.
+        return f"{detail.strip()} {r.count} {'item' if r.count == 1 else 'items'} affected; {amount}."
     return f"{spec.explanation}{detail} {r.count} {'item' if r.count == 1 else 'items'} affected; {amount}."
 
 
@@ -2308,6 +2311,11 @@ def event_quality(ledger, ev, *, pan_id: str | None = None, replay=None) -> Qual
             else award_sale_request(ledger, replay, ev)
         )
         if note is not None:
+            reasons.append(make_reason(UNMATCHED_DISPOSAL, detail=note))
+    if ev.event_type == "DIVIDEND" and inst is not None and inst.currency != "INR":
+        from chavanni.core.ledger.reported_sales import unheld_dividend_request
+
+        if (note := unheld_dividend_request(ledger, ev)) is not None:
             reasons.append(make_reason(UNMATCHED_DISPOSAL, detail=note))
     if not reasons:
         from chavanni.core.ledger.engine import provident_valuation_note

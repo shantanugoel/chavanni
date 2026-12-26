@@ -17,9 +17,15 @@ from decimal import Decimal
 from typing import Any
 
 from chavanni.core.clock import today_ist
-from chavanni.core.ingest.accounts import account_key
+from chavanni.core.ingest.accounts import (
+    SCHWAB_AWARDS_ACCOUNT,
+    SCHWAB_BROKERAGE_PREFIX,
+    SCHWAB_INSTITUTION,
+    account_key,
+)
 from chavanni.core.ingest.file_guidance import (
     XLSX_MAX_UNPACKED_BYTES,
+    peek_sheet_rows,
     schwab_other_file_error,
     xlsx_sheet_info,
     xlsx_unpacked_size,
@@ -38,21 +44,22 @@ from chavanni.core.ingest.parsers.csv_guard import (
     decode_statement_text,
     read_csv_strict,
 )
-from chavanni.core.ingest.parsers.etrade import (
-    _dec_str,
-    _make_equity_instrument,
-    _norm_hdr,
-    _peek_sheet_rows,
-)
 from chavanni.core.ingest.parsers.interface import Detection, Parser
-from chavanni.core.rsu import SOLD_AWARD_LOTS_KEY, add_vests_request, sold_award_lots
+from chavanni.core.ingest.parsers.us_shares import decimal_text, norm_heading, us_share
+from chavanni.core.rsu import (
+    SCHWAB_AWARDS_KIND,
+    SCHWAB_BROKERAGE_KIND,
+    SOLD_AWARD_LOTS_KEY,
+    add_vests_request,
+    check_vests_note,
+    sold_award_lots,
+)
 
 NAME = "schwab"
 PARSER_VERSION = "schwab-v1"
-AWARDS = "schwab_awards_transactions"
-BROKERAGE = "schwab_brokerage"
+AWARDS = SCHWAB_AWARDS_KIND
+BROKERAGE = SCHWAB_BROKERAGE_KIND
 SCHWAB_SOURCE_KINDS = frozenset({AWARDS, BROKERAGE})
-INSTITUTION = "Charles Schwab"
 
 # Four years of ordinary activity is far smaller. Each row takes much more memory than its bytes, so
 # the general upload limit is too high for a CSV.
@@ -73,7 +80,7 @@ _DATE_RE = re.compile(r"(\d\d/\d\d/\d{4})(?: as of (\d\d/\d\d/\d{4}))?")
 _SYMBOL_RE = re.compile(r"[A-Z][A-Z0-9]{0,5}(?:[./][A-Z]{1,2})?")
 _AWARD_RE = re.compile(r"[A-Za-z0-9-]{1,30}")
 _PLAIN_TEXT_RE = re.compile(r"[A-Za-z0-9 .,&'()/+-]{1,60}")
-_ACCOUNT_DIGITS_RE = re.compile(r"x{3,}[-_ ]?\d?(\d{3})(?!\d)", re.IGNORECASE)
+_ACCOUNT_DIGITS_RE = re.compile(r"(?<![A-Za-z0-9])XXX(\d{3})(?![A-Za-z0-9])")
 
 _AWARDS_FIELDS = (
     "date", "action", "symbol", "description", "quantity", "feesandcommissions", "amount",
@@ -139,7 +146,7 @@ class _Row:
 
     @property
     def action(self) -> str:
-        return _norm_hdr(self.get("action"))
+        return norm_heading(self.get("action"))
 
     @property
     def symbol(self) -> str:
@@ -159,7 +166,7 @@ class _Row:
         if symbol:
             label += f" {symbol}"
         try:
-            return f"{label}, {_dec_str(_number(self, 'quantity', _MAX_QUANTITY)[0])} shares"
+            return f"{label}, {decimal_text(_number(self, 'quantity', _MAX_QUANTITY)[0])} shares"
         except _BadRow:
             return label
 
@@ -262,6 +269,7 @@ class _Import:
     skipped: Counter[str] = field(default_factory=Counter)
     info_notes: list[str] = field(default_factory=list)
     interest: Decimal = _ZERO
+    tax_without_symbol: Decimal = _ZERO
 
     def hold(self, row: _Row, advice: str) -> None:
         self.not_added.append(f"{row.label} was not added. {advice}")
@@ -284,7 +292,7 @@ class _Import:
         """`same_row` is what, besides the usual facts, tells two rows apart."""
         symbol = _symbol(row)
         day, posted = _dates(row.get("date"))
-        instrument = _make_equity_instrument(symbol)
+        instrument = us_share(symbol)
         detail = dict(detail or {})
         if posted is not None:
             detail["posted_date"] = posted.isoformat()
@@ -340,10 +348,18 @@ class _Import:
             for action, count in self.skipped.items()
         ] + self.info_notes
         listed = list(self.not_added)
-        if self.interest:
+        if self.interest or self.tax_without_symbol:
+            amounts = []
+            if self.interest:
+                amounts.append(f"Credit Interest of ${self.interest:,.2f} in total")
+            if self.tax_without_symbol:
+                amounts.append(
+                    f"US tax of ${self.tax_without_symbol:,.2f} in total (NRA Tax Adj rows without a "
+                    "share symbol, usually tax on interest)"
+                )
             note = (
-                f"Credit Interest of ${self.interest:,.2f} in total was not added. It is foreign "
-                "income, so add it to your return by hand."
+                f"{' and '.join(amounts)} {'were' if len(amounts) > 1 else 'was'} not added. "
+                "Interest is foreign income, so add it and any tax on it to your return by hand."
             )
             notes.append(note)
             listed.append(note)
@@ -382,8 +398,8 @@ def _file_kind(data: bytes) -> str | None:
             return None
         try:
             for sheet in xlsx_sheet_info(data)[:5]:
-                for row in _peek_sheet_rows(data, str(sheet.get("path") or ""), limit=12):
-                    if other := _other_report({_norm_hdr(cell) for cell in row}):
+                for row in peek_sheet_rows(data, str(sheet.get("path") or ""), limit=12):
+                    if other := _other_report({norm_heading(cell) for cell in row}):
                         return other
         except Exception:  # noqa: BLE001 - a damaged workbook is refused by the general path
             return None
@@ -403,7 +419,7 @@ def _file_kind(data: bytes) -> str | None:
         return "realized"
     lines = [line for line in head.splitlines()[:15] if line.strip()]
     for number, cells in enumerate(csv.reader(lines)):
-        headings = {_norm_hdr(cell) for cell in cells}
+        headings = {norm_heading(cell) for cell in cells}
         if number == 0 and {"action", "feesandcommissions"} <= headings:
             return AWARDS
         if number == 0 and {"action", "fees & comm"} <= headings:
@@ -433,7 +449,7 @@ def _read_rows(data: bytes, required: tuple[str, ...], bound: frozenset[str]) ->
     records = [r for r in records if any(cell.strip() for cell in r.cells)]
     if not records:
         raise IngestionError("This Schwab file is empty.")
-    headings = [_norm_hdr(cell) for cell in records[0].cells]
+    headings = [norm_heading(cell) for cell in records[0].cells]
     while headings and not headings[-1]:
         headings.pop()
     counts = Counter(headings)
@@ -486,21 +502,33 @@ def _add_dividends(
 ) -> None:
     """Put each day's tax on its dividend. Only one reading may fit, or the day is held out."""
     days: dict[tuple[str, date], tuple[list[_Row], list[_Row]]] = defaultdict(lambda: ([], []))
+    # A day with a row that can't be used has no figure to trust: that row may be part of its tax.
+    unusable: set[tuple[str, date]] = set()
     for is_tax, group in ((False, rows), (True, taxes)):
         for row in group:
             try:
-                _symbol(row)
-                _no_quantity(row)
-                _money(row, negative=is_tax)
-                days[(row.symbol, _dates(row.get("date"))[0])][is_tax].append(row)
+                key = (_symbol(row), _dates(row.get("date"))[0])
             except _BadRow as why:
                 out.problem(row, why)
+                continue
+            if row.action == "tax reversal":
+                out.hold(row, _AWARDS_ADVICE[row.action])
+                unusable.add(key)
+                continue
+            try:
+                _no_quantity(row)
+                _money(row, negative=is_tax)
+            except _BadRow as why:
+                out.problem(row, why)
+                unusable.add(key)
+            else:
+                days[key][is_tax].append(row)
 
     def add(row: _Row, tax: Decimal) -> None:
         day = _dates(row.get("date"))[0]
         detail = (
             {
-                "foreign_tax_withheld": _dec_str(tax),
+                "foreign_tax_withheld": decimal_text(tax),
                 "dividend_tax_date": day.isoformat(),
                 "dividend_tax_country": "US",
             }
@@ -508,9 +536,17 @@ def _add_dividends(
             else {}
         )
         # A later file that has the tax an earlier one lacked is asked about, not dropped.
-        out.add(row, "DIVIDEND", amount=_money(row), same_row=f"TAX:{_dec_str(tax)}", detail=detail)
+        out.add(row, "DIVIDEND", amount=_money(row), same_row=f"TAX:{decimal_text(tax)}", detail=detail)
 
-    for dividends, withheld in days.values():
+    for key, (dividends, withheld) in days.items():
+        if key in unusable:
+            for row in (*dividends, *withheld):
+                out.hold(
+                    row,
+                    "Another dividend or tax row of this share and date can't be used, so none of "
+                    "them were added. Enter the dividend by hand with all its tax.",
+                )
+            continue
         tax = sum((_money(row, negative=True) for row in withheld), _ZERO)
         gross = sum((_money(row) for row in dividends), _ZERO)
         payouts = [row for row in dividends if out.kind == AWARDS or row.action in _BROKERAGE_DIVIDENDS]
@@ -528,7 +564,9 @@ def _add_dividends(
                     "Enter the dividend by hand with its date"
                     + (" and the tax taken from it that day." if withheld else "."),
                 )
-        elif not withheld or len(dividends) > len(payouts):
+            for row in withheld:
+                out.hold(row, "It is tax on a dividend that was not added. Enter it with that dividend.")
+        elif not withheld:
             for row in dividends:
                 if row in payouts:
                     add(row, _ZERO)
@@ -587,7 +625,7 @@ def _add_trade(out: _Import, row: _Row) -> None:
     _check_trade(quantity, price, gross)
     out.add(
         row, "SELL" if sell else "BUY", quantity=quantity[0], price=price[0], amount=gross,
-        fees=fees, same_row=f"FEES:{_dec_str(fees)}",
+        fees=fees, same_row=f"FEES:{decimal_text(fees)}",
     )
 
 
@@ -599,11 +637,16 @@ def _is_other_dividend(action: str) -> bool:
 def _held_brokerage_row(out: _Import, row: _Row) -> None:
     symbol = row.symbol if _SYMBOL_RE.fullmatch(row.symbol) else "the share"
     try:
-        units = _dec_str(_above_zero(row, "quantity", _MAX_QUANTITY)[0])
+        units = decimal_text(_above_zero(row, "quantity", _MAX_QUANTITY)[0])
     except _BadRow:
         units = None
     if row.action == "stock split" and units and not row.get("amount"):
-        out.hold(row, f"Schwab added these shares for a split. Record the split for {symbol}.")
+        out.hold(
+            row,
+            f"Schwab added {units} shares for a split. Record the split for {symbol} with the ratio "
+            "from the company's announcement; this file doesn't give it. If the file has a Cash In "
+            "Lieu row for the split, also enter a sale of the fraction of a share it paid for.",
+        )
     elif row.action == "stock plan activity" and units:
         out.hold(
             row,
@@ -624,7 +667,7 @@ def _parse_brokerage(data: bytes, filename: str) -> ParsedStatement:
             "has the last 3 digits of the account the way Schwab writes them, for example "
             "Individual_XXX123_Transactions.csv, then import it again."
         )
-    out = _Import(BROKERAGE, _account(f"BROKERAGE-{digits.group(1)}"))
+    out = _Import(BROKERAGE, _account(f"{SCHWAB_BROKERAGE_PREFIX}{digits.group(1)}"))
     rows, extra = _read_rows(data, _BROKERAGE_FIELDS, frozenset())
     dividends: list[_Row] = []
     taxes: list[_Row] = []
@@ -633,20 +676,21 @@ def _parse_brokerage(data: bytes, filename: str) -> ParsedStatement:
         cash_only = not row.symbol and not row.get("quantity")
         if row.action in ("buy", "sell", "reinvest shares"):
             trades.append(row)
-        elif row.action in _BROKERAGE_DIVIDENDS or (
-            _is_other_dividend(row.action) and not row.get("quantity")
-        ):
+        elif row.action in _BROKERAGE_DIVIDENDS or _is_other_dividend(row.action):
             dividends.append(row)
         elif row.action == "nra tax adj" and row.symbol:
             taxes.append(row)
-        elif row.action == "credit interest" and cash_only:
+        elif row.action in ("credit interest", "nra tax adj") and cash_only:
             try:
                 _dates(row.get("date"))
-                out.interest += _money(row)
+                if row.action == "credit interest":
+                    out.interest += _money(row)
+                else:
+                    out.tax_without_symbol += _money(row, negative=True)
             except _BadRow as why:
                 out.problem(row, why)
         elif (row.action == "journal" and not row.get("quantity")) or (
-            cash_only and (row.action == "nra tax adj" or row.action.startswith(_CASH_ACTIONS))
+            cash_only and row.action.startswith(_CASH_ACTIONS)
         ):
             readable = _PLAIN_TEXT_RE.fullmatch(row.get("action"))
             out.skipped[row.get("action") if readable else "cash"] += 1
@@ -693,9 +737,9 @@ def _add_award_sale(out: _Import, row: _Row) -> None:
             {
                 "grant": grant,
                 "vest_date": vested.isoformat(),
-                "vest_price": _dec_str(vest_price),
-                "shares": _dec_str(shares[0]),
-                "proceeds": _dec_str(got),
+                "vest_price": decimal_text(vest_price),
+                "shares": decimal_text(shares[0]),
+                "proceeds": decimal_text(got),
             }
         )
     if units != quantity:
@@ -706,7 +750,7 @@ def _add_award_sale(out: _Import, row: _Row) -> None:
     out.add(
         row, "SELL", quantity=quantity,
         price=prices.pop() if len(prices) == 1 else gross / quantity, amount=gross, fees=fees,
-        same_row=f"FEES:{_dec_str(fees)};{';'.join(parts)}", detail={SOLD_AWARD_LOTS_KEY: lots},
+        same_row=f"FEES:{decimal_text(fees)};{';'.join(parts)}", detail={SOLD_AWARD_LOTS_KEY: lots},
     )
 
 
@@ -728,21 +772,24 @@ def _hold_vests(out: _Import, rows: list[_Row]) -> None:
         "went straight to your brokerage account, add the vest there instead, once. The brokerage "
         "file shows how many arrived."
     )
-    seen: set[tuple[str, str, date]] = set()
+    vests: dict[tuple[str, str, date], list[_Row]] = defaultdict(list)
     for row in rows:
         vest = _vest_of(row)
         if vest is None or not _SYMBOL_RE.fullmatch(row.symbol):
             out.hold(row, advice)
-        elif (row.symbol, *vest) not in seen:
-            seen.add((row.symbol, *vest))
-            out.not_added.append(
-                f"The {row.symbol} vest of {vest[1].isoformat()} (award {vest[0]}) was not added. "
-                f"{advice}"
-            )
+        else:
+            vests[(row.symbol, *vest)].append(row)
+    for (symbol, award, vested), same in vests.items():
+        text = f"The {symbol} vest of {vested.isoformat()} (award {award}) was not added. "
+        if len(same) > 1:
+            text += f"The file has {len(same)} rows for it: {'; '.join(row.label for row in same)}. "
+            if len({row.action for row in same}) < len(same):
+                text += "Check whether they are one vest or more. "
+        out.not_added.append(text + advice)
 
 
 def _parse_awards(data: bytes) -> ParsedStatement:
-    out = _Import(AWARDS, _account("EQUITY-AWARDS"))
+    out = _Import(AWARDS, _account(SCHWAB_AWARDS_ACCOUNT))
     rows, extra = _read_rows(data, _AWARDS_FIELDS, frozenset({*_SALE_FIELDS, *_PARENT_FIELDS, "awardid"}))
     parents: list[_Row] = []
     for row in rows:
@@ -767,14 +814,14 @@ def _parse_awards(data: bytes) -> ParsedStatement:
     taxes: list[_Row] = []
     vests: list[_Row] = []
     for row in _oldest_first(parents):
-        what = _norm_hdr(row.get("description"))
+        what = norm_heading(row.get("description"))
         plain = False
         if row.action == "sale":
             out.add_each([row], _add_award_sale)
         elif row.action == "dividend":
             dividends.append(row)
             plain = True
-        elif row.action == "tax withholding":
+        elif row.action in ("tax withholding", "tax reversal"):
             taxes.append(row)
             plain = True
         elif row.action in ("journal", "wire transfer") and not row.get("quantity"):
@@ -800,6 +847,8 @@ def _parse_awards(data: bytes) -> ParsedStatement:
     _hold_vests(out, vests)
     _add_dividends(out, dividends, taxes, tax_limit=_MAX_DIVIDEND_TAX)
     _ask_for_vests(out)
+    if symbols := {row.symbol for row in parents if _SYMBOL_RE.fullmatch(row.symbol)}:
+        out.info_notes.append(check_vests_note(symbols))
     return out.statement(extra)
 
 
@@ -830,9 +879,9 @@ def _ask_for_vests(out: _Import) -> None:
 
 def _account(external_id: str) -> ParsedAccount:
     return ParsedAccount(
-        account_key=account_key("broker", INSTITUTION, external_id),
+        account_key=account_key("broker", SCHWAB_INSTITUTION, external_id),
         kind="broker",
-        institution=INSTITUTION,
+        institution=SCHWAB_INSTITUTION,
         external_id=external_id,
         detected_pan=None,
     )

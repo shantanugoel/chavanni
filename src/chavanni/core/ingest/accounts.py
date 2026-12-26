@@ -31,6 +31,13 @@ from chavanni.core.secrets import mask_pan
 PAN_RE = re.compile(r"^[A-Z]{5}\d{4}[A-Z]$")
 _FOLIO_NUMBER_RE = re.compile(r"^\s*(?:\d{5,}|\d+\s*/\s*\d+)\s*$")
 ACCOUNT_NAME_MAX_LENGTH = 100
+# The accounts Schwab's files import into.
+SCHWAB_INSTITUTION = "Charles Schwab"
+SCHWAB_AWARDS_ACCOUNT = "EQUITY-AWARDS"
+SCHWAB_BROKERAGE_PREFIX = "BROKERAGE-"
+_SCHWAB_ACCOUNT_RE = re.compile(
+    rf"{SCHWAB_AWARDS_ACCOUNT}|{SCHWAB_BROKERAGE_PREFIX}\d{{3}}", re.IGNORECASE
+)
 
 
 _INVISIBLE_EXACT = frozenset({0x034F, 0x115F, 0x1160, 0x17B4, 0x17B5, 0x3164, 0xFFA0})
@@ -253,6 +260,12 @@ def manual_account_identity(
     # A custom asset WITH an ISIN is a demat security: it lives in the same kind of account as
     # a share, so broker trades and depository statements are matched for it.
     inst = institution or ("Manual" if fixed_income_kind else "Broker")
+    if not fixed_income_kind and (
+        institution.strip().casefold() == SCHWAB_INSTITUTION.casefold()
+        and _SCHWAB_ACCOUNT_RE.fullmatch(ext_acc)
+    ):
+        # The same account that Schwab's own files import into.
+        return "broker", SCHWAB_INSTITUTION, ext_acc.upper()
     acc_kind = "fixed_income" if fixed_income_kind else "demat"
     ext_acc = normalize_reported_account(acc_kind, ext_acc)
     return acc_kind, inst, ext_acc
