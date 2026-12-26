@@ -45,6 +45,7 @@ from chavanni.core.ingest.parsers.mfcentral_cas import (
 from chavanni.core.ledger.disclosure_rows import isin_security_kind
 from chavanni.core.ledger.models import is_etf_instrument
 from chavanni.core.number_format import format_inr
+from chavanni.core.sgb import tranche_for_isin
 
 PARSER_VERSION = "cas-v3"
 CORE_CAS_SOURCE_KINDS: frozenset[str] = frozenset(
@@ -622,7 +623,7 @@ def _parse_demat_cas(cas_data: dict[str, Any], file_type: str) -> ParsedStatemen
                 is_sgb = (
                     "SGB" in name.upper()
                     or "SOVEREIGN GOLD" in name.upper()
-                    or isin.startswith("IN0020")
+                    or tranche_for_isin(isin) is not None
                 )
                 # A share or trust unit by its ISIN stays one in whatever section it is listed.
                 is_share = isin_security_kind(isin) in ("share", "trust")

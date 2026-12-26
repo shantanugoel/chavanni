@@ -27,9 +27,13 @@ from chavanni.core.ingest.models import (
 )
 from chavanni.core.ingest.parsers.csv_guard import decode_head_text, decode_statement_text
 from chavanni.core.ingest.parsers.interface import Detection, Parser
-from chavanni.core.ledger.disclosure_rows import isin_security_kind
+from chavanni.core.ledger.disclosure_rows import (
+    is_government_security_isin,
+    isin_security_kind,
+)
 from chavanni.core.ledger.quality import is_bonus_credit, normalize_demat_id
 from chavanni.core.ledger.settlement import classify_narration
+from chavanni.core.sgb import tranche_for_isin
 
 PARSER_VERSION = "cdsl-dpc9-v2"
 ISO_UDIFF_PARSER_VERSION = "cdsl-udiff-iso-v1"
@@ -108,7 +112,7 @@ def _infer_kind(isin: str, name: str) -> tuple[str, str | None]:
     from chavanni.core.ledger.fmv_2018 import listed_fmv_for_isin
 
     up = name.upper()
-    if isin.startswith("IN0020") or "SGB" in up or "SOVEREIGN GOLD" in up:
+    if tranche_for_isin(isin) is not None or "SGB" in up or "SOVEREIGN GOLD" in up:
         return "sgb", "NSE"
     if "ETF" in up or "BEES" in up:
         return "etf", "NSE"
@@ -117,7 +121,7 @@ def _infer_kind(isin: str, name: str) -> tuple[str, str | None]:
     # The ISIN says what the security is; a name with a bond word in it doesn't make a share a bond.
     if isin_security_kind(isin) in ("share", "trust") or listed_fmv_for_isin(isin) is not None:
         return "equity", "NSE"
-    if _BOND_NAME_RE.search(name or ""):
+    if is_government_security_isin(isin) or _BOND_NAME_RE.search(name or ""):
         return "custom", None
     return "equity", "NSE"
 
