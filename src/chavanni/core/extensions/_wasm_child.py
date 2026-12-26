@@ -231,7 +231,7 @@ def main() -> int:
         if store is not None:
             try:
                 remaining_fuel = store.get_fuel()
-            except Exception:
+            except Exception:  # the plugin's own error matters more
                 remaining_fuel = None
         fuel_consumed = max(0, fuel_limit - remaining_fuel) if remaining_fuel is not None else 0
         error_kind, error_msg = _classify_error(exc, fuel_limit, remaining_fuel)

@@ -452,7 +452,7 @@ def _solution_oriented(name: _Name) -> FundClass:
 
 def _fixed(before: str, after: str, note: str, *, settled: bool = True) -> Callable[[_Name], FundClass]:
     cls = _amfi(before, after, note) if settled else _guess(before, after, note)
-    return lambda name: cls
+    return lambda _name: cls
 
 
 def _equity_etf(name: _Name) -> FundClass:

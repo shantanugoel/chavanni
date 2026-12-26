@@ -20,7 +20,7 @@ Notable, user-readable changes for each Chavanni release, newest first. Each ver
 - **Settings:** now opens on a new **General** tab holding Theme and restoring dismissed margin notes.
 
 ### Fixed
-- **Errors:** a database that can't be read now gives an error instead of zero alerts, a file read without your saved columns, or holdings missing earlier import choices, and **Sectors and market caps** shows as failed when none of NSE's lists could be downloaded.
+- **Errors:** a database that can't be read now gives an error instead of zero alerts, a file read without your saved columns or broker recipes, or holdings missing earlier import choices, and **Sectors and market caps** shows as failed when none of NSE's lists could be downloaded.
 - **Holdings & Summary:** government bonds, state loans and Treasury bills that a broker file lists as shares now count under **Fixed/Gold**, not **Stocks**.
 - **Inbox:** a file with no PAN now asks whose a new account is, even when only one person is saved, instead of giving it to them.
 - **Inbox:** two dividends that NSE lists in one row, such as an interim and a special dividend, no longer ask for corporate-action details.

@@ -129,7 +129,7 @@ def get_data_context(request: Request) -> Iterator[DataContext]:
 DataContextDep = Annotated[DataContext, Depends(get_data_context)]
 
 
-def get_db(request: Request, ctx: DataContextDep):
+def get_db(ctx: DataContextDep):
     conn = connect_rw(ctx.config.db_path)
     try:
         yield conn

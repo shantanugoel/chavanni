@@ -353,7 +353,6 @@ def settled_depository_dtos(rows, *, redact_reason: bool = False) -> list[Settle
 
 
 def _reread_dto(
-    prev: ImportPreview,
     context: RereadContext,
     public_by_internal: dict[str, str],
     public_accounts: dict[str, str],
@@ -650,7 +649,7 @@ def _cache_preview_response(
             else None
         ),
         reread=(
-            _reread_dto(prev, context, public_by_internal, public_accounts, known)
+            _reread_dto(context, public_by_internal, public_accounts, known)
             if context is not None
             else None
         ),

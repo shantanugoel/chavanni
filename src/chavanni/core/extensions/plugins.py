@@ -235,7 +235,7 @@ def _parse_logs(raw_json: str | None) -> list[str]:
         parsed = json.loads(raw_json)
         if isinstance(parsed, list):
             return [str(x) for x in parsed[:50]]
-    except Exception:
+    except ValueError:
         pass
     return []
 
@@ -1078,7 +1078,7 @@ def load_overview_plugin_cards(
             continue
         try:
             card = json.loads(str(row["card_json"]))
-        except Exception:
+        except ValueError:
             continue
         out.append(
             {

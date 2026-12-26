@@ -59,14 +59,11 @@ def _has_text(value: object) -> bool:
 
 
 def _db_key(conn: sqlite3.Connection) -> str:
-    try:
-        row = conn.execute("PRAGMA database_list").fetchone()
-        if row is not None:
-            file = row["file"] if isinstance(row, sqlite3.Row) else row[2]
-            if file:
-                return str(Path(str(file)).resolve())
-    except Exception:
-        pass
+    row = conn.execute("PRAGMA database_list").fetchone()
+    if row is not None:
+        file = row["file"] if isinstance(row, sqlite3.Row) else row[2]
+        if file:
+            return str(Path(str(file)).resolve())
     return f"memory:{id(conn)}"
 
 

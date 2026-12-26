@@ -813,7 +813,6 @@ def build_parsed_statement(
                     event_type=ev_type,
                     instrument_kind=inst_kind,
                     quantity=qty,
-                    amount=amount,
                 )
                 if ev_type == "VALUATION":
                     price = custom_valuation_price(amount, qty)

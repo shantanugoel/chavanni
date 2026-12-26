@@ -80,12 +80,9 @@ def get_disabled_recipe_ids(conn: sqlite3.Connection) -> set[str]:
 
 def list_user_recipes(conn: sqlite3.Connection) -> list[BrokerRecipe]:
     bundled_ids = bundled_recipe_ids()
-    try:
-        rows = conn.execute(
-            "SELECT id, toml_text, created_at FROM broker_recipes ORDER BY id ASC"
-        ).fetchall()
-    except sqlite3.Error:
-        return []
+    rows = conn.execute(
+        "SELECT id, toml_text, created_at FROM broker_recipes ORDER BY id ASC"
+    ).fetchall()
     out: list[BrokerRecipe] = []
     for row in rows:
         rid = str(row["id"])

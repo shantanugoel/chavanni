@@ -37,20 +37,20 @@ def _poll_status(ctx) -> tuple[int, str, int, int, str, str]:
         from chavanni.core.review_queue import queue_status
 
         conn = connect_ro(ctx.config.db_path)
-    except (OSError, sqlite3.Error):
+    except (OSError, sqlite3.Error):  # without versions the page keeps its last counts
         return pending_count, queue_ver, active_alerts, other_alerts, alerts_ver, plugins_ver
     try:
         try:
             pending_count, queue_ver = queue_status(conn)
-        except (OSError, sqlite3.Error):
+        except (OSError, sqlite3.Error):  # as above
             pass
         try:
             active_alerts, other_alerts, alerts_ver = alerts_status(conn)
-        except (OSError, sqlite3.Error):
+        except (OSError, sqlite3.Error):  # as above
             pass
         try:
             plugins_ver = plugins_version(conn)
-        except (OSError, sqlite3.Error):
+        except (OSError, sqlite3.Error):  # as above
             pass
     finally:
         conn.close()

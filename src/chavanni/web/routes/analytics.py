@@ -17,7 +17,6 @@ from chavanni.web.auth import (
     require_full_session,
 )
 from chavanni.web.presenters import (
-    _pan_id_for,
     _scope_pan,
     _staleness_limits,
 )
@@ -89,7 +88,7 @@ def get_look_through(
             replay=rep,
         )
         return LookThroughResponse(
-            **lookthrough_payload(lt, pan_id=_pan_id_for(ledger, pan or None))
+            **lookthrough_payload(lt)
         )
 
     return ledger_cache.derived(ledger, key, build, key_check=key_check)

@@ -606,7 +606,6 @@ def _write_pre_migration_copy(
 def _apply_one(
     conn: sqlite3.Connection,
     version: int,
-    sql_file: Path,
     statements: list[str],
     preexisting: list[str] | None = None,
 ) -> bool:
@@ -769,7 +768,7 @@ def _migrate(
     try:
         for version, sql_file, statements in planned:
             try:
-                _apply_one(conn, version, sql_file, statements, None if warned else preexisting)
+                _apply_one(conn, version, statements, None if warned else preexisting)
             except (sqlite3.Error, ForeignKeyCheckError) as exc:
                 at = read_schema_version(conn)
                 where = f" A backup taken before migrating is at {backup_path}." if backup_path else ""

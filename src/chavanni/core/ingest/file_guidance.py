@@ -992,9 +992,7 @@ def _other_report_error(
     )
 
 
-def etrade_by_benefit_type_error(
-    filename: str, conn: sqlite3.Connection | None = None
-) -> UnknownFileError:
+def etrade_by_benefit_type_error(conn: sqlite3.Connection | None = None) -> UnknownFileError:
     """Structured guidance when a user uploads E*TRADE's ByBenefitType summary workbook."""
     return _other_report_error(
         FileInspection(

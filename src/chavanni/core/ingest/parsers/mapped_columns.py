@@ -1114,17 +1114,14 @@ def _catalogue_index(
     else:
         kinds = ("equity", "etf", "mutual_fund")
     marks = ",".join("?" for _ in kinds)
-    try:
-        rows = conn.execute(
-            f"""
-            SELECT kind, isin, amfi_code, ticker, exchange, name, amc, category,
-                   sub_category, plan_type, option_type, currency
-            FROM instruments WHERE kind IN ({marks}) ORDER BY id
-            """,
-            kinds,
-        ).fetchall()
-    except sqlite3.Error:
-        return _CatalogueIndex([], {}, {}, {}, {})
+    rows = conn.execute(
+        f"""
+        SELECT kind, isin, amfi_code, ticker, exchange, name, amc, category,
+               sub_category, plan_type, option_type, currency
+        FROM instruments WHERE kind IN ({marks}) ORDER BY id
+        """,
+        kinds,
+    ).fetchall()
     entries: list[_CatalogueEntry] = []
     by_isin: dict[str, _CatalogueEntry] = {}
     by_ticker: dict[str, list[_CatalogueEntry]] = defaultdict(list)
@@ -1291,7 +1288,6 @@ def _is_total_row(row: RawRow, date_col: int | None) -> str | None:
 
 
 def _resolve_date_order(
-    table: LoadedTable,
     rows: list[RawRow],
     date_col: int | None,
     date_heading: str,

@@ -7,7 +7,7 @@ import io
 from collections import defaultdict
 from dataclasses import dataclass, field, replace
 from datetime import date
-from decimal import ROUND_HALF_UP, Decimal, localcontext
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation, localcontext
 
 from chavanni.core.account_labels import account_label as format_account_label
 from chavanni.core.ledger.engine import fy_bounds, indian_fy, replay_lots
@@ -434,7 +434,7 @@ def _compute_income(
             if raw_withheld not in (None, ""):
                 try:
                     withheld_dec = _q2(Decimal(str(raw_withheld)))
-                except Exception:
+                except InvalidOperation:
                     withheld_dec = None
             tax_date_str = (
                 str(raw_detail["dividend_tax_date"])

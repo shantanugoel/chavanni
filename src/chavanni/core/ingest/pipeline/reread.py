@@ -199,10 +199,7 @@ def state_fingerprint(conn: sqlite3.Connection) -> str:
     """Stable digest of the ledger data a re-read preview saw (any write since makes it stale)."""
     digest = hashlib.sha256()
     for table in _FINGERPRINT_TABLES:
-        try:
-            rows = _fingerprint_rows(conn, table)
-        except sqlite3.Error:
-            continue
+        rows = _fingerprint_rows(conn, table)
         digest.update(table.encode())
         for row in rows:
             try:

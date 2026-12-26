@@ -119,6 +119,7 @@ from chavanni.core.ledger.save_keys import (
     with_save_meta,
 )
 from chavanni.core.log_redaction import redact_text
+from chavanni.core.pans import pan_id_for as _pan_id_for
 from chavanni.core.secrets import mask_pran
 from chavanni.core.settings import effective_staleness_days
 from chavanni.core.sgb import (
@@ -137,7 +138,6 @@ from chavanni.web.presenters import (
     _event_dto,
     _holding_dto,
     _lot_figures,
-    _pan_id_for,
     _preview_dto,
     _quality_dto,
     _s,
@@ -648,7 +648,6 @@ def get_holdings_summary(
         has_events = has_scope_events(ledger, pan=pan or None, bucket=bucket)
         is_empty = not rows and not has_events and not mismatches
         parts = reasons_except(hq.values(), {UNITS_MISMATCH}) + mismatches
-        pid = _pan_id_for(ledger, pan)
         return HoldingsSummaryResponse(
             ledger_event_count=len(_events_in_scope(ledger, pan, bucket)),
             invested_quality=_quality_dto(
@@ -657,9 +656,7 @@ def get_holdings_summary(
                     hq.values(),
                     figure_known=tot.invested is not None,
                     empty=is_empty,
-                    pan_id=pid,
                 ),
-                pan_id=pid,
             ),
             market_value_quality=_quality_dto(
                 figure_quality(
@@ -667,9 +664,7 @@ def get_holdings_summary(
                     parts,
                     figure_known=tot.net_worth is not None,
                     empty=is_empty,
-                    pan_id=pid,
                 ),
-                pan_id=pid,
             ),
             gain_quality=_quality_dto(
                 figure_quality(
@@ -677,9 +672,7 @@ def get_holdings_summary(
                     parts,
                     figure_known=tot.gain is not None,
                     empty=is_empty,
-                    pan_id=pid,
                 ),
-                pan_id=pid,
             ),
         )
 
@@ -1422,12 +1415,7 @@ def patch_event(
     if fresh is not None:
         return _event_dto(after, fresh)
     if ev is not None:
-        acc = after.accounts.get(ev.account_id)
-        updated["quality"] = quality_payload(
-            event_quality(after, ev, pan_id=_pan_id_for(after, acc.owner_pan if acc else None)),
-            pan_id=_pan_id_for(after, acc.owner_pan if acc else None),
-            instrument_id=ev.instrument_id,
-        )
+        updated["quality"] = quality_payload(event_quality(after, ev))
     return RecentEventDto(**updated)
 
 
@@ -1835,7 +1823,7 @@ def add_manual_event(body: ManualEventRequest, request: Request, conn: DbDep) ->
             )
         if kind == "custom" and ev_type in ("CONTRIBUTION", "WITHDRAWAL"):
             validate_custom_event(
-                event_type=ev_type, instrument_kind=kind, quantity=ZERO, amount=ZERO
+                event_type=ev_type, instrument_kind=kind, quantity=ZERO
             )
         if (
             kind == "custom"
@@ -1938,7 +1926,7 @@ def add_manual_event(body: ManualEventRequest, request: Request, conn: DbDep) ->
         amount_missing_or_zero = amt_d == ZERO
         if kind == "custom":
             validate_custom_event(
-                event_type=ev_type, instrument_kind=kind, quantity=qty_d, amount=amt_d
+                event_type=ev_type, instrument_kind=kind, quantity=qty_d
             )
         if kind == "nps" and ev_type == "BUY":
             from chavanni.core.nps import parse_nps_nav

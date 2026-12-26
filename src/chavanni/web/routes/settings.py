@@ -694,7 +694,7 @@ def get_sessions(request: Request, conn: RealDbDep) -> list[SessionDto]:
     tags=["settings"],
 )
 def sign_out_other_sessions(
-    request: Request, conn: RealDbDep, ctx: DataContextDep
+    request: Request, conn: RealDbDep, ctx: DataContextDep  # noqa: ARG001 -- keeps the data mode fixed for the request
 ) -> SignOutOthersResponse:
     cfg = get_real_config(request)
     sess = require_full_session(request, conn, cfg)
@@ -703,7 +703,7 @@ def sign_out_other_sessions(
 
 @router.delete("/api/settings/sessions/{session_id}", tags=["settings"])
 def sign_out_session(
-    session_id: int, request: Request, conn: RealDbDep, ctx: DataContextDep
+    session_id: int, request: Request, conn: RealDbDep, ctx: DataContextDep  # noqa: ARG001 -- keeps the data mode fixed for the request
 ) -> dict:
     cfg = get_real_config(request)
     sess = require_full_session(request, conn, cfg)
@@ -726,7 +726,7 @@ def get_recovery_key_status(request: Request, conn: RealDbDep) -> RecoveryKeySta
 
 @router.post("/api/settings/recovery-key", response_model=RecoveryKeyCreatedResponse, tags=["settings"])
 def post_recovery_key(
-    request: Request, conn: RealDbDep, ctx: DataContextDep
+    request: Request, conn: RealDbDep, ctx: DataContextDep  # noqa: ARG001 -- keeps the data mode fixed for the request
 ) -> RecoveryKeyCreatedResponse:
     """Make a new recovery key; any unused earlier one stops working. Shown once."""
     cfg = get_real_config(request)
@@ -768,7 +768,7 @@ def get_passkeys(request: Request, conn: RealDbDep) -> list[PasskeyDto]:
 
 @router.delete("/api/settings/passkeys/{cred_id}", tags=["settings"])
 def delete_passkey(
-    cred_id: int, request: Request, conn: RealDbDep, ctx: DataContextDep
+    cred_id: int, request: Request, conn: RealDbDep, ctx: DataContextDep  # noqa: ARG001 -- keeps the data mode fixed for the request
 ) -> dict:
     cfg = get_real_config(request)
     sess = require_full_session(request, conn, cfg)

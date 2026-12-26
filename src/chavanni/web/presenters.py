@@ -6,7 +6,7 @@ import re
 import sqlite3
 from collections import defaultdict
 from collections.abc import Sequence
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from typing import TYPE_CHECKING
 
 from fastapi import (
@@ -14,7 +14,7 @@ from fastapi import (
 )
 
 from chavanni.core.account_labels import account_label as format_account_label
-from chavanni.core.analytics.overview import _owner_pan_id, _s
+from chavanni.core.analytics.overview import _s
 from chavanni.core.config import Config
 from chavanni.core.labels import join_notes as _join_notes
 from chavanni.core.ledger import corporate_actions as corp_actions
@@ -54,7 +54,6 @@ from chavanni.core.ledger.quality import (
 from chavanni.core.nps import nps_details_payload
 from chavanni.core.number_format import plain_decimal
 from chavanni.core.pans import pan_for_id, pan_ids
-from chavanni.core.pans import pan_id_for as _pan_id_for
 from chavanni.core.settings import (
     effective_staleness_days,
 )
@@ -341,8 +340,8 @@ def _pan_file_part(conn: sqlite3.Connection, pan: str | None) -> str:
     return label
 
 
-def _quality_dto(q, *, pan_id: str | None = None, instrument_id: int | None = None) -> QualityDto:
-    return QualityDto(**quality_payload(q, pan_id=pan_id, instrument_id=instrument_id))
+def _quality_dto(q) -> QualityDto:
+    return QualityDto(**quality_payload(q))
 
 
 def _staleness_limits(conn, cfg: Config) -> dict[str, int]:
@@ -370,9 +369,7 @@ def _event_quality(ledger: Ledger, ev: LedgerEvent, *, replay=None) -> dict[str,
         and facts.acquired_known
         else None
     )
-    acc = ledger.accounts.get(ev.account_id)
     inst = ledger.instruments.get(ev.instrument_id)
-    pan_id = _pan_id_for(ledger, acc.owner_pan if acc else None)
     detail = ev.detail if isinstance(ev.detail, dict) else {}
     is_nps_change = bool(detail.get("nps_scheme_change"))
     return {
@@ -397,7 +394,7 @@ def _event_quality(ledger: Ledger, ev: LedgerEvent, *, replay=None) -> dict[str,
             if is_nps_change
             else (facts.note or provident_valuation_note(ledger, ev))
         ),
-        "quality": quality_payload(event_quality(ledger, ev, pan_id=pan_id, replay=replay)),
+        "quality": quality_payload(event_quality(ledger, ev, replay=replay)),
     }
 
 
@@ -434,7 +431,7 @@ def _event_dto(ledger: Ledger, ev: LedgerEvent, *, replay=None) -> RecentEventDt
     if raw_withheld not in (None, ""):
         try:
             withheld_str = format_event_decimal(Decimal(str(raw_withheld)), 2)
-        except Exception:
+        except InvalidOperation:
             withheld_str = str(raw_withheld)
 
     def _raw_money(key: str) -> str | None:
@@ -443,7 +440,7 @@ def _event_dto(ledger: Ledger, ev: LedgerEvent, *, replay=None) -> RecentEventDt
             return None
         try:
             return format_event_decimal(Decimal(str(val)), 2)
-        except Exception:
+        except InvalidOperation:
             return str(val)
 
     return RecentEventDto(
@@ -576,13 +573,10 @@ def _lot_figures(
                 kind=kind,
                 price_source=price_source,
                 scheme_basis=scheme_basis,
-                pan_id=_pan_id_for(ledger, lot.owner_pan),
                 classification_guessed=cls.guessed,
                 rule_note=rule_note,
                 staleness_days=staleness_days,
             ),
-            pan_id=_pan_id_for(ledger, lot.owner_pan),
-            instrument_id=lot.instrument_id,
         ),
     }
 
@@ -599,7 +593,6 @@ def _holding_quality(
     left_out=None,
     event_breakdown_map=None,
 ) -> dict[str, object]:
-    pan_id = _pan_id_for(ledger, pan) or _owner_pan_id(ledger, h.owner_pans)
     return {
         "cost_known": h.cost_known,
         "acquired_known": h.acquired_known,
@@ -614,13 +607,10 @@ def _holding_quality(
                 reconcile_rows=reconcile_rows,
                 pan=pan,
                 bucket=bucket,
-                pan_id=pan_id,
                 staleness_days=staleness_days,
                 left_out=left_out,
                 event_breakdown_map=event_breakdown_map,
             ),
-            pan_id=pan_id,
-            instrument_id=h.instrument_id,
         ),
         "unmatched_sales": [_unmatched_sale_dto(s) for s in h.unmatched_sales],
     }
@@ -930,7 +920,7 @@ def overview_response(data, ledger: Ledger, *, replay=None) -> OverviewResponse:
                 cost_unknown_count=r.cost_unknown_count,
                 cost_unknown_value=r.cost_unknown_value,
                 unpriced_count=r.unpriced_count,
-                quality=_quality_dto(r.quality, pan_id=data.quality_pan_id),
+                quality=_quality_dto(r.quality),
             )
             for r in data.allocation_rows
         ],
@@ -997,12 +987,12 @@ def overview_response(data, ledger: Ledger, *, replay=None) -> OverviewResponse:
             ReturnsLeftOutDto(code=code, label=label, count=count, twr=twr)
             for code, label, count, twr in data.returns_left_out
         ],
-        net_worth_quality=_quality_dto(data.net_worth_quality, pan_id=data.quality_pan_id),
-        day_change_quality=_quality_dto(data.day_change_quality, pan_id=data.quality_pan_id),
-        invested_quality=_quality_dto(data.invested_quality, pan_id=data.quality_pan_id),
-        gain_quality=_quality_dto(data.gain_quality, pan_id=data.quality_pan_id),
-        xirr_quality=_quality_dto(data.xirr_quality, pan_id=data.quality_pan_id),
-        twr_quality=_quality_dto(data.twr_quality, pan_id=data.quality_pan_id),
+        net_worth_quality=_quality_dto(data.net_worth_quality),
+        day_change_quality=_quality_dto(data.day_change_quality),
+        invested_quality=_quality_dto(data.invested_quality),
+        gain_quality=_quality_dto(data.gain_quality),
+        xirr_quality=_quality_dto(data.xirr_quality),
+        twr_quality=_quality_dto(data.twr_quality),
         price_dates=list(data.price_dates),
         statement_dates=dict(data.statement_dates),
         import_dates=dict(data.import_dates),

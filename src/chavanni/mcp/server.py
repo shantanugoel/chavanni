@@ -107,7 +107,7 @@ from chavanni.core.ledger.quality import (
 )
 from chavanni.core.log_redaction import redact_text, redact_text_keep_example, uvicorn_log_config
 from chavanni.core.nps import nps_details_payload as _nps_payload
-from chavanni.core.number_format import plain_decimal
+from chavanni.core.number_format import plain_decimal, plain_detail_decimal
 from chavanni.core.pans import pan_id_for as _pan_id_for
 from chavanni.core.pans import pans_for_ids
 from chavanni.core.permissions import DATABASE_BUSY, is_database_busy
@@ -812,8 +812,8 @@ def _format_gains_report(
         src = full_rep or rep
         gains_q = gains_report_quality(ledger, src, pan_id=pan_id, tax=False)
         tax_q = gains_report_quality(ledger, src, pan_id=pan_id, tax=True)
-        out["gains_quality"] = quality_payload(gains_q, pan_id=pan_id)
-        out["tax_quality"] = quality_payload(tax_q, pan_id=pan_id)
+        out["gains_quality"] = quality_payload(gains_q)
+        out["tax_quality"] = quality_payload(tax_q)
         _leave_out_unknown_figures(
             out,
             gains_unknown_figures(
@@ -868,9 +868,7 @@ def _format_gains_report(
                 **(
                     {
                         "quality": quality_payload(
-                            realized_row_quality(ledger, r, pan_id=pan_id),
-                            pan_id=pan_id,
-                            instrument_id=r.instrument_id,
+                            realized_row_quality(ledger, r),
                         )
                     }
                     if ledger is not None
@@ -924,8 +922,6 @@ def _format_incomplete_row(
         "unsupported_note": r.unsupported_note,
         "quality": quality_payload(
             incomplete_row_quality(r, pan_id=pan_id, pan=masked_pan),
-            pan_id=pan_id,
-            instrument_id=r.instrument_id,
         ),
     }
 
@@ -968,7 +964,6 @@ def _format_harvest_suggestion(
     owner_pan: str | None,
     *,
     ledger: Ledger | None = None,
-    pan_id: str | None = None,
     staleness_days=None,
     fy: str | None = None,
 ) -> dict[str, Any]:
@@ -1003,10 +998,8 @@ def _format_harvest_suggestion(
     if ledger is not None:
         out["quality"] = quality_payload(
             harvest_suggestion_quality(
-                ledger, c, pan_id=pan_id, staleness_days=staleness_days
+                ledger, c, staleness_days=staleness_days
             ),
-            pan_id=pan_id,
-            instrument_id=c.instrument_id,
         )
     return out
 
@@ -1248,8 +1241,6 @@ def create_ext_read_service(
         invested = totals.invested
         gain = totals.gain
         rec_rows = compute_reconcile(ledger, pan=eff_pan, bucket=bucket)
-        eff_scope_pan = _effective_scope_pan(ledger, eff_pan)
-        ov_pid = _pan_id_for(ledger, eff_scope_pan)
         mcp_left_out = returns_left_out(ledger, rep, pan=eff_pan, bucket=bucket)
         hq = {
             h.instrument_id: holding_quality(
@@ -1259,7 +1250,6 @@ def create_ext_read_service(
                 reconcile_rows=rec_rows,
                 pan=eff_pan,
                 bucket=bucket,
-                pan_id=ov_pid or (_pan_id_for(ledger, h.owner_pans[0]) if len(h.owner_pans) == 1 else None),
                 staleness_days=staleness,
                 left_out=mcp_left_out,
             )
@@ -1274,28 +1264,24 @@ def create_ext_read_service(
             total_parts,
             figure_known=net_worth is not None,
             empty=is_empty,
-            pan_id=ov_pid,
         )
         day_quality = figure_quality(
             "day_change",
             total_parts,
             figure_known=day_summary.change is not None,
             empty=is_empty,
-            pan_id=ov_pid,
         )
         invested_quality = figure_quality(
             "invested",
             hq.values(),
             figure_known=invested is not None,
             empty=is_empty,
-            pan_id=ov_pid,
         )
         gain_quality = figure_quality(
             "unrealized_gain",
             total_parts,
             figure_known=gain is not None,
             empty=is_empty,
-            pan_id=ov_pid,
         )
         xirr_quality = returns_quality(
             mcp_left_out,
@@ -1307,8 +1293,6 @@ def create_ext_read_service(
             mode="xirr",
             figure_known=xirr_res.rate_pct is not None,
             empty=is_empty,
-            pan_id=ov_pid,
-            has_events=has_events,
         )
         twr_quality = returns_quality(
             mcp_left_out,
@@ -1320,8 +1304,6 @@ def create_ext_read_service(
             mode="twr",
             figure_known=twr_res.twr_pct is not None,
             empty=is_empty,
-            pan_id=ov_pid,
-            has_events=has_events,
             old_price_ids=twr_res.old_price_ids,
             extra_fx_excluded_dates=twr_res.fx_missing_dates,
         )
@@ -1380,12 +1362,12 @@ def create_ext_read_service(
             "twr_period_note": "TWR covers the whole history up to as_of, matching /api/overview without a period.",
             "xirr_pct": str(xirr_res.rate_pct) if xirr_res.rate_pct is not None else None,
             "xirr_annualised": xirr_res.annualised,
-            "net_worth_quality": quality_payload(net_quality, pan_id=ov_pid),
-            "day_change_quality": quality_payload(day_quality, pan_id=ov_pid),
-            "invested_quality": quality_payload(invested_quality, pan_id=ov_pid),
-            "gain_quality": quality_payload(gain_quality, pan_id=ov_pid),
-            "xirr_quality": quality_payload(xirr_quality, pan_id=ov_pid),
-            "twr_quality": quality_payload(twr_quality, pan_id=ov_pid),
+            "net_worth_quality": quality_payload(net_quality),
+            "day_change_quality": quality_payload(day_quality),
+            "invested_quality": quality_payload(invested_quality),
+            "gain_quality": quality_payload(gain_quality),
+            "xirr_quality": quality_payload(xirr_quality),
+            "twr_quality": quality_payload(twr_quality),
             "price_dates": prov["price_dates"],
             "statement_dates": prov["statement_dates"],
             "import_dates": prov["import_dates"],
@@ -1618,14 +1600,9 @@ def create_ext_read_service(
                         reconcile_rows=rec_rows,
                         pan=eff_pan,
                         bucket=bucket,
-                        pan_id=_pan_id_for(ledger, eff_pan)
-                        or (_pan_id_for(ledger, h.owner_pans[0]) if len(h.owner_pans) == 1 else None),
                         staleness_days=staleness,
                         left_out=holdings_left_out,
                     ),
-                    pan_id=_pan_id_for(ledger, eff_pan)
-                    or (_pan_id_for(ledger, h.owner_pans[0]) if len(h.owner_pans) == 1 else None),
-                    instrument_id=h.instrument_id,
                 ),
                 "pending_bonus_units": units_text(h.pending_bonus_units),
                 "pending_bonus_due_on": (
@@ -1849,13 +1826,10 @@ def create_ext_read_service(
                             kind=inst.effective_kind,
                             price_source=px.source if px is not None else None,
                             scheme_basis=basis,
-                            pan_id=_pan_id_for(ledger, lot.owner_pan),
                             classification_guessed=basis_now.guessed,
                             rule_note=lot_rule_note,
                             staleness_days=staleness,
                         ),
-                        pan_id=_pan_id_for(ledger, lot.owner_pan),
-                        instrument_id=lot.instrument_id,
                     ),
                 }
             )
@@ -1919,15 +1893,6 @@ def create_ext_read_service(
         finally:
             conn.close()
 
-        def _exact_detail_amount(det: dict[str, Any], key: str) -> str | None:
-            raw_v = det.get(key)
-            if raw_v is None or raw_v == "":
-                return None
-            try:
-                return plain_decimal(Decimal(str(raw_v)))
-            except Exception:  # noqa: BLE001
-                return str(raw_v)
-
         out = []
         # One replay for the page, not one for each foreign sale.
         page_replay = (
@@ -1958,7 +1923,7 @@ def create_ext_read_service(
                 raw_ev_type = ev.event_type
 
             stored_facts = (
-                acquisition_facts(raw_ev_type, raw_detail, raw_amt, raw_fees)
+                acquisition_facts(raw_ev_type, raw_detail, raw_amt)
                 if raw_ev_type in ACQUISITION_EVENTS
                 else KNOWN
             )
@@ -2001,11 +1966,11 @@ def create_ext_read_service(
                     "cost_known": stored_facts.cost_known,
                     "acquired_known": stored_facts.acquired_known,
                     "acquired_on": str(acq_on_raw) if acq_on_raw else None,
-                    "employee_amount": _exact_detail_amount(raw_detail, EPF_EMPLOYEE_KEY),
-                    "employer_amount": _exact_detail_amount(raw_detail, EPF_EMPLOYER_KEY),
-                    "voluntary_amount": _exact_detail_amount(raw_detail, "voluntary_amount"),
-                    "taxable_corpus": _exact_detail_amount(raw_detail, EPF_TAXABLE_CORPUS_KEY),
-                    "foreign_tax_withheld": _exact_detail_amount(
+                    "employee_amount": plain_detail_decimal(raw_detail, EPF_EMPLOYEE_KEY),
+                    "employer_amount": plain_detail_decimal(raw_detail, EPF_EMPLOYER_KEY),
+                    "voluntary_amount": plain_detail_decimal(raw_detail, "voluntary_amount"),
+                    "taxable_corpus": plain_detail_decimal(raw_detail, EPF_TAXABLE_CORPUS_KEY),
+                    "foreign_tax_withheld": plain_detail_decimal(
                         raw_detail, "foreign_tax_withheld"
                     ),
                     "dividend_tax_date": (
@@ -2028,12 +1993,12 @@ def create_ext_read_service(
                         if raw_detail.get("linked_vest_key")
                         else None
                     ),
-                    "vested_shares": _exact_detail_amount(raw_detail, "vested_shares"),
-                    "withheld_shares": _exact_detail_amount(raw_detail, "withheld_shares"),
-                    "salary_tax_withheld": _exact_detail_amount(
+                    "vested_shares": plain_detail_decimal(raw_detail, "vested_shares"),
+                    "withheld_shares": plain_detail_decimal(raw_detail, "withheld_shares"),
+                    "salary_tax_withheld": plain_detail_decimal(
                         raw_detail, "salary_tax_withheld"
                     ),
-                    "employer_tax_inr_per_share": _exact_detail_amount(
+                    "employer_tax_inr_per_share": plain_detail_decimal(
                         raw_detail, "employer_tax_inr_per_share"
                     ),
                     "grant_number": (
@@ -2066,10 +2031,8 @@ def create_ext_read_service(
                     ),
                     "quality": quality_payload(
                         event_quality(
-                            ledger, ev, pan_id=_pan_id_for(ledger, acc.owner_pan), replay=page_replay
+                            ledger, ev, replay=page_replay
                         ),
-                        pan_id=_pan_id_for(ledger, acc.owner_pan),
-                        instrument_id=ev.instrument_id,
                     ),
                     "statement_units": (
                         plain_decimal(ev.statement_units) if ev.statement_units is not None else None
@@ -2110,9 +2073,8 @@ def create_ext_read_service(
                 "scope": r.scope,
                 "quality": quality_payload(
                     reconcile_row_quality(
-                        r, ledger=ledger, pan_id=_pan_id_for(ledger, r.owner_pan)
+                        r, ledger=ledger
                     ),
-                    pan_id=_pan_id_for(ledger, r.owner_pan),
                 ),
                 "breakdown": [
                     {
@@ -2325,20 +2287,17 @@ def create_ext_read_service(
             for r in reps
         }
         fam_figure_known = any(r.rows for r in reps) or not any(r.incomplete_rows for r in reps)
-        fam_pan_id = _pan_id_for(ledger, _effective_scope_pan(ledger, eff_pan))
         fam_gains_q = figure_quality(
             "realized_gains",
             rep_gains_q.values(),
             figure_known=fam_figure_known,
             empty=not reps,
-            pan_id=fam_pan_id,
         )
         fam_tax_q = figure_quality(
             "tax_totals",
             rep_tax_q.values(),
             figure_known=fam_figure_known,
             empty=not reps,
-            pan_id=fam_pan_id,
         )
         out: dict[str, Any] = {
             "fy": target_fy,
@@ -2404,8 +2363,8 @@ def create_ext_read_service(
             "loss_set_off_rule_status": LOSS_SET_OFF_RULE_STATUS,
             "loss_set_off_rule_ref": LOSS_SET_OFF_RULE_REF,
             "loss_set_off_note": loss_set_off_note(target_fy),
-            "gains_quality": quality_payload(fam_gains_q, pan_id=fam_pan_id),
-            "tax_quality": quality_payload(fam_tax_q, pan_id=fam_pan_id),
+            "gains_quality": quality_payload(fam_gains_q),
+            "tax_quality": quality_payload(fam_tax_q),
             "by_pan": [
                 _format_gains_report(
                     r,
@@ -2489,7 +2448,6 @@ def create_ext_read_service(
                         c,
                         eff_pan,
                         ledger=ledger,
-                        pan_id=h_pid,
                         staleness_days=staleness,
                         fy=res.fy,
                     )
@@ -2500,7 +2458,6 @@ def create_ext_read_service(
                         c,
                         eff_pan,
                         ledger=ledger,
-                        pan_id=h_pid,
                         staleness_days=staleness,
                         fy=res.fy,
                     )
@@ -2515,7 +2472,6 @@ def create_ext_read_service(
                 gains_report_quality(
                     ledger, h_gains, pan_id=h_pid, tax=True, figure="harvesting"
                 ),
-                pan_id=h_pid,
             )
             return one
 
@@ -2531,7 +2487,6 @@ def create_ext_read_service(
         fam_h_figure = any(r.rows for _, r in fam_gains_reps) or not any(
             r.incomplete_rows for _, r in fam_gains_reps
         )
-        fam_h_pid = _pan_id_for(ledger, _effective_scope_pan(ledger, eff_pan))
         fam_h_quality = figure_quality(
             "harvesting",
             (
@@ -2546,7 +2501,6 @@ def create_ext_read_service(
             ),
             figure_known=fam_h_figure,
             empty=not fam_gains_reps,
-            pan_id=fam_h_pid,
         )
         # Keep each PAN's processing order so every option is still worked out on top of
         # the options before it in the household list.
@@ -2583,7 +2537,7 @@ def create_ext_read_service(
             "by_pan": [
                 _harvest_summary(res, mask_pan(p), pan=p) for p, res in results
             ],
-            "quality": quality_payload(fam_h_quality, pan_id=fam_h_pid),
+            "quality": quality_payload(fam_h_quality),
         }
         if len(results) == 1:
             fam["loss_offset_note"] = results[0][1].loss_offset_note
@@ -2594,7 +2548,6 @@ def create_ext_read_service(
                     c,
                     p,
                     ledger=ledger,
-                    pan_id=_pan_id_for(ledger, p),
                     staleness_days=staleness,
                     fy=target_fy,
                 )
@@ -2605,7 +2558,6 @@ def create_ext_read_service(
                     c,
                     p,
                     ledger=ledger,
-                    pan_id=_pan_id_for(ledger, p),
                     staleness_days=staleness,
                     fy=target_fy,
                 )
@@ -2649,7 +2601,7 @@ def create_ext_read_service(
             staleness_days=staleness,
             replay=rep,
         )
-        payload = lookthrough_payload(lt, pan_id=_pan_id_for(ledger, eff_pan))
+        payload = lookthrough_payload(lt)
         payload["scope"] = mask_pan(eff_pan) if eff_pan else _family_scope(ledger)
         payload["underlying_stocks_total"] = len(lt.underlying_stocks)
         payload["underlying_stocks"] = payload["underlying_stocks"][:safe_top]
@@ -2717,7 +2669,6 @@ def create_ext_read_service(
             conn.close()
         eff_pan = _resolve_pan(ledger, pan)
         rep = compute_income(ledger, target_fy, pan=eff_pan)
-        rep_pan_id = _pan_id_for(ledger, eff_pan)
         return {
             "fy": rep.fy,
             "scope": mask_pan(eff_pan) if eff_pan else _family_scope(ledger),
@@ -2790,7 +2741,7 @@ def create_ext_read_service(
                 }
                 for n in rep.rule_notes
             ],
-            "quality": quality_payload(rep.quality, pan_id=rep_pan_id),
+            "quality": quality_payload(rep.quality),
             "by_instrument": [
                 {
                     "instrument_name": r.instrument_name,
@@ -2805,7 +2756,7 @@ def create_ext_read_service(
                         None if r.exempt_amount is None else f"{to_paisa(r.exempt_amount):.2f}"
                     ),
                     "unknown_interest": f"{to_paisa(r.unknown_interest):.2f}",
-                    "quality": quality_payload(r.quality, pan_id=rep_pan_id),
+                    "quality": quality_payload(r.quality),
                 }
                 for r in rep.by_instrument[:20]
             ],
@@ -2841,7 +2792,7 @@ def create_ext_read_service(
                     "rules": rules_payload(e.rule_ids, rep.fy),
                     "assumptions": list(e.assumptions),
                     "rule_version": e.rule_version,
-                    "quality": quality_payload(e.quality, pan_id=rep_pan_id),
+                    "quality": quality_payload(e.quality),
                     **(
                         {"foreign": foreign_dividend_payload(e.foreign)}
                         if e.foreign is not None

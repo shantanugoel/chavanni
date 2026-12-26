@@ -612,3 +612,13 @@ def test_a_file_is_not_read_with_a_recipe_when_saved_mappings_cannot_be_read(tmp
             preview_import(conn, GROWW_SAMPLE_CSV, "groww.csv")
     finally:
         conn.close()
+
+
+def test_unreadable_saved_recipes_are_an_error_not_an_empty_list(tmp_path: Path) -> None:
+    _, conn = _setup(tmp_path)
+    try:
+        conn.execute("DROP TABLE broker_recipes")
+        with pytest.raises(sqlite3.OperationalError, match="broker_recipes"):
+            list_user_recipes(conn)
+    finally:
+        conn.close()

@@ -56,10 +56,12 @@ pnpm --dir frontend exec vitest run src/lib
 ./scripts/update-openapi.sh                                  # regenerate frontend/src/api/schema.d.ts safely
 ```
 
-The static checks fail on code nothing uses and on copied functions, so they don't pile up:
+The static checks fail on code nothing uses, copied functions and hidden errors, so they don't pile up:
 
 - **Python code nothing uses** (`scripts/check_dead_code.py`): delete it. Code only tests use counts as unused. If a library or a name in a string calls it, add `# noqa: V103 -- why` with the code from the output.
 - **Copied Python functions** (`scripts/check_copied_functions.py`): keep one copy and import it. Shared test helpers go in `tests/support/`. After removing an old copy from `tests/`, run it with `--shrink`.
+- **Hidden Python errors** (`scripts/check_hidden_errors.py`): code that catches a database error, or any error at all, must raise, log or use it, or say in a comment there why losing it is safe.
+- **Unused Python parameters** (ruff's `ARG` rules): remove them. If a caller needs the shape, start the name with `_`, or add `# noqa: ARG001 -- why` where a framework reads it.
 - **Frontend files, exports and packages nothing uses** (`pnpm --dir frontend unused`): delete them. Mark a deliberate export `/** @public why */`; list a package that only a script uses in `frontend/knip.jsonc`.
 
 Before opening a PR, run the full check suite — static checks in parallel, then non-speed pytest and Playwright browser tests side by side, then speed tests alone:

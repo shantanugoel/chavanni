@@ -773,7 +773,7 @@ def _is_pdf_password_protected(data: bytes, password: str | None) -> bool:
     except pdfium.PdfiumError as exc:
         if getattr(exc, "err_code", None) != pdfium_raw.FPDF_ERR_PASSWORD:
             return False
-    except Exception:  # noqa: BLE001
+    except Exception:  # noqa: BLE001 - the reader reports a damaged PDF
         return False
     finally:
         if empty_doc is not None:
@@ -783,7 +783,7 @@ def _is_pdf_password_protected(data: bytes, password: str | None) -> bool:
     try:
         pw_doc = pdfium.PdfDocument(io.BytesIO(data), password=password)
         return True
-    except Exception:  # noqa: BLE001
+    except Exception:  # noqa: BLE001 - the password did not open it
         return False
     finally:
         if pw_doc is not None:

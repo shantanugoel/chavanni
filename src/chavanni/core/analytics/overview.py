@@ -65,7 +65,6 @@ from chavanni.core.ledger.quality import (
     returns_quality,
 )
 from chavanni.core.log_redaction import redact_text
-from chavanni.core.pans import pan_id_for as _pan_id_for
 from chavanni.core.pans import pan_ids
 from chavanni.core.rounding import to_paisa
 from chavanni.core.settings import effective_staleness_days, source_staleness_limit
@@ -191,7 +190,6 @@ class OverviewData:
     gain_quality: Any
     xirr_quality: Any
     twr_quality: Any
-    quality_pan_id: str | None
     price_dates: list[str]
     statement_dates: dict[str, Any]
     import_dates: dict[str, Any]
@@ -207,13 +205,6 @@ def _s(v: Decimal | None, places: int = 2) -> str | None:
         return f"{v:.1f}"
     # Money on every screen uses the same paisa rounding as tax and holdings.
     return f"{to_paisa(v):.2f}"
-
-
-def _owner_pan_id(ledger: Ledger, owner_pans) -> str | None:
-    pans = [p for p in (owner_pans or ()) if p]
-    if len(pans) != 1:
-        return None
-    return _pan_id_for(ledger, pans[0])
 
 
 def bucket_label(bucket: str) -> str:
@@ -428,13 +419,11 @@ def compute_overview(
             reconcile_rows=reconcile_rows_ov,
             pan=pan or None,
             bucket=bucket,
-            pan_id=_pan_id_for(ledger, pan) or _owner_pan_id(ledger, h.owner_pans),
             staleness_days=staleness,
             left_out=ov_left_out,
         )
         for h in holdings_list
     }
-    ov_pid = _pan_id_for(ledger, pan)
     has_events_ov = has_scope_events(ledger, pan=pan or None, bucket=bucket)
     scope_mismatches = mismatch_reasons(ledger, reconcile_rows_ov, pan=pan or None)
     is_empty_ov = not holdings_list and not has_events_ov and not scope_mismatches
@@ -444,28 +433,24 @@ def compute_overview(
         total_parts,
         figure_known=net_worth_opt is not None,
         empty=is_empty_ov,
-        pan_id=ov_pid,
     )
     day_quality = figure_quality(
         "day_change",
         total_parts,
         figure_known=day_change is not None,
         empty=is_empty_ov,
-        pan_id=ov_pid,
     )
     invested_quality = figure_quality(
         "invested",
         hq_by_inst.values(),
         figure_known=totals.invested is not None,
         empty=is_empty_ov,
-        pan_id=ov_pid,
     )
     gain_quality = figure_quality(
         "unrealized_gain",
         total_parts,
         figure_known=total_gain is not None,
         empty=is_empty_ov,
-        pan_id=ov_pid,
     )
     xirr_quality = returns_quality(
         ov_left_out,
@@ -477,8 +462,6 @@ def compute_overview(
         mode="xirr",
         figure_known=xirr_res.rate_pct is not None,
         empty=is_empty_ov,
-        pan_id=ov_pid,
-        has_events=has_events_ov,
     )
     twr_quality = returns_quality(
         ov_left_out,
@@ -490,8 +473,6 @@ def compute_overview(
         mode="twr",
         figure_known=twr_res.twr_pct is not None,
         empty=is_empty_ov,
-        pan_id=ov_pid,
-        has_events=has_events_ov,
         old_price_ids=twr_res.old_price_ids,
         extra_fx_excluded_dates=twr_res.fx_missing_dates,
     )
@@ -765,7 +746,6 @@ def compute_overview(
             + scope_mismatches_by_label.get(lbl, []),
             figure_known=bool(alloc_holdings.get(lbl))
             and any(h.market_value is not None for h in alloc_holdings.get(lbl, ())),
-            pan_id=ov_pid,
         )
         alloc_rows.append(
             AllocationRowData(
@@ -1029,7 +1009,6 @@ def compute_overview(
         gain_quality=gain_quality,
         xirr_quality=xirr_quality,
         twr_quality=twr_quality,
-        quality_pan_id=ov_pid,
         price_dates=list(provenance["price_dates"]),
         statement_dates=dict(provenance["statement_dates"]),
         import_dates=dict(provenance["import_dates"]),

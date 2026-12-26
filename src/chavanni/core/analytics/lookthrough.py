@@ -1550,9 +1550,7 @@ def _pct_text(value: Decimal | None) -> str | None:
     return f"{value:.1f}" if value is not None else None
 
 
-def lookthrough_payload(
-    lt: LookThroughReport, *, pan_id: str | None = None
-) -> dict[str, object]:
+def lookthrough_payload(lt: LookThroughReport) -> dict[str, object]:
     """One JSON-ready shape shared by the Web API and MCP so their numbers match exactly."""
     return {
         "base_description": lt.base_description,
@@ -1563,7 +1561,7 @@ def lookthrough_payload(
         "uncovered_value": f"{to_paisa(lt.uncovered_value):.2f}",
         "coverage_pct": _pct_text(lt.coverage_pct),
         "not_in_shares_value": f"{to_paisa(lt.not_in_shares_value):.2f}",
-        "coverage_quality": quality_payload(lt.coverage_quality, pan_id=pan_id),
+        "coverage_quality": quality_payload(lt.coverage_quality),
         "effective_stocks": str(lt.effective_stocks) if lt.effective_stocks is not None else None,
         "top_10_concentration_pct": _pct_text(lt.top_10_concentration_pct),
         "underlying_stocks": [

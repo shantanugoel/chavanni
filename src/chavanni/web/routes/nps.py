@@ -102,7 +102,7 @@ def _resolve_nps_account(
     return str(row["external_id"]), tier
 
 
-def _account_dto(conn, row) -> NpsAccountDto:
+def _account_dto(row) -> NpsAccountDto:
     tier = "I" if str(row["institution"]).strip().lower().endswith("tier i") else "II"
     from chavanni.core.account_labels import account_label
 
@@ -169,7 +169,7 @@ def get_nps_summary(
             "SELECT * FROM accounts WHERE kind = 'nps' AND status = 'active' ORDER BY institution, id"
         ).fetchall()
         accounts = [
-            _account_dto(conn, r)
+            _account_dto(r)
             for r in account_rows
             if pan is None or r["owner_pan"] == pan
         ]
@@ -217,7 +217,7 @@ def add_nps_account(body: NpsAccountCreateRequest, request: Request, conn: DbDep
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     row = conn.execute("SELECT * FROM accounts WHERE id = ?", (account_id,)).fetchone()
     assert row is not None
-    return _account_dto(conn, row)
+    return _account_dto(row)
 
 
 def _save_key_and_fp(body, request: Request, conn) -> tuple[str | None, str | None]:

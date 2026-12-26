@@ -1829,7 +1829,6 @@ def build_data_health(
             reconcile_rows=reconcile_rows,
             pan=pan,
             bucket=bucket,
-            pan_id=pan_id,
             staleness_days=limits,
             left_out=left,
             event_breakdown_map=breakdowns,
@@ -1900,7 +1899,7 @@ def build_data_health(
                     if inst is None or not inst.matches_bucket(bucket):
                         continue
                     qrow = (
-                        realized_row_quality(ledger, row, pan_id=tax_person)
+                        realized_row_quality(ledger, row)
                         if is_realized
                         else incomplete_row_quality(
                             row, pan_id=_pan_id_for(ledger, target_pan), pan=target_pan
@@ -1979,7 +1978,7 @@ def build_data_health(
             if inst is None or not inst.matches_bucket(bucket):
                 continue
             qev = event_quality(
-                ledger, ev, pan_id=_pan_id_for(ledger, acc.owner_pan), replay=rep
+                ledger, ev, replay=rep
             )
             if not qev.reasons:
                 continue

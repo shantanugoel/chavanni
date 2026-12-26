@@ -914,7 +914,6 @@ def validate_custom_event(
     event_type: str,
     instrument_kind: str,
     quantity: Decimal,
-    amount: Decimal = ZERO,
 ) -> None:
     """Custom assets are counted in units; refuse amount-only or cash-ledger rows plainly."""
     if str(instrument_kind or "").strip().lower() != "custom":
@@ -1344,7 +1343,7 @@ def _stored_facts(row: sqlite3.Row, detail: dict[str, object]) -> AcquisitionFac
     """Read cost and purchase-date flags on a stored acquisition."""
     if row["event_type"] not in ACQUISITION_EVENT_TYPES:
         return KNOWN
-    return acquisition_facts(str(row["event_type"]), detail, Decimal(row["amount"]), Decimal(row["fees"]))
+    return acquisition_facts(str(row["event_type"]), detail, Decimal(row["amount"]))
 
 
 def edit_event(
@@ -1543,7 +1542,7 @@ def edit_event(
             )
         if edit_instrument_kind == "custom" and ev_type in ("CONTRIBUTION", "WITHDRAWAL"):
             validate_custom_event(
-                event_type=ev_type, instrument_kind=edit_instrument_kind, quantity=ZERO, amount=ZERO
+                event_type=ev_type, instrument_kind=edit_instrument_kind, quantity=ZERO
             )
         allowed_for_kind = ALLOWED_EDIT_EVENT_TYPES_BY_KIND.get(edit_instrument_kind)
         if allowed_for_kind is not None and ev_type not in allowed_for_kind:
@@ -1676,7 +1675,7 @@ def edit_event(
         )
     ):
         validate_custom_event(
-            event_type=ev_type, instrument_kind=instrument_kind, quantity=qty_d, amount=amt_d
+            event_type=ev_type, instrument_kind=instrument_kind, quantity=qty_d
         )
 
     price_derived = False
@@ -2548,7 +2547,7 @@ def edit_event(
             check_new_shortfalls(conn, [inst_id], before_unmatched)
 
     facts = (
-        acquisition_facts(ev_type, new_detail, amt_d, fees_d)
+        acquisition_facts(ev_type, new_detail, amt_d)
         if ev_type in ACQUISITION_EVENT_TYPES
         else KNOWN
     )

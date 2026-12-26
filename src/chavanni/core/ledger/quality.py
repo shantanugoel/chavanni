@@ -514,7 +514,6 @@ def acquisition_facts(
     event_type: str,
     detail: Mapping[str, object],
     amount: Decimal,
-    fees: Decimal,
 ) -> AcquisitionFacts:
     """Read acquisition flags; an unmatched transfer or merger is unknown unless entered/flagged.
 
@@ -1516,7 +1515,6 @@ def build_quality(
     figure_known: bool = True,
     cap_unknown: bool = False,
     empty: bool = False,
-    pan_id: str | None = None,
     instrument_id: int | None = None,
     link_path: str | None = None,
     link_label: str | None = None,
@@ -1670,8 +1668,6 @@ def figure_quality(
     figure_known: bool = True,
     empty: bool = False,
     empty_note: str | None = None,
-    pan_id: str | None = None,
-    instrument_id: int | None = None,
 ) -> Quality:
     """Quality of one figure: filter with the mapping table, then apply the state rules."""
     parts = list(parts)
@@ -1720,12 +1716,7 @@ def _reason_note(r: QualityReason) -> str:
     return f"{spec.explanation}{detail} {r.count} {'item' if r.count == 1 else 'items'} affected; {amount}."
 
 
-def quality_payload(
-    q: Quality,
-    *,
-    pan_id: str | None = None,
-    instrument_id: int | None = None,
-) -> dict[str, object]:
+def quality_payload(q: Quality) -> dict[str, object]:
     """JSON-safe shape shared by the Web API and MCP, so both say exactly the same thing."""
     return {
         "state": q.state,
@@ -2154,7 +2145,7 @@ def fx_missing_reason(
     )
 
 
-def event_quality(ledger, ev, *, pan_id: str | None = None, replay=None) -> Quality:
+def event_quality(ledger, ev, *, replay=None) -> Quality:
     """Quality of one ledger event, following what the replay carried for matched moves."""
     from chavanni.core.ledger.engine import (
         ACQUISITION_EVENTS,
@@ -2301,7 +2292,6 @@ def event_quality(ledger, ev, *, pan_id: str | None = None, replay=None) -> Qual
         return exact_quality(note=note or "This transaction has all its inputs.")
     return build_quality(
         reasons,
-        pan_id=pan_id,
         instrument_id=ev.instrument_id,
     )
 
@@ -2371,7 +2361,6 @@ def lot_quality(
     kind: str | None = None,
     price_source: str | None = None,
     scheme_basis: str | None = None,
-    pan_id: str | None = None,
     classification_guessed: bool = False,
     rule_note: str | None = None,
     staleness_days: Mapping[str, int] | None = None,
@@ -2492,7 +2481,6 @@ def lot_quality(
         )
     return build_quality(
         reasons,
-        pan_id=pan_id,
         instrument_id=lot.instrument_id,
     )
 
@@ -2680,14 +2668,12 @@ def _event_reason_breakdown_for_instrument(
     return breakdowns.get(instrument_id, {})
 
 
-def reconcile_row_quality(
-    row, *, ledger, pan_id: str | None = None
-) -> Quality:
+def reconcile_row_quality(row, *, ledger) -> Quality:
     """Quality of one statement-vs-ledger row: value is the unit difference at the latest price."""
     if getattr(row, "status", None) == "mismatch":
         value = _mismatch_value(ledger, row)
         reasons = [make_reason(UNITS_MISMATCH, value=value)]
-        return build_quality(reasons, pan_id=pan_id)
+        return build_quality(reasons)
     return exact_quality(note="Statement units match the ledger.")
 
 
@@ -2748,7 +2734,6 @@ def holding_quality(
     reconcile_rows=(),
     pan: str | None = None,
     bucket: str | None = None,
-    pan_id: str | None = None,
     classification_guessed: bool = False,
     staleness_days: Mapping[str, int] | None = None,
     left_out=None,
@@ -3179,7 +3164,6 @@ def holding_quality(
     reasons.extend(mismatch_reasons(ledger, reconcile_rows, instrument_id=h.instrument_id, pan=pan))
     return build_quality(
         reasons,
-        pan_id=pan_id,
         instrument_id=h.instrument_id,
     )
 
@@ -3216,9 +3200,7 @@ def _split_notes(row) -> tuple[str | None, str | None]:
     return note, bonus
 
 
-def realized_row_quality(
-    ledger, row, *, pan_id: str | None = None, staleness_days: Mapping[str, int] | None = None
-) -> Quality:
+def realized_row_quality(ledger, row) -> Quality:
     """Quality of one complete realized-gain row (all of the row's own reasons)."""
     reasons: list[QualityReason] = []
     value = row.sale_consideration
@@ -3293,7 +3275,6 @@ def realized_row_quality(
         )
     return build_quality(
         reasons,
-        pan_id=pan_id,
         instrument_id=getattr(row, "instrument_id", None),
         link_path=link_path,
         link_label=link_label,
@@ -3381,7 +3362,6 @@ def incomplete_row_quality(
     return build_quality(
         reasons,
         figure_known=False,
-        pan_id=pan_id,
         instrument_id=getattr(row, "instrument_id", None),
         link_path=link_path,
         link_label=link_label,
@@ -3432,7 +3412,7 @@ def _sale_reason_rollup(
             details.add(detail.strip())
 
     for row in report.rows:
-        qrow = realized_row_quality(ledger, row, pan_id=pan_id)
+        qrow = realized_row_quality(ledger, row)
         sale_id = int(getattr(row, "sell_event_id", id(row)))
         items.append(
             (False, sale_id, row.sale_consideration, [r.code for r in qrow.reasons if r.code in allowed])
@@ -3559,7 +3539,6 @@ def harvest_suggestion_quality(
     ledger,
     suggestion,
     *,
-    pan_id: str | None = None,
     staleness_days: Mapping[str, int] | None = None,
 ) -> Quality:
     """Quality of one harvesting suggestion from the shared model (price, class, term, FMV)."""
@@ -3638,7 +3617,7 @@ def harvest_suggestion_quality(
 
         if any(get_rule(rid).unsupported for rid in rule_ids):
             reasons.append(make_reason(TAX_RULE_UNSUPPORTED, value=value))
-    return build_quality(reasons, pan_id=pan_id)
+    return build_quality(reasons)
 
 
 def returns_quality(
@@ -3652,8 +3631,6 @@ def returns_quality(
     mode: str = "xirr",
     figure_known: bool = True,
     empty: bool = False,
-    pan_id: str | None = None,
-    has_events: bool = True,
     old_price_ids: Collection[int] = (),
     extra_fx_excluded_dates: Mapping[int, date] | None = None,
 ) -> Quality:
