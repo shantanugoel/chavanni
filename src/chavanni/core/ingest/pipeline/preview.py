@@ -882,6 +882,31 @@ def preview_statement(
             prior_id = find_prior_cash_company_pin(conn, company_key=comp_key, owner_pan=cash_pan)
             if prior_id is not None:
                 inst_pins[ikey] = prior_id
+    elif not is_reread:
+        from chavanni.core.ingest.pipeline.common import find_prior_usd_ticker_isin_pin
+
+        non_inr_pan = (
+            next((p for p in matching.effective_pan_by_key.values() if p), None)
+            or matching.assumed_pan
+        )
+        for ikey, inst in parsed.instruments.items():
+            if (
+                ikey in inst_pins
+                or ikey in inst_answered_different
+                or inst.different_share
+                or inst.isin
+                or not inst.ticker
+                or normalize_currency(inst.currency) == "INR"
+                or inst.kind not in ("equity", "etf")
+            ):
+                continue
+            if _find_existing_instrument(conn, inst) is not None:
+                continue
+            prior_id = find_prior_usd_ticker_isin_pin(
+                conn, ticker=inst.ticker, currency=inst.currency, owner_pan=non_inr_pan
+            )
+            if prior_id is not None:
+                inst_pins[ikey] = prior_id
     if parsed.source_kind == "zerodha_tradebook":
         found_pins, account_note = _accounts_with_these_trades(
             conn, parsed, matching, chosen={*overrides, *pins}, confirmations=confirmations
@@ -1904,21 +1929,57 @@ def preview_statement(
                     from chavanni.core.ledger.listing import _normalize_ticker
 
                     want_t = _normalize_ticker(inst.ticker)
-                    isin_rows = [
-                        r
-                        for r in conn.execute(
+                    inst_owner = owner_pan_by_inst.get(ikey)
+                    if inst_owner:
+                        isin_query_rows = conn.execute(
                             """
-                            SELECT id, name, ticker, isin, exchange, currency
-                            FROM instruments
-                            WHERE kind IN ('equity', 'etf')
-                              AND upper(trim(coalesce(currency, 'INR'))) = ?
-                              AND trim(coalesce(isin, '')) != ''
-                              AND trim(coalesce(ticker, '')) != ''
-                            ORDER BY id
+                            SELECT DISTINCT i.id, i.name, i.ticker, i.isin, i.exchange, i.currency
+                            FROM instruments i
+                            WHERE i.kind IN ('equity', 'etf')
+                              AND upper(trim(coalesce(i.currency, 'INR'))) = ?
+                              AND trim(coalesce(i.isin, '')) != ''
+                              AND trim(coalesce(i.ticker, '')) != ''
+                              AND (
+                                  EXISTS (
+                                      SELECT 1 FROM ledger_events le
+                                      JOIN accounts a ON a.id = le.account_id
+                                      WHERE le.instrument_id = i.id
+                                        AND a.status = 'active'
+                                        AND upper(trim(coalesce(a.owner_pan, ''))) = ?
+                                        AND le.event_type != 'REVERSAL'
+                                        AND NOT EXISTS (
+                                            SELECT 1 FROM ledger_events rev
+                                            WHERE rev.event_type = 'REVERSAL'
+                                              AND rev.related_event_id = le.id
+                                        )
+                                  )
+                                  OR EXISTS (
+                                      SELECT 1 FROM statement_snapshots ss
+                                      JOIN accounts a ON a.id = ss.account_id
+                                      WHERE ss.instrument_id = i.id
+                                        AND a.status = 'active'
+                                        AND upper(trim(coalesce(a.owner_pan, ''))) = ?
+                                  )
+                              )
+                            ORDER BY i.id
+                            """,
+                            (inst_ccy, inst_owner, inst_owner),
+                        ).fetchall()
+                    else:
+                        isin_query_rows = conn.execute(
+                            """
+                            SELECT DISTINCT i.id, i.name, i.ticker, i.isin, i.exchange, i.currency
+                            FROM instruments i
+                            WHERE i.kind IN ('equity', 'etf')
+                              AND upper(trim(coalesce(i.currency, 'INR'))) = ?
+                              AND trim(coalesce(i.isin, '')) != ''
+                              AND trim(coalesce(i.ticker, '')) != ''
+                            ORDER BY i.id
                             """,
                             (inst_ccy,),
                         ).fetchall()
-                        if _normalize_ticker(r["ticker"]) == want_t
+                    isin_rows = [
+                        r for r in isin_query_rows if _normalize_ticker(r["ticker"]) == want_t
                     ]
                     if isin_rows:
                         isin_cands = tuple(

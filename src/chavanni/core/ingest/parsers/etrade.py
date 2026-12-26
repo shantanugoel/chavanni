@@ -119,7 +119,7 @@ def _parse_decimal(val: object) -> Decimal | None:
     if text.startswith("(") and text.endswith(")"):
         neg = True
         text = text[1:-1].strip()
-    text = text.replace("$", "").replace("US$", "").replace(",", "").strip()
+    text = text.replace("US$", "").replace("$", "").replace(",", "").strip()
     if text.endswith("%"):
         return None
     try:
@@ -212,77 +212,121 @@ def _parse_etrade_date(val: object, *, epoch_1904: bool = False) -> date | None:
     return parsed
 
 
+_PEEK_MAX_SHEET_BYTES = 512 * 1024
+_PEEK_MAX_SHARED_BYTES = 512 * 1024
+_PEEK_MAX_ROW_EVENTS = 50
+_PEEK_MAX_CELLS_PER_ROW = 80
+
+
 def _peek_sheet_rows(raw_bytes: bytes, sheet_path: str, limit: int = 5) -> list[list[str]]:
-    """Bounded XML row peek for detection without loading openpyxl in the parent process."""
+    """Strictly bounded XML row peek for detection without loading openpyxl in the parent process.
+
+    Bounds BOTH raw XML bytes read (512 KiB) and total `<row>` elements scanned (50), so a
+    malicious or styled-empty 2M-row sheet finishes in milliseconds with negligible RSS.
+    """
     if not sheet_path:
         return []
-    rows: list[list[tuple[str, object]]] = []
+    rows: list[list[tuple[str, object] | str]] = []
     needed_shared: set[int] = set()
     with zipfile.ZipFile(io.BytesIO(raw_bytes)) as zf:
         names = set(zf.namelist())
         if sheet_path not in names:
             return []
+        parser = ET.XMLPullParser(events=("end",))
+        row_events_seen = 0
+        bytes_read = 0
+        done = False
         with zf.open(sheet_path) as fh:
-            for _, elem in ET.iterparse(fh, events=("end",)):
-                if _local(elem.tag) != "row":
-                    continue
-                cells: list[tuple[int, tuple[str, object] | str]] = []
-                col_cursor = 0
-                for c in elem:
-                    if _local(c.tag) != "c":
+            while not done and bytes_read < _PEEK_MAX_SHEET_BYTES:
+                chunk = fh.read(min(65_536, _PEEK_MAX_SHEET_BYTES - bytes_read))
+                if not chunk:
+                    break
+                bytes_read += len(chunk)
+                try:
+                    parser.feed(chunk)
+                except ET.ParseError:
+                    return []
+                for _, elem in parser.read_events():
+                    if _local(elem.tag) != "row":
                         continue
-                    ref = c.attrib.get("r", "")
-                    letters = "".join(ch for ch in ref if ch.isalpha()).upper()
-                    col = 0
-                    for ch in letters:
-                        col = col * 26 + (ord(ch) - 64)
-                    if col <= 0:
-                        col_cursor += 1
-                        col = col_cursor
-                    else:
-                        col_cursor = col
-                    cell_type = c.attrib.get("t", "")
-                    value: tuple[str, object] | str = ""
-                    if cell_type == "inlineStr":
-                        value = "".join(t.text or "" for t in c.iter() if _local(t.tag) == "t")
-                    else:
-                        v = next((ch for ch in c if _local(ch.tag) == "v"), None)
-                        raw_v = v.text if v is not None and v.text is not None else ""
-                        if cell_type == "s":
-                            try:
-                                idx = int(raw_v)
-                            except ValueError:
-                                idx = -1
-                            if idx >= 0:
-                                needed_shared.add(idx)
-                            value = ("shared", idx)
+                    row_events_seen += 1
+                    cells: list[tuple[int, tuple[str, object] | str]] = []
+                    col_cursor = 0
+                    for c in elem:
+                        if _local(c.tag) != "c":
+                            continue
+                        if len(cells) >= _PEEK_MAX_CELLS_PER_ROW:
+                            break
+                        ref = c.attrib.get("r", "")
+                        letters = "".join(ch for ch in ref if ch.isalpha()).upper()
+                        col = 0
+                        for ch in letters:
+                            col = col * 26 + (ord(ch) - 64)
+                        if col <= 0:
+                            col_cursor += 1
+                            col = col_cursor
                         else:
-                            value = raw_v
-                    cells.append((col, value))
-                cells.sort(key=lambda item: item[0])
-                row_vals = [val for _, val in cells if val != ""]
-                if row_vals:
-                    rows.append(row_vals)  # type: ignore[arg-type]
-                    if len(rows) >= limit:
-                        elem.clear()
+                            col_cursor = col
+                        cell_type = c.attrib.get("t", "")
+                        value: tuple[str, object] | str = ""
+                        if cell_type == "inlineStr":
+                            value = "".join(
+                                t.text or "" for t in c.iter() if _local(t.tag) == "t"
+                            )
+                        else:
+                            v = next((ch for ch in c if _local(ch.tag) == "v"), None)
+                            raw_v = v.text if v is not None and v.text is not None else ""
+                            if cell_type == "s":
+                                try:
+                                    idx = int(raw_v)
+                                except ValueError:
+                                    idx = -1
+                                if idx >= 0:
+                                    needed_shared.add(idx)
+                                value = ("shared", idx)
+                            else:
+                                value = raw_v
+                        cells.append((col, value))
+                    cells.sort(key=lambda item: item[0])
+                    row_vals = [val for _, val in cells if val != ""]
+                    elem.clear()
+                    if row_vals:
+                        rows.append(row_vals)
+                        if len(rows) >= limit:
+                            done = True
+                            break
+                    if row_events_seen >= _PEEK_MAX_ROW_EVENTS:
+                        done = True
                         break
-                elem.clear()
         shared: dict[int, str] = {}
         if needed_shared and "xl/sharedStrings.xml" in names:
             max_needed = max(needed_shared)
+            ss_parser = ET.XMLPullParser(events=("end",))
+            ss_bytes = 0
+            index = 0
+            ss_done = False
             with zf.open("xl/sharedStrings.xml") as fh:
-                index = 0
-                for _, elem in ET.iterparse(fh, events=("end",)):
-                    if _local(elem.tag) != "si":
-                        continue
-                    if index in needed_shared:
-                        shared[index] = "".join(
-                            t.text or "" for t in elem.iter() if _local(t.tag) == "t"
-                        )
-                    index += 1
-                    elem.clear()
-                    if index > max_needed:
+                while not ss_done and ss_bytes < _PEEK_MAX_SHARED_BYTES:
+                    chunk = fh.read(min(65_536, _PEEK_MAX_SHARED_BYTES - ss_bytes))
+                    if not chunk:
                         break
+                    ss_bytes += len(chunk)
+                    try:
+                        ss_parser.feed(chunk)
+                    except ET.ParseError:
+                        break
+                    for _, elem in ss_parser.read_events():
+                        if _local(elem.tag) != "si":
+                            continue
+                        if index in needed_shared:
+                            shared[index] = "".join(
+                                t.text or "" for t in elem.iter() if _local(t.tag) == "t"
+                            )
+                        index += 1
+                        elem.clear()
+                        if index > max_needed:
+                            ss_done = True
+                            break
     out: list[list[str]] = []
     for row in rows:
         out.append(
@@ -310,9 +354,7 @@ def _classify_headers_by_benefit_type(sheet_names_low: set[str], rows: list[list
             or "shares traded for taxes" in norm
         ):
             return True
-    return "other holdings" in sheet_names_low and bool(
-        {"restricted stock", "espp", "options"} & sheet_names_low
-    )
+    return False
 
 
 def _classify_benefit_history_rows(rows: list[list[str]]) -> bool:
@@ -386,8 +428,6 @@ def detect_etrade(
                 return Detection("etrade", "E*TRADE BenefitHistory workbook", 0.92)
             if _classify_headers_by_benefit_type(sheet_names_low, rows):
                 return Detection("etrade", "E*TRADE ByBenefitType summary workbook", 0.92)
-        if "other holdings" in sheet_names_low:
-            return Detection("etrade", "E*TRADE ByBenefitType summary workbook", 0.92)
 
     # 3. Single-sheet / renamed G&L_Expanded or Cash Transactions
     for sheet in sheets[:3]:
@@ -765,9 +805,12 @@ def _parse_benefit_history(
                     rel_date = rel_match[0] if rel_match is not None else v_date
                     matched_rel_qty = rel_match[1] if rel_match is not None else None
 
-                    tw_rows = tw_by_vp.get(vp, [])
+                    # Only attach blank-Vest-Period tax rows when the grant has a single vest;
+                    # otherwise blank tax rows cannot be attributed to one tranche without double-counting.
+                    tw_rows = tw_by_vp.get(vp, []) if (vp or len(blk.vest_schedules) == 1) else []
                     positive_gains = [g for _td, g, _e, _w in tw_rows if g is not None and g > 0]
                     vest_taxable_gain: Decimal | None = None
+                    had_conflicting_gain = False
                     if positive_gains:
                         # Multiple tax rows (e.g. federal + state) for one vest normally repeat the
                         # same Taxable Gain base; deduplicate equal values and refuse to sum
@@ -780,6 +823,7 @@ def _parse_benefit_history(
                             vest_taxable_gain = distinct_gains[0]
                         else:
                             conflicting_gain_by_symbol[sym] += 1
+                            had_conflicting_gain = True
                     elif vs_released_amt is not None and vs_released_amt > 0:
                         vest_taxable_gain = vs_released_amt
 
@@ -803,17 +847,18 @@ def _parse_benefit_history(
                         vs_released_qty - net_qty if is_net_withheld else Decimal("0")
                     )
 
-                    if len(vest_indices_by_date[v_date]) > 1:
-                        suffix = vp or str(vs_idx + 1)
-                        rsu_key = f"etrade:rsu:{blk.grant_number}:{v_date.isoformat()}:{suffix}"
-                    else:
-                        rsu_key = f"etrade:rsu:{blk.grant_number}:{v_date.isoformat()}"
+                    # Keep the shared grant:vest_date key across same-day tranches so G&L cover
+                    # sales and FMV cross-checks match, and later exports adding a second same-day
+                    # tranche never alter an existing tranche's dedup key.
+                    rsu_key = f"etrade:rsu:{blk.grant_number}:{v_date.isoformat()}"
                     detail: dict[str, Any] = {
                         "rsu_vest_key": rsu_key,
                         "vest_date": v_date.isoformat(),
                         "vested_shares": _dec_str(vs_released_qty),
                         "grant_ref": blk.grant_number,
                     }
+                    if rel_date != v_date:
+                        detail["release_date"] = rel_date.isoformat()
                     if vp:
                         detail["vest_period"] = vp
                     if salary_tax > 0:
@@ -844,12 +889,15 @@ def _parse_benefit_history(
                         fmv = Decimal("0")
                         amount = Decimal("0")
                         detail["cost_known"] = False
-                        missing_fmv_by_symbol[sym] += 1
+                        if not had_conflicting_gain:
+                            missing_fmv_by_symbol[sym] += 1
 
+                    # Date the vest on `v_date` so a same-day sell-to-cover on `v_date` is never
+                    # rejected as preceding a delayed settlement release date.
                     dkey = compute_dedup_key(
                         event_type="RSU_VEST",
                         instrument_key=inst.instrument_key,
-                        trade_date=rel_date,
+                        trade_date=v_date,
                         quantity=net_qty,
                         amount=amount,
                         external_ref=f"rsu_vest:{rsu_key}",
@@ -860,8 +908,8 @@ def _parse_benefit_history(
                             account_key=ETRADE_ACCOUNT_KEY,
                             instrument_key=inst.instrument_key,
                             event_type="RSU_VEST",
-                            trade_date=rel_date,
-                            settle_date=None,
+                            trade_date=v_date,
+                            settle_date=rel_date if rel_date != v_date else None,
                             quantity=net_qty,
                             price=fmv,
                             amount=amount,
@@ -1728,10 +1776,6 @@ def _parse_etrade_xlsx_local(
                 if _classify_cash_rows(probe_str):
                     detected_kind = SOURCE_KIND_CASH
                     break
-            if detected_kind is None and "other holdings" in sheet_names_low and bool(
-                {"restricted stock", "espp", "options"} & sheet_names_low
-            ):
-                return {"unknown_file_kind": "etrade_by_benefit_type"}
 
         explicit = source_kind.strip().lower() if source_kind and source_kind.strip() else None
         target_kind = explicit or detected_kind

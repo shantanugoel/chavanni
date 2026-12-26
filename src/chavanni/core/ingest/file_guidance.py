@@ -248,7 +248,7 @@ def _pdf_inspect(raw_bytes: bytes, filename: str) -> FileInspection:
                                         elif "trade confirmation" in head:
                                             report_marker = "etrade_trade_confirmation"
                                         else:
-                                            report_marker = "etrade_client_statement"
+                                            report_marker = "etrade_other_pdf"
                             finally:
                                 text.close()
                         finally:
@@ -760,7 +760,11 @@ def inspect_file(raw_bytes: bytes, filename: str) -> FileInspection:
 
 
 def _recommended_for(inspection: FileInspection) -> tuple[SupportedFormat, ...]:
-    if inspection.report_marker in ("etrade_client_statement", "etrade_trade_confirmation"):
+    if inspection.report_marker in (
+        "etrade_client_statement",
+        "etrade_trade_confirmation",
+        "etrade_other_pdf",
+    ):
         return (
             _BY_NAME["E*TRADE Stock Plan"],
             _BY_NAME["Chavanni CSV"],
@@ -828,6 +832,11 @@ def _etrade_pdf_guidance_note(report_marker: str | None) -> str | None:
             "This is an E*TRADE trade confirmation PDF. Download the At Work Gains & Losses "
             "expanded workbook (G&L_Expanded.xlsx) instead, which includes order, lot, and vest "
             "details."
+        )
+    if report_marker == "etrade_other_pdf":
+        return (
+            "This is an E*TRADE PDF document. Download the At Work Excel exports instead: "
+            "BenefitHistory.xlsx, G&L_Expanded.xlsx, and Cash_Transactions_*.xlsx."
         )
     return None
 

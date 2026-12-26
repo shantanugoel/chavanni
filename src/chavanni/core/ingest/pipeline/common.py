@@ -816,28 +816,165 @@ def _suppressed_count_for_dedup(
     return count
 
 
+_COMPANY_STOP_WORDS = frozenset(
+    {
+        "INC",
+        "INCORPORATED",
+        "CORP",
+        "CORPORATION",
+        "LTD",
+        "LIMITED",
+        "LLC",
+        "PLC",
+        "CO",
+        "COMPANY",
+        "THE",
+        "HOLDINGS",
+        "HOLDING",
+        "GROUP",
+        "TECHNOLOGIES",
+        "TECHNOLOGY",
+        "SYSTEMS",
+        "SERVICES",
+        "INTERNATIONAL",
+        "GLOBAL",
+        "ENTERPRISES",
+        "SOLUTIONS",
+        "FINANCIAL",
+        "PARTNERS",
+        "INDUSTRIES",
+        "LP",
+        "NV",
+        "SA",
+        "AG",
+    }
+)
+_BROAD_LEADING_WORDS = frozenset(
+    {
+        "AMERICAN",
+        "UNITED",
+        "NATIONAL",
+        "FIRST",
+        "GENERAL",
+        "STANDARD",
+        "PACIFIC",
+        "ATLANTIC",
+        "WESTERN",
+        "EASTERN",
+        "NORTHERN",
+        "SOUTHERN",
+        "NEW",
+        "ROYAL",
+        "CAPITAL",
+    }
+)
+
+
 def company_tokens_match_candidate(
     company_name: str | None,
     *,
     cand_ticker: str | None,
     cand_name: str | None,
 ) -> bool:
-    """True when a candidate USD share shares at least one >=2-char token with `company_name`."""
-    stop = ("INC", "CORP", "LTD", "LLC", "PLC", "CO", "THE")
-    tokens = {
-        tok
-        for tok in re.findall(r"[A-Z0-9]+", str(company_name or "").upper())
-        if len(tok) >= 2 and tok not in stop
-    }
-    if not tokens:
+    """True when `cand_ticker` matches exactly or the leading distinctive company name matches."""
+    raw_company = str(company_name or "").strip().upper()
+    if not raw_company:
+        return False
+    raw_tokens = re.findall(r"[A-Z0-9]+", raw_company)
+    if not raw_tokens:
         return False
     ticker = str(cand_ticker or "").strip().upper()
-    name_tokens = {
-        tok
-        for tok in re.findall(r"[A-Z0-9]+", str(cand_name or "").upper())
-        if len(tok) >= 2 and tok not in stop
-    }
-    return (bool(ticker) and ticker in tokens) or bool(tokens & name_tokens)
+    # Exact ticker match handles single-letter symbols (e.g. V, F) as well as ACME in "ACME CORP".
+    if ticker and (raw_company == ticker or ticker in raw_tokens):
+        return True
+
+    comp_words = [t for t in raw_tokens if t not in _COMPANY_STOP_WORDS]
+    cand_words = [
+        t for t in re.findall(r"[A-Z0-9]+", str(cand_name or "").upper()) if t not in _COMPANY_STOP_WORDS
+    ]
+    if not comp_words or not cand_words:
+        return False
+    if comp_words[0] != cand_words[0]:
+        return False
+    if comp_words[0] in _BROAD_LEADING_WORDS:
+        return len(comp_words) >= 2 and len(cand_words) >= 2 and comp_words[1] == cand_words[1]
+    return True
+
+
+def find_prior_usd_ticker_isin_pin(
+    conn: sqlite3.Connection,
+    *,
+    ticker: str,
+    currency: str,
+    owner_pan: str | None = None,
+) -> int | None:
+    """Reuse an earlier confirmed link from an ISIN-less non-INR ticker to an ISIN-bearing share."""
+    from chavanni.core.ledger.listing import _normalize_ticker
+
+    want_t = _normalize_ticker(ticker)
+    want_ccy = str(currency or "USD").strip().upper() or "USD"
+    if not want_t or want_ccy == "INR":
+        return None
+    clean_pan = str(owner_pan or "").strip().upper() or None
+    rows = conn.execute(
+        """
+        SELECT ic.content
+        FROM import_commits ic
+        JOIN import_files f ON f.id = ic.import_file_id
+        WHERE f.status = 'committed'
+          AND ic.seq = (
+              SELECT MAX(ic2.seq) FROM import_commits ic2
+              WHERE ic2.import_file_id = f.id
+          )
+        ORDER BY ic.seq DESC
+        """
+    ).fetchall()
+    for r in rows:
+        try:
+            content = json.loads(str(r["content"] or "{}"))
+        except (TypeError, ValueError):
+            continue
+        if not isinstance(content, dict):
+            continue
+        inst_ids = content.get("instrument_ids")
+        stmt = content.get("statement")
+        insts = stmt.get("instruments") if isinstance(stmt, dict) else None
+        if not isinstance(inst_ids, dict) or not isinstance(insts, dict):
+            continue
+        if clean_pan:
+            acc_ids = content.get("account_ids")
+            if isinstance(acc_ids, dict) and acc_ids:
+                owners = set()
+                for aid in acc_ids.values():
+                    arow = conn.execute(
+                        "SELECT owner_pan FROM accounts WHERE id = ?", (int(aid),)
+                    ).fetchone()
+                    if arow and arow["owner_pan"]:
+                        owners.add(str(arow["owner_pan"]).strip().upper())
+                if owners and clean_pan not in owners:
+                    continue
+        for ikey, iid in inst_ids.items():
+            spec = insts.get(ikey)
+            if not isinstance(spec, dict):
+                continue
+            if str(spec.get("isin") or "").strip():
+                continue
+            if str(spec.get("currency") or "INR").strip().upper() != want_ccy:
+                continue
+            if _normalize_ticker(spec.get("ticker")) != want_t:
+                continue
+            cand = conn.execute(
+                """
+                SELECT id FROM instruments
+                WHERE id = ? AND kind IN ('equity', 'etf')
+                  AND upper(trim(coalesce(currency, 'INR'))) = ?
+                  AND trim(coalesce(isin, '')) != ''
+                """,
+                (int(iid), want_ccy),
+            ).fetchone()
+            if cand is not None:
+                return int(cand["id"])
+    return None
 
 
 def usd_equity_candidates_for_owner(

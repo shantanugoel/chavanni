@@ -897,12 +897,13 @@ def test_release_matching_conflicting_tax_bases_and_unreadable_rows() -> None:
     for ev in stmt.events:
         by_sym[ev.instrument_key].append(ev)
 
-    # Grant 1: 100 shares, 0 withheld, cost unknown due to conflicting tax bases
+    # Grant 1: 100 shares, 0 withheld, cost unknown due to conflicting tax bases (no duplicate missing-FMV warning)
     acme_ev = by_sym["EQUITY:ACME"][0]
     assert acme_ev.quantity == Decimal("100")
     assert "withheld_shares" not in acme_ev.detail
     assert acme_ev.detail.get("cost_known") is False
-    assert any("conflicting Taxable Gain" in w for w in stmt.warnings)
+    assert any("ACME:" in w and "conflicting Taxable Gain" in w for w in stmt.warnings)
+    assert not any("ACME:" in w and "had no Taxable Gain" in w for w in stmt.warnings)
     assert any("unreadable row(s)" in w for w in stmt.warnings)
 
     # Grant 2: May 12 keeps full 30 gross; May 15 gets exact-date 26 net (14 withheld)
@@ -911,9 +912,9 @@ def test_release_matching_conflicting_tax_bases_and_unreadable_rows() -> None:
     assert "withheld_shares" not in beta_evs[0].detail
     assert beta_evs[1].detail.get("withheld_shares") == "14"
 
-    # Grant 3: two same-day vests get distinct rsu_vest_key values
+    # Grant 3: two same-day vests share the stable grant:vest_date key so G&L links and incremental exports stay consistent
     gamma_keys = [e.detail["rsu_vest_key"] for e in by_sym["EQUITY:GAMMA"]]
-    assert len(set(gamma_keys)) == 2
+    assert gamma_keys == ["etrade:rsu:GR-DUPD:2025-06-01", "etrade:rsu:GR-DUPD:2025-06-01"]
 
 
 def test_generic_workbook_not_blocked_pdf_precedence_and_cash_pairing_and_owner_gate(
@@ -1023,5 +1024,113 @@ def test_generic_workbook_not_blocked_pdf_precedence_and_cash_pairing_and_owner_
         commit_import(conn, cfg, p_a, bh_acme, pan_confirmations=confs_a)
         with pytest.raises(PreviewOutdatedError):
             commit_import(conn, cfg, p_ca, cash_one, pan_confirmations=confs_a)
+    finally:
+        conn.close()
+
+
+def test_same_day_vests_cover_link_company_matcher_empty_rows_and_stocks_bucket(
+    tmp_path: Path,
+) -> None:
+    """Pins Opus v2 blockers 1 & 2, Fable blocker 1 (bounded peek), and should-fixes."""
+    import time
+
+    from chavanni.core.ingest.pipeline.common import company_tokens_match_candidate
+
+    # 1. Company matcher: stop words, broad leading words, and single-letter tickers
+    assert company_tokens_match_candidate("MICROSOFT CORPORATION", cand_ticker="ORCL", cand_name="ORACLE CORPORATION") is False
+    assert company_tokens_match_candidate("AMERICAN EXPRESS", cand_ticker="AAL", cand_name="AMERICAN AIRLINES") is False
+    assert company_tokens_match_candidate("V", cand_ticker="V", cand_name="Visa Inc") is True
+    assert company_tokens_match_candidate("F", cand_ticker="F", cand_name="Ford Motor Co") is True
+    assert company_tokens_match_candidate("ACME HOLDINGS", cand_ticker="OTHR", cand_name="OTHER HOLDINGS") is False
+    assert company_tokens_match_candidate("ACME CORP", cand_ticker="ACME", cand_name="ACME") is True
+
+    # 2. Bounded sheet peek in detect_etrade: 100k empty rows must return None fast (<1s)
+    empty_rows_xml = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>'
+        + "".join(f'<row r="{i}"><c r="A{i}"/></row>' for i in range(1, 100_001))
+        + "</sheetData></worksheet>"
+    ).encode("utf-8")
+    base_xlsx = make_cash_transactions_xlsx([("06/01/2025", "ACME CORP REC 05/15/2025 PAY 06/01/2025", 10.0)])
+    buf = io.BytesIO()
+    with zipfile.ZipFile(io.BytesIO(base_xlsx), "r") as zin, zipfile.ZipFile(buf, "w") as zout:
+        for item in zin.infolist():
+            raw = empty_rows_xml if item.filename == "xl/worksheets/sheet1.xml" else zin.read(item.filename)
+            zout.writestr(item, raw)
+    t0 = time.monotonic()
+    assert detect(buf.getvalue(), "huge_empty.xlsx", None).parser != "etrade"
+    assert time.monotonic() - t0 < 1.0
+
+    # 3. Options + Other Holdings with generic Date/Symbol/Qty/Price headers is NOT ByBenefitType
+    wb_gen = openpyxl.Workbook()
+    ws_o = wb_gen.active
+    assert ws_o is not None
+    ws_o.title = "Options"
+    ws_o.append(["Date", "Symbol", "Qty", "Price"])
+    ws_o.append(["2025-05-01", "INFY", 10, 1500])
+    ws_h = wb_gen.create_sheet("Other Holdings")
+    ws_h.append(["Date", "Symbol", "Qty", "Price"])
+    assert detect(_wb_bytes(wb_gen), "personal.xlsx", None).parser != "etrade"
+
+    # 4. Same-day vests: incremental export adding vest 2 deduplicates vest 1, and G&L cover sale matches!
+    bh_v1 = make_benefit_history_xlsx(
+        rs_rows=[
+            {"record_type": "Grant", "symbol": "ACME", "grant_number": "GR-S", "granted_qty": 120},
+            {"record_type": "Event", "symbol": "ACME", "grant_number": "GR-S", "event_date": "06/01/2025", "event_type": "Shares released", "event_qty": 50},
+            {"record_type": "Event", "symbol": "ACME", "grant_number": "GR-S", "event_date": "08/10/2025", "event_type": "Shares sold", "event_qty": 10},
+            {"record_type": "Vest Schedule", "symbol": "ACME", "grant_number": "GR-S", "vest_period": "1", "vest_date": "06/01/2025", "released_qty": 50, "released_amount": 0, "total_taxes_paid": 0},
+            {"record_type": "Tax Withholding", "symbol": "ACME", "grant_number": "GR-S", "vest_period": "1", "tax_description": "Fed", "taxable_gain": 5000, "effective_tax_rate": "0%", "withholding_amount": 0},
+        ]
+    )
+    bh_v2 = make_benefit_history_xlsx(
+        rs_rows=[
+            {"record_type": "Grant", "symbol": "ACME", "grant_number": "GR-S", "granted_qty": 120},
+            {"record_type": "Event", "symbol": "ACME", "grant_number": "GR-S", "event_date": "06/01/2025", "event_type": "Shares released", "event_qty": 50},
+            {"record_type": "Event", "symbol": "ACME", "grant_number": "GR-S", "event_date": "06/01/2025", "event_type": "Shares released", "event_qty": 70},
+            {"record_type": "Event", "symbol": "ACME", "grant_number": "GR-S", "event_date": "08/10/2025", "event_type": "Shares sold", "event_qty": 10},
+            {"record_type": "Vest Schedule", "symbol": "ACME", "grant_number": "GR-S", "vest_period": "1", "vest_date": "06/01/2025", "released_qty": 50, "released_amount": 0, "total_taxes_paid": 0},
+            {"record_type": "Vest Schedule", "symbol": "ACME", "grant_number": "GR-S", "vest_period": "2", "vest_date": "06/01/2025", "released_qty": 70, "released_amount": 0, "total_taxes_paid": 0},
+            {"record_type": "Tax Withholding", "symbol": "ACME", "grant_number": "GR-S", "vest_period": "1", "tax_description": "Fed", "taxable_gain": 5000, "effective_tax_rate": "0%", "withholding_amount": 0},
+            {"record_type": "Tax Withholding", "symbol": "ACME", "grant_number": "GR-S", "vest_period": "2", "tax_description": "Fed", "taxable_gain": 7000, "effective_tax_rate": "0%", "withholding_amount": 0},
+        ]
+    )
+    gl_cov = make_gl_expanded_xlsx(
+        [
+            {"symbol": "ACME", "plan_type": "RS", "qty": 20, "date_sold": "06/01/2025", "proceeds_per_share": 100, "total_proceeds": 2000, "order_number": "ORD-C1", "order_type": "Sell-to-Cover", "vest_date": "06/01/2025", "vest_date_fmv": 110, "grant_number": "GR-S"},
+        ]
+    )
+    cfg, conn = _fresh_db(tmp_path)
+    try:
+        p1 = preview_import(conn, bh_v1, "BH_v1.xlsx")
+        confs = {u.account_key: PAN_A for u in p1.unconfirmed_accounts}
+        p1 = preview_import(conn, bh_v1, "BH_v1.xlsx", pan_confirmations=confs)
+        commit_import(conn, cfg, p1, bh_v1, pan_confirmations=confs)
+
+        # Incremental v2 adds vest 2 while deduplicating vest 1 -> total 120, NOT 170!
+        p2 = preview_import(conn, bh_v2, "BH_v2.xlsx", pan_confirmations=confs)
+        assert p2.duplicate_count == 1
+        assert p2.new_count == 1
+        commit_import(conn, cfg, p2, bh_v2, pan_confirmations=confs)
+
+        # Data Health shows etrade_missing_gl under bucket="stocks" too!
+        dh_stocks = build_data_health(load_ledger(conn), conn, cfg, bucket="stocks")
+        assert any(it["code"] == "etrade_missing_gl" for it in dh_stocks["items"])
+
+        # G&L cover sale matches same-day vest (120 - 20 = 100) AND FMV cross-check notice fires!
+        p_gl = preview_import(conn, gl_cov, "GL_cov.xlsx", pan_confirmations=confs)
+        assert any("Vest Date FMV $110.00" in w for w in p_gl.warnings)
+        commit_import(conn, cfg, p_gl, gl_cov, pan_confirmations=confs)
+        native = load_ledger(conn, basis="native")
+        rep = replay_lots(native)
+        assert rep.unmatched_disposals == []
+        holdings = compute_holdings(native, rep)
+        assert holdings[0].units == Decimal("100")
+
+        # Non-statement E*TRADE PDF (e.g. Form 1042-S) gets generic E*TRADE PDF guidance, not "90-day statement"
+        tax_pdf = make_minimal_pdf("E*TRADE from Morgan Stanley Form 1042-S Foreign Person U.S. Source Income")
+        with pytest.raises(UnknownFileError) as ufe_tax:
+            preview_import(conn, tax_pdf, "1042S.pdf")
+        assert "90-day statement" not in ufe_tax.value.detail()["guidance_note"]
+        assert "BenefitHistory.xlsx" in ufe_tax.value.detail()["guidance_note"]
     finally:
         conn.close()
