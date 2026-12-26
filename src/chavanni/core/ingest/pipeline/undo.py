@@ -242,6 +242,7 @@ class _StoredCommit:
     account_overrides: dict[str, int] = dataclasses.field(default_factory=dict)
     mapping: dict[str, Any] | None = None
     joint_copies: frozenset[str] = frozenset()  # accounts whose rows another holder's file gives
+    skipped_problems: frozenset[int] = frozenset()  # row indices skipped as status="problem" at commit
 
 
 def _parse_states(saved: dict[str, Any]) -> dict[int, tuple[str | None, str, int | None]]:
@@ -358,6 +359,7 @@ def _load_commit(conn: sqlite3.Connection, row: sqlite3.Row) -> _StoredCommit:
                 else None
             ),
             joint_copies=frozenset(str(k) for k in content["joint_copies"]),
+            skipped_problems=frozenset(int(i) for i in (content.get("skipped_problems") or ())),
         )
     except (ValueError, KeyError, TypeError, AttributeError, ArithmeticError):
         raise _damaged_commit(file_id) from None
@@ -572,7 +574,11 @@ class _Replay:
         # Storage keeps the instrument each row was filed under, even while an ISIN link makes
         # both read as one share (issue #26).
         ids = {key: int(iid) for key, iid in c.instrument_ids.items()}
-        keep = [i for i, e in enumerate(full.events) if ids[e.instrument_key] in self.scope]
+        keep = [
+            i
+            for i, e in enumerate(full.events)
+            if i not in c.skipped_problems and ids[e.instrument_key] in self.scope
+        ]
         snapshots = [s for s in full.snapshots if ids[s.instrument_key] in self.scope]
         has_account_lists = (
             full.source_kind in ("cas_cdsl", "cas_nsdl")
@@ -1427,6 +1433,7 @@ def reverse_import_in_transaction(
         "SELECT content FROM import_commits WHERE import_file_id = ?", (import_file_id,)
     ).fetchone()
     populated_to_check: dict[int, str] = {}
+    tickers_to_check: dict[int, str] = {}
     if undone_commit is not None:
         try:
             ucontent = json.loads(undone_commit["content"] or "{}")
@@ -1435,11 +1442,18 @@ def reverse_import_in_transaction(
                 for raw_iid, raw_isin in raw_pop.items():
                     if raw_isin:
                         populated_to_check[int(raw_iid)] = str(raw_isin).strip().upper()
+            raw_tpop = ucontent.get("populated_tickers") if isinstance(ucontent, dict) else None
+            if isinstance(raw_tpop, dict):
+                for raw_iid, raw_t in raw_tpop.items():
+                    if raw_t:
+                        tickers_to_check[int(raw_iid)] = str(raw_t).strip()
         except (TypeError, ValueError):
             populated_to_check = {}
+            tickers_to_check = {}
     conn.execute("DELETE FROM import_commits WHERE import_file_id = ?", (import_file_id,))
-    if populated_to_check:
+    if populated_to_check or tickers_to_check:
         supporting_commit: dict[tuple[int, str], tuple[int, int, str, dict[str, Any]]] = {}
+        supporting_ticker_commit: dict[tuple[int, str], tuple[int, int, str, dict[str, Any]]] = {}
         for rem in conn.execute(
             "SELECT seq, import_file_id, instruments, content FROM import_commits ORDER BY seq ASC"
         ).fetchall():
@@ -1457,21 +1471,31 @@ def reverse_import_in_transaction(
                     iid_int = int(iid)
                 except (TypeError, ValueError):
                     continue
-                if iid_int not in populated_to_check:
-                    continue
                 spec = r_insts.get(ikey) if isinstance(r_insts, dict) else None
-                in_isin = (
-                    str(spec.get("isin") or "").strip().upper()
-                    if isinstance(spec, dict)
-                    else ""
-                )
-                if in_isin == populated_to_check[iid_int]:
-                    supporting_commit.setdefault(
-                        (iid_int, in_isin),
-                        (int(rem["seq"]), int(rem["import_file_id"]), str(rem["instruments"]), rc),
+                if iid_int in populated_to_check:
+                    in_isin = (
+                        str(spec.get("isin") or "").strip().upper()
+                        if isinstance(spec, dict)
+                        else ""
                     )
-        # Hand off `populated_isins` to the earliest remaining supporting commit so if that commit
-        # is later undone too, the ISIN is cleared once no supporting import remains (#327).
+                    if in_isin == populated_to_check[iid_int]:
+                        supporting_commit.setdefault(
+                            (iid_int, in_isin),
+                            (int(rem["seq"]), int(rem["import_file_id"]), str(rem["instruments"]), rc),
+                        )
+                if iid_int in tickers_to_check:
+                    in_t = (
+                        str(spec.get("ticker") or "").strip().upper()
+                        if isinstance(spec, dict)
+                        else ""
+                    )
+                    if in_t and in_t == tickers_to_check[iid_int].upper():
+                        supporting_ticker_commit.setdefault(
+                            (iid_int, tickers_to_check[iid_int]),
+                            (int(rem["seq"]), int(rem["import_file_id"]), str(rem["instruments"]), rc),
+                        )
+        # Hand off `populated_isins` / `populated_tickers` to the earliest remaining supporting
+        # commit so if that commit is later undone too, the field is cleared once no support remains.
         transfers_by_seq: dict[int, tuple[int, str, dict[str, Any]]] = {}
         for iid_int, pop_isin in populated_to_check.items():
             sup = supporting_commit.get((iid_int, pop_isin))
@@ -1491,6 +1515,24 @@ def reverse_import_in_transaction(
                     pop_map = {}
                     rc_ref["populated_isins"] = pop_map
                 pop_map[str(iid_int)] = pop_isin
+        for iid_int, pop_ticker in tickers_to_check.items():
+            sup = supporting_ticker_commit.get((iid_int, pop_ticker))
+            if sup is None:
+                conn.execute(
+                    "UPDATE instruments SET ticker = NULL WHERE id = ? "
+                    "AND upper(trim(coalesce(ticker, ''))) = ?",
+                    (iid_int, pop_ticker.upper()),
+                )
+            else:
+                seq, sup_ifid, sup_insts, sup_rc = sup
+                if seq not in transfers_by_seq:
+                    transfers_by_seq[seq] = (sup_ifid, sup_insts, sup_rc)
+                rc_ref = transfers_by_seq[seq][2]
+                tpop_map = rc_ref.get("populated_tickers")
+                if not isinstance(tpop_map, dict):
+                    tpop_map = {}
+                    rc_ref["populated_tickers"] = tpop_map
+                tpop_map[str(iid_int)] = pop_ticker
         for seq, (sup_ifid, sup_insts, sup_rc) in transfers_by_seq.items():
             new_text = json.dumps(sup_rc)
             new_sha = content_checksum(new_text)

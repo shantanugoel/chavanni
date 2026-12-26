@@ -201,6 +201,7 @@ def _upsert_instrument(
     *,
     pinned_id: int | None = None,
     populated_isins: dict[int, str] | None = None,
+    populated_tickers: dict[int, str] | None = None,
 ) -> int:
     wanted_kind = kind_for_isin(inst.kind, inst.isin)
     if wanted_kind != inst.kind:
@@ -251,11 +252,23 @@ def _upsert_instrument(
                 "UPDATE instruments SET kind = ? WHERE id = ?",
                 (corrected, int(row["id"])),
             )
-        if inst.ticker and not str(row["ticker"] or "").strip():
+        # Backfill ticker ONLY on an explicitly confirmed link from a tickered non-INR share onto
+        # a tickerless, ISIN-less non-INR row (e.g. BenefitHistory linked to an earlier Cash row),
+        # and record it so undo restores ticker=NULL cleanly.
+        if (
+            pinned_id is not None
+            and inst.ticker
+            and not str(row["ticker"] or "").strip()
+            and not str(row["isin"] or "").strip()
+            and str(row["currency"] or "INR").strip().upper() != "INR"
+        ):
+            clean_ticker = inst.ticker.strip()
             conn.execute(
                 "UPDATE instruments SET ticker = ? WHERE id = ?",
-                (inst.ticker.strip(), int(row["id"])),
+                (clean_ticker, int(row["id"])),
             )
+            if populated_tickers is not None:
+                populated_tickers[int(row["id"])] = clean_ticker
         better_name = fuller_name(
             inst.kind, row["name"], inst.name, (row["ticker"], inst.ticker, row["isin"], inst.isin)
         )
@@ -551,6 +564,8 @@ def validate_commit_gates(
     *,
     instrument_answers: Mapping[str, str] | None = None,
     confirm_foreign_isin_rupees: bool = False,
+    pan_confirmations: Mapping[str, str] | None = None,
+    account_overrides: Mapping[str, int] | None = None,
 ) -> dict[str, int]:
     """Shared commit gate for instrument match answers and foreign-ISIN rupee confirmation (#327).
 
@@ -595,6 +610,38 @@ def validate_commit_gates(
     missing: list[str] = []
     from chavanni.core.ingest.pipeline.common import usd_equity_candidates_for_owner
 
+    # Resolve the owner PAN for each account in the preview so Cash company-name candidate checks
+    # never leak another household member's USD holdings.
+    resolved_pan_by_acc: dict[str, str | None] = {}
+    clean_confs = {
+        str(k): str(v).strip().upper()
+        for k, v in (pan_confirmations or {}).items()
+        if str(v).strip()
+    }
+    clean_ov = {str(k): int(v) for k, v in (account_overrides or {}).items()}
+    for u in preview.unconfirmed_accounts:
+        pan_val = clean_confs.get(u.account_key)
+        if not pan_val and u.account_key in clean_ov:
+            arow = conn.execute(
+                "SELECT owner_pan FROM accounts WHERE id = ?", (clean_ov[u.account_key],)
+            ).fetchone()
+            if arow and arow["owner_pan"]:
+                pan_val = str(arow["owner_pan"]).strip().upper()
+        if not pan_val:
+            pan_val = (
+                str(u.confirmed_pan or u.existing_pan or u.detected_pan or "").strip().upper()
+                or None
+            )
+        resolved_pan_by_acc[u.account_key] = pan_val
+
+    owner_pan_by_inst: dict[str, str | None] = {}
+    for d in preview.diff_events:
+        if d.instrument_key not in owner_pan_by_inst:
+            owner_pan_by_inst[d.instrument_key] = resolved_pan_by_acc.get(d.account_key)
+    for snap in preview.snapshots:
+        if snap.instrument_key not in owner_pan_by_inst:
+            owner_pan_by_inst[snap.instrument_key] = resolved_pan_by_acc.get(snap.account_key)
+
     for q in preview.instrument_questions:
         if q.instrument_key in answered_different:
             continue
@@ -604,8 +651,11 @@ def validate_commit_gates(
             continue
         if q.instrument_key in preview_pins and q.instrument_key not in answered_different:
             continue
+        q_owner_pan = owner_pan_by_inst.get(q.instrument_key)
         if q.question_kind == "company_name_needs_holding":
-            if usd_equity_candidates_for_owner(conn, company_name=q.incoming_name):
+            if usd_equity_candidates_for_owner(
+                conn, owner_pan=q_owner_pan, company_name=q.incoming_name
+            ):
                 raise PreviewOutdatedError(
                     f"A USD holding is now in the ledger for '{q.incoming_name}'. "
                     "Preview this file again to link it."
@@ -615,6 +665,16 @@ def validate_commit_gates(
                 "holding, or choose 'Save as a separate share'."
             )
             continue
+        if q.question_kind == "company_name_matches_foreign_share" and not q.blocking:
+            now_cands = usd_equity_candidates_for_owner(
+                conn, owner_pan=q_owner_pan, company_name=q.incoming_name
+            )
+            prev_ids = {c.instrument_id for c in q.candidates}
+            if any(c.instrument_id not in prev_ids for c in now_cands):
+                raise PreviewOutdatedError(
+                    f"A new USD holding was added for '{q.incoming_name}'. "
+                    "Preview this file again to link it."
+                )
         missing.append(q.prompt)
 
     for key in list(preview_pins):
@@ -676,6 +736,8 @@ def commit_import(
         preview,
         instrument_answers=instrument_answers,
         confirm_foreign_isin_rupees=confirm_foreign_isin_rupees,
+        pan_confirmations=confirmations,
+        account_overrides=overrides,
     )
 
     # Imported here because the review queue itself imports this module.
@@ -981,6 +1043,7 @@ def _import_transaction(
 
     instrument_ids: dict[str, int] = {}
     populated_isins: dict[int, str] = {}
+    populated_tickers: dict[int, str] = {}
     new_fd_ids: dict[tuple[int, str, str], tuple[int, str | None]] = {}
     problem_inst_keys = {
         d.instrument_key for d in preview.diff_events if d.status == "problem"
@@ -1016,6 +1079,7 @@ def _import_transaction(
                 fd_account_id,
                 pinned_id=effective_inst_pins.get(inst_key) if effective_inst_pins else None,
                 populated_isins=populated_isins,
+                populated_tickers=populated_tickers,
             )
 
     active_count_cache: dict[tuple[str, int, str], int] = {}
@@ -1283,6 +1347,8 @@ def _import_transaction(
                     exclude_event_ids=excl_rsu_ids,
                 )
             except ValueError as exc:
+                if preview.source_kind in ("etrade_gl", "etrade_benefit_history"):
+                    raise PreviewOutdatedError(str(exc)) from exc
                 raise IngestionError(str(exc)) from exc
 
     instrument_id_list = sorted(
@@ -1760,6 +1826,7 @@ def _import_transaction(
             },
             force_reparse=force_reparse,
             populated_isins=populated_isins,
+            populated_tickers=populated_tickers,
         )
         is_recipe_import = preview.recipe is not None or (
             isinstance(preview.column_mapping, dict)
@@ -2048,6 +2115,7 @@ def _store_commit(
     answers: Mapping[str, str],
     force_reparse: bool,
     populated_isins: Mapping[int, str] | None = None,
+    populated_tickers: Mapping[int, str] | None = None,
 ) -> None:
     """Save the parsed statement and every choice needed to commit it again (`import_commits`).
 
@@ -2143,6 +2211,20 @@ def _store_commit(
         "ignored": list_ignored_instruments(conn),
         "force_reparse": force_reparse,
         "populated_isins": {str(iid): isin for iid, isin in (populated_isins or {}).items()},
+        **(
+            {"populated_tickers": {str(iid): t for iid, t in populated_tickers.items()}}
+            if populated_tickers
+            else {}
+        ),
+        **(
+            {
+                "skipped_problems": sorted(
+                    d.row_index for d in preview.diff_events if d.status == "problem"
+                )
+            }
+            if any(d.status == "problem" for d in preview.diff_events)
+            else {}
+        ),
     }
     assert seq == next_seq(conn, "import_commits")
     instruments = json.dumps(sorted(set(instrument_ids.values())))

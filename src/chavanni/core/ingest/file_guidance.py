@@ -243,7 +243,9 @@ def _pdf_inspect(raw_bytes: bytes, filename: str) -> FileInspection:
                                         or "client statement" in head
                                         or "trade confirmation" in head
                                     ):
-                                        if "trade confirmation" in head:
+                                        if "client statement" in head:
+                                            report_marker = "etrade_client_statement"
+                                        elif "trade confirmation" in head:
                                             report_marker = "etrade_trade_confirmation"
                                         else:
                                             report_marker = "etrade_client_statement"

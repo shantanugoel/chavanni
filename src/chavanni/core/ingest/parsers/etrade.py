@@ -295,6 +295,11 @@ def _peek_sheet_rows(raw_bytes: bytes, sheet_path: str, limit: int = 5) -> list[
 
 
 def _classify_headers_by_benefit_type(sheet_names_low: set[str], rows: list[list[str]]) -> bool:
+    has_etrade_sheet = bool(
+        {"restricted stock", "espp", "options", "other holdings"} & sheet_names_low
+    )
+    if not has_etrade_sheet:
+        return False
     for row in rows[:5]:
         norm = {_norm_hdr(c) for c in row if str(c).strip()}
         if "event type" in norm:
@@ -303,7 +308,6 @@ def _classify_headers_by_benefit_type(sheet_names_low: set[str], rows: list[list
             "sellable est. market value" in norm
             or "expected gain/loss" in norm
             or "shares traded for taxes" in norm
-            or "est. market value" in norm
         ):
             return True
     return "other holdings" in sheet_names_low and bool(
@@ -398,8 +402,6 @@ def detect_etrade(
             return Detection("etrade", "E*TRADE Gains & Losses Expanded workbook", 0.92)
         if _classify_cash_rows(rows):
             return Detection("etrade", "E*TRADE Cash Transactions workbook", 0.92)
-        if _classify_headers_by_benefit_type(sheet_names_low, rows):
-            return Detection("etrade", "E*TRADE ByBenefitType summary workbook", 0.92)
 
     return None
 
@@ -449,6 +451,8 @@ def _make_account(
 def _iter_sheet_rows(ws: Any, *, max_col: int | None = None) -> list[list[Any]]:
     from chavanni.core.ingest.child_jobs import _refuse_oversized_cells
 
+    if hasattr(ws, "reset_dimensions"):
+        ws.reset_dimensions()
     rows: list[list[Any]] = []
     for raw_row in ws.iter_rows(values_only=True, max_col=max_col or None):
         row = list(raw_row)
@@ -557,6 +561,10 @@ def _parse_benefit_history(
     reported_sales: list[dict[str, Any]] = []
     gross_with_tax_by_symbol: dict[str, int] = defaultdict(int)
     missing_fmv_by_symbol: dict[str, int] = defaultdict(int)
+    conflicting_gain_by_symbol: dict[str, int] = defaultdict(int)
+    ambiguous_release_by_symbol: dict[str, int] = defaultdict(int)
+    unmatched_release_by_symbol: dict[str, int] = defaultdict(int)
+    skipped_bad_rows = 0
 
     # 1. Restricted Stock sheet
     rs_name = sheet_by_low.get("restricted stock")
@@ -591,20 +599,32 @@ def _parse_benefit_history(
 
                 if rec == "event":
                     ev_type = _clean_text(_cell(row, cols.get("event_type"))).casefold()
-                    ev_date = _parse_etrade_date(_cell(row, cols.get("event_date")), epoch_1904=epoch_1904)
-                    ev_qty = _parse_decimal(_cell(row, cols.get("event_qty")))
-                    if ev_date is None or ev_qty is None:
-                        continue
-                    if ev_type == "shares released" and ev_qty > 0:
-                        blk.release_events.append((ev_date, ev_qty))
-                    elif ev_type in ("shares sold", "sell", "sale") and abs(ev_qty) > 0:
-                        blk.sale_events.append((ev_date, abs(ev_qty)))
+                    raw_ev_date = _cell(row, cols.get("event_date"))
+                    raw_ev_qty = _cell(row, cols.get("event_qty"))
+                    ev_date = _parse_etrade_date(raw_ev_date, epoch_1904=epoch_1904)
+                    ev_qty = _parse_decimal(raw_ev_qty)
+                    if ev_type in ("shares released", "shares sold", "sell", "sale"):
+                        if ev_date is None or ev_qty is None:
+                            skipped_bad_rows += 1
+                            continue
+                        if ev_type == "shares released" and ev_qty > 0:
+                            blk.release_events.append((ev_date, ev_qty))
+                        elif ev_type in ("shares sold", "sell", "sale") and abs(ev_qty) > 0:
+                            blk.sale_events.append((ev_date, abs(ev_qty)))
                 elif rec == "vest schedule":
                     vp = _clean_text(_cell(row, cols.get("vest_period")))
-                    v_date = _parse_etrade_date(_cell(row, cols.get("vest_date")), epoch_1904=epoch_1904)
-                    rel_qty = _parse_decimal(_cell(row, cols.get("vs_released_qty")))
+                    raw_v_date = _cell(row, cols.get("vest_date"))
+                    raw_rel_qty = _cell(row, cols.get("vs_released_qty"))
+                    v_date = _parse_etrade_date(raw_v_date, epoch_1904=epoch_1904)
+                    rel_qty = _parse_decimal(raw_rel_qty)
                     rel_amt = _parse_decimal(_cell(row, cols.get("vs_released_amount")))
                     taxes_paid = _parse_decimal(_cell(row, cols.get("vs_total_taxes_paid")))
+                    if rel_qty is None and raw_rel_qty not in (None, "", "--", "-"):
+                        skipped_bad_rows += 1
+                        continue
+                    if v_date is None and rel_qty is not None and rel_qty > 0:
+                        skipped_bad_rows += 1
+                        continue
                     if v_date is not None and rel_qty is not None and rel_qty > 0:
                         blk.vest_schedules.append((vp, v_date, rel_qty, rel_amt, taxes_paid))
                 elif rec == "tax withholding":
@@ -657,39 +677,109 @@ def _parse_benefit_history(
                 for vp, tdesc, tgain, etr, wh_amt in blk.tax_withholdings:
                     tw_by_vp[vp].append((tdesc, tgain, etr, wh_amt))
 
-                # Match release events in order (exact date first, then within +-5 days)
+                # Two-pass release matching so split same-day releases sum together, same-day vests
+                # pair cleanly without inventing withholding, and nearby vests never steal another
+                # vest's exact-date release.
+                rel_by_date: dict[date, list[int]] = defaultdict(list)
+                for r_idx, (r_date, _r_qty) in enumerate(blk.release_events):
+                    rel_by_date[r_date].append(r_idx)
+
+                vest_indices_by_date: dict[date, list[int]] = defaultdict(list)
+                for vs_idx, (_vp, v_date, *_rest) in enumerate(blk.vest_schedules):
+                    vest_indices_by_date[v_date].append(vs_idx)
+
+                matched_release: dict[int, tuple[date, Decimal]] = {}
                 used_releases: set[int] = set()
-                for vp, v_date, vs_released_qty, vs_released_amt, vs_taxes_paid in blk.vest_schedules:
-                    matched_rel_idx: int | None = None
-                    for idx, (r_date, _r_qty) in enumerate(blk.release_events):
-                        if idx not in used_releases and r_date == v_date:
-                            matched_rel_idx = idx
-                            break
-                    if matched_rel_idx is None:
-                        best_delta = 6
-                        for idx, (r_date, _r_qty) in enumerate(blk.release_events):
-                            if idx in used_releases:
-                                continue
-                            delta = abs((r_date - v_date).days)
-                            if delta < best_delta:
-                                best_delta = delta
-                                matched_rel_idx = idx
-                    rel_date = v_date
-                    matched_rel_qty: Decimal | None = None
-                    if matched_rel_idx is not None:
-                        used_releases.add(matched_rel_idx)
-                        rel_date, matched_rel_qty = blk.release_events[matched_rel_idx]
+
+                # Pass 1: exact-date matches for all vests first.
+                for v_date, vs_idxs in vest_indices_by_date.items():
+                    rel_idxs = [i for i in rel_by_date.get(v_date, []) if i not in used_releases]
+                    if not rel_idxs:
+                        continue
+                    if len(vs_idxs) == 1:
+                        total_rel = sum((blk.release_events[i][1] for i in rel_idxs), Decimal("0"))
+                        matched_release[vs_idxs[0]] = (v_date, total_rel)
+                        used_releases.update(rel_idxs)
+                        continue
+                    # Multiple vests in the same grant on the same date.
+                    total_vested = sum((blk.vest_schedules[i][2] for i in vs_idxs), Decimal("0"))
+                    total_rel = sum((blk.release_events[i][1] for i in rel_idxs), Decimal("0"))
+                    if abs(total_rel - total_vested) <= Decimal("0.0001"):
+                        for i in vs_idxs:
+                            matched_release[i] = (v_date, blk.vest_schedules[i][2])
+                        used_releases.update(rel_idxs)
+                        continue
+                    # Try exact quantity matches first, then check remaining unambiguously.
+                    remaining_vs: list[int] = []
+                    remaining_rels = list(rel_idxs)
+                    for vi in vs_idxs:
+                        vs_qty = blk.vest_schedules[vi][2]
+                        exact_ri = next(
+                            (ri for ri in remaining_rels if abs(blk.release_events[ri][1] - vs_qty) <= Decimal("0.0001")),
+                            None,
+                        )
+                        if exact_ri is not None:
+                            matched_release[vi] = (v_date, blk.release_events[exact_ri][1])
+                            used_releases.add(exact_ri)
+                            remaining_rels.remove(exact_ri)
+                        else:
+                            remaining_vs.append(vi)
+                    if len(remaining_vs) == 1 and remaining_rels:
+                        rem_sum = sum((blk.release_events[ri][1] for ri in remaining_rels), Decimal("0"))
+                        matched_release[remaining_vs[0]] = (v_date, rem_sum)
+                        used_releases.update(remaining_rels)
+                    elif remaining_vs and remaining_rels:
+                        # Ambiguous multi-vest same-day release: do not invent withholding by row order.
+                        ambiguous_release_by_symbol[sym] += len(remaining_vs)
+                        used_releases.update(remaining_rels)
+
+                # Pass 2: nearby (+-5 days) matches only for vests unmatched in Pass 1, using only
+                # release dates that were NOT already claimed by an exact-date vest.
+                for vs_idx, (_vp, v_date, _vs_q, _ra, _tp) in enumerate(blk.vest_schedules):
+                    if vs_idx in matched_release:
+                        continue
+                    best_date: date | None = None
+                    best_delta = 6
+                    for r_date, rel_idxs in sorted(rel_by_date.items()):
+                        avail = [i for i in rel_idxs if i not in used_releases]
+                        if not avail:
+                            continue
+                        delta = abs((r_date - v_date).days)
+                        if delta < best_delta:
+                            best_delta = delta
+                            best_date = r_date
+                    if best_date is not None:
+                        avail = [i for i in rel_by_date[best_date] if i not in used_releases]
+                        total_rel = sum((blk.release_events[i][1] for i in avail), Decimal("0"))
+                        matched_release[vs_idx] = (best_date, total_rel)
+                        used_releases.update(avail)
+
+                leftover_rels = len(blk.release_events) - len(used_releases)
+                if leftover_rels > 0:
+                    unmatched_release_by_symbol[sym] += leftover_rels
+
+                for vs_idx, (vp, v_date, vs_released_qty, vs_released_amt, vs_taxes_paid) in enumerate(
+                    blk.vest_schedules
+                ):
+                    rel_match = matched_release.get(vs_idx)
+                    rel_date = rel_match[0] if rel_match is not None else v_date
+                    matched_rel_qty = rel_match[1] if rel_match is not None else None
 
                     tw_rows = tw_by_vp.get(vp, [])
                     positive_gains = [g for _td, g, _e, _w in tw_rows if g is not None and g > 0]
                     vest_taxable_gain: Decimal | None = None
                     if positive_gains:
-                        # Multiple tax rows (e.g. federal + state) for one vest repeat the same
-                        # Taxable Gain base; avoid double-counting FMV.
-                        if max(positive_gains) - min(positive_gains) <= Decimal("0.01"):
-                            vest_taxable_gain = positive_gains[0]
+                        # Multiple tax rows (e.g. federal + state) for one vest normally repeat the
+                        # same Taxable Gain base; deduplicate equal values and refuse to sum
+                        # conflicting tax bases.
+                        distinct_gains: list[Decimal] = []
+                        for g in positive_gains:
+                            if not any(abs(g - prev) <= Decimal("0.01") for prev in distinct_gains):
+                                distinct_gains.append(g)
+                        if len(distinct_gains) == 1:
+                            vest_taxable_gain = distinct_gains[0]
                         else:
-                            vest_taxable_gain = sum(positive_gains, Decimal("0"))
+                            conflicting_gain_by_symbol[sym] += 1
                     elif vs_released_amt is not None and vs_released_amt > 0:
                         vest_taxable_gain = vs_released_amt
 
@@ -713,7 +803,11 @@ def _parse_benefit_history(
                         vs_released_qty - net_qty if is_net_withheld else Decimal("0")
                     )
 
-                    rsu_key = f"etrade:rsu:{blk.grant_number}:{v_date.isoformat()}"
+                    if len(vest_indices_by_date[v_date]) > 1:
+                        suffix = vp or str(vs_idx + 1)
+                        rsu_key = f"etrade:rsu:{blk.grant_number}:{v_date.isoformat()}:{suffix}"
+                    else:
+                        rsu_key = f"etrade:rsu:{blk.grant_number}:{v_date.isoformat()}"
                     detail: dict[str, Any] = {
                         "rsu_vest_key": rsu_key,
                         "vest_date": v_date.isoformat(),
@@ -834,7 +928,10 @@ def _parse_benefit_history(
                         _cell(row, espp_cols.get("event_date")), epoch_1904=epoch_1904
                     )
                     ev_qty = _parse_decimal(_cell(row, espp_cols.get("event_qty")))
-                    if ev_type in ("sell", "shares sold", "sale") and ev_date and ev_qty and abs(ev_qty) > 0:
+                    if ev_type in ("sell", "shares sold", "sale"):
+                        if ev_date is None or ev_qty is None or abs(ev_qty) <= 0:
+                            skipped_bad_rows += 1
+                            continue
                         reported_sales.append(
                             {
                                 "symbol": sym,
@@ -854,6 +951,7 @@ def _parse_benefit_history(
                 )
                 purchased_qty = _parse_decimal(_cell(row, espp_cols.get("purchased_qty")))
                 if p_date is None or purchased_qty is None or purchased_qty <= 0:
+                    skipped_bad_rows += 1
                     continue
                 tax_col_shares = (
                     _parse_decimal(_cell(row, espp_cols.get("tax_collection_shares")))
@@ -974,6 +1072,25 @@ def _parse_benefit_history(
         warnings.append(
             f"{sym}: {count} RSU vest(s) had no Taxable Gain or Released Amount in BenefitHistory; "
             "recorded with unknown cost."
+        )
+    for sym, count in sorted(conflicting_gain_by_symbol.items()):
+        warnings.append(
+            f"{sym}: {count} RSU vest(s) had conflicting Taxable Gain rows in BenefitHistory; "
+            "recorded with unknown cost instead of guessing."
+        )
+    for sym, count in sorted(ambiguous_release_by_symbol.items()):
+        warnings.append(
+            f"{sym}: {count} same-day RSU vest(s) had ambiguous release quantities in BenefitHistory; "
+            "recorded gross vested shares — check withheld shares or cover sales."
+        )
+    for sym, count in sorted(unmatched_release_by_symbol.items()):
+        warnings.append(
+            f"{sym}: {count} release event(s) in BenefitHistory did not match a Vest Schedule row."
+        )
+    if skipped_bad_rows:
+        warnings.append(
+            f"Skipped {skipped_bad_rows} unreadable row(s) in BenefitHistory.xlsx with missing or "
+            "invalid dates/quantities."
         )
 
     if reported_sales:
@@ -1105,6 +1222,7 @@ def _parse_gl_expanded(
     instruments: dict[str, ParsedInstrument] = {}
     warnings: list[str] = []
     skipped_options = 0
+    skipped_bad_gl_rows = 0
     parsed_rows: list[_GlSellRow] = []
     fmv_checks: list[dict[str, str]] = []
     seen_fmv_checks: set[tuple[str, str, str]] = set()
@@ -1115,6 +1233,7 @@ def _parse_gl_expanded(
             continue
         sym = _clean_text(_cell(row, cols.get("symbol"))).upper()
         if not sym:
+            skipped_bad_gl_rows += 1
             continue
         plan_raw = _clean_text(_cell(row, cols.get("plan_type")))
         plan_low = plan_raw.casefold()
@@ -1126,6 +1245,7 @@ def _parse_gl_expanded(
         qty = _parse_decimal(_cell(row, cols.get("qty")))
         date_sold = _parse_etrade_date(_cell(row, cols.get("date_sold")), epoch_1904=epoch_1904)
         if qty is None or qty <= 0 or date_sold is None:
+            skipped_bad_gl_rows += 1
             continue
 
         pps = _parse_decimal(_cell(row, cols.get("proceeds_per_share")))
@@ -1133,10 +1253,11 @@ def _parse_gl_expanded(
         if total_proc is None and pps is not None:
             total_proc = (qty * pps).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
         if total_proc is None or total_proc <= 0:
-            raise IngestionError(
-                f"E*TRADE G&L_Expanded row {r_idx} for {sym} on {date_sold.isoformat()} is missing "
-                "a positive Total Proceeds value."
+            warnings.append(
+                f"Skipped G&L_Expanded row {r_idx} for {sym} on {date_sold.isoformat()}: "
+                "missing or non-positive Total Proceeds."
             )
+            continue
 
         vest_date = _parse_etrade_date(
             _cell(row, cols.get("vest_date")), epoch_1904=epoch_1904
@@ -1286,6 +1407,11 @@ def _parse_gl_expanded(
             f"Skipped {skipped_options} stock option (ESOP) sale(s) in G&L_Expanded.xlsx: "
             "stock options are not supported yet."
         )
+    if skipped_bad_gl_rows:
+        warnings.append(
+            f"Skipped {skipped_bad_gl_rows} unreadable Sell row(s) in G&L_Expanded.xlsx with "
+            "missing or invalid dates/quantities."
+        )
 
     events = _number_repeated_events(events)
     if not events and not warnings:
@@ -1347,12 +1473,19 @@ def _parse_cash_transactions(
     cash_move_count = 0
     cash_move_total = Decimal("0")
     unrecognized_count = 0
+    skipped_bad_cash_rows = 0
 
     for row in target_rows[header_idx + 1 :]:
-        t_date = _parse_etrade_date(_cell(row, col_date), epoch_1904=epoch_1904)
-        desc = _clean_text(_cell(row, col_desc))
-        val = _parse_decimal(_cell(row, col_val))
+        raw_d = _cell(row, col_date)
+        raw_desc = _cell(row, col_desc)
+        raw_v = _cell(row, col_val)
+        if raw_d in (None, "") and raw_desc in (None, "") and raw_v in (None, ""):
+            continue
+        t_date = _parse_etrade_date(raw_d, epoch_1904=epoch_1904)
+        desc = _clean_text(raw_desc)
+        val = _parse_decimal(raw_v)
         if t_date is None or not desc or val is None:
+            skipped_bad_cash_rows += 1
             continue
 
         m_div = _DIVIDEND_REC_PAY_RE.match(desc)
@@ -1432,16 +1565,24 @@ def _parse_cash_transactions(
             )
 
         if len(cred_list) == 1:
+            paired_creds = cred_list
             paired_wh = [sum((amt for _, amt in wh_list), Decimal("0"))]
             extra_wh: list[tuple[str, Decimal]] = []
         else:
-            paired_wh = [
-                wh_list[i][1] if i < len(wh_list) else Decimal("0")
-                for i in range(len(cred_list))
-            ]
-            extra_wh = wh_list[len(cred_list) :]
+            # Pair same-day multiple dividends and withholdings by descending amount so a larger
+            # dividend ($100) receives the larger tax withholding ($25) regardless of row order.
+            cred_indexed = sorted(
+                enumerate(cred_list), key=lambda item: item[1][1], reverse=True
+            )
+            wh_sorted = sorted(wh_list, key=lambda item: item[1], reverse=True)
+            assigned_wh: dict[int, Decimal] = {}
+            for pos, (orig_idx, _c_item) in enumerate(cred_indexed):
+                assigned_wh[orig_idx] = wh_sorted[pos][1] if pos < len(wh_sorted) else Decimal("0")
+            paired_creds = cred_list
+            paired_wh = [assigned_wh[i] for i in range(len(cred_list))]
+            extra_wh = wh_sorted[len(cred_list) :]
 
-        for (comp, gross), wh_amt in zip(cred_list, paired_wh, strict=True):
+        for (comp, gross), wh_amt in zip(paired_creds, paired_wh, strict=True):
             gross_q = gross.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
             wh_q = wh_amt.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
             detail: dict[str, Any] = {
@@ -1509,6 +1650,11 @@ def _parse_cash_transactions(
         warnings.append(
             f"Skipped {unrecognized_count} unrecognized row(s) in E*TRADE Cash Transactions."
         )
+    if skipped_bad_cash_rows:
+        warnings.append(
+            f"Skipped {skipped_bad_cash_rows} unreadable row(s) in E*TRADE Cash Transactions with "
+            "missing or invalid dates/amounts."
+        )
 
     events = _number_repeated_events(events)
     if not events and not warnings:
@@ -1527,6 +1673,8 @@ def _parse_cash_transactions(
 
 
 def _peek_ws_rows(ws: Any, *, max_col: int | None = None, limit: int = 5) -> list[list[Any]]:
+    if hasattr(ws, "reset_dimensions"):
+        ws.reset_dimensions()
     rows: list[list[Any]] = []
     for raw_row in ws.iter_rows(values_only=True, max_col=max_col or None):
         row = list(raw_row)
@@ -1580,8 +1728,6 @@ def _parse_etrade_xlsx_local(
                 if _classify_cash_rows(probe_str):
                     detected_kind = SOURCE_KIND_CASH
                     break
-                if _classify_headers_by_benefit_type(sheet_names_low, probe_str):
-                    return {"unknown_file_kind": "etrade_by_benefit_type"}
             if detected_kind is None and "other holdings" in sheet_names_low and bool(
                 {"restricted stock", "espp", "options"} & sheet_names_low
             ):

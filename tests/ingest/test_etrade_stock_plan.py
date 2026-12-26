@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import zipfile
+from collections import defaultdict
 from datetime import date
 from decimal import Decimal
 from pathlib import Path
@@ -546,7 +547,9 @@ def test_gl_fmv_excel_serial_59_60_order_aggregation_and_cover_clash(tmp_path: P
         conn.close()
 
 
-def test_cash_transactions_matching_batch_order_memory_and_bidirectional(tmp_path: Path) -> None:
+def test_cash_transactions_matching_batch_order_memory_and_bidirectional(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
     """Pins Opus B2 & Astra #1: 0/1/many USD holdings, Cash-first batch, memory, undo, bidirectional."""
     cash_2025 = make_cash_transactions_xlsx(
         [
@@ -639,14 +642,17 @@ def test_cash_transactions_matching_batch_order_memory_and_bidirectional(tmp_pat
         p_c26_after_undo = preview_import(conn, cash_2026, "Cash_Transactions_2026.xlsx", pan_confirmations=confs)
         assert len(p_c26_after_undo.instrument_questions) == 1
 
-        # 5. CLI --ticker-match existing refuses when >1 candidate matches
+        # 5. CLI --ticker-match existing refuses when >1 candidate matches (real env-var CLI run)
         c26_path = tmp_path / "Cash_2026.xlsx"
         c26_path.write_bytes(cash_2026)
-        with pytest.raises(SystemExit):
-            cli_main([
-                "--data-dir", str(cfg.data_dir), "--config-dir", str(cfg.config_dir),
-                "import", str(c26_path), "--pan", PAN_A, "--ticker-match", "existing", "--commit",
-            ])
+        monkeypatch.setenv("CHAVANNI_DATA_DIR", str(cfg.data_dir))
+        monkeypatch.setenv("CHAVANNI_CONFIG_DIR", str(cfg.config_dir))
+        capsys.readouterr()
+        with pytest.raises(SystemExit) as cli_exc:
+            cli_main(["import", str(c26_path), "--pan", PAN_A, "--ticker-match", "existing", "--commit"])
+        assert cli_exc.value.code != 0
+        cli_err = capsys.readouterr().err
+        assert "more than one USD holding matches" in cli_err
     finally:
         conn.close()
 
@@ -682,11 +688,17 @@ def test_cash_transactions_matching_batch_order_memory_and_bidirectional(tmp_pat
         assert pbh.instrument_questions[0].candidates[0].instrument_id == int(tl_row["id"])
         ans_link = {"EQUITY:ACME": f"use_existing:{tl_row['id']}"}
         pbh2 = preview_import(conn2, bh_one, "BenefitHistory.xlsx", pan_confirmations=confs2, instrument_answers=ans_link)
-        commit_import(conn2, cfg2, pbh2, bh_one, pan_confirmations=confs2, instrument_answers=ans_link)
+        res_bh_bidir = commit_import(conn2, cfg2, pbh2, bh_one, pan_confirmations=confs2, instrument_answers=ans_link)
         # Ticker backfilled onto the single merged USD instrument
         updated_row = conn2.execute("SELECT id, ticker FROM instruments WHERE id = ?", (tl_row["id"],)).fetchone()
         assert updated_row["ticker"] == "ACME"
         assert conn2.execute("SELECT COUNT(*) FROM instruments WHERE currency = 'USD'").fetchone()[0] == 1
+        # Undoing BenefitHistory clears the backfilled ticker so re-importing asks again!
+        reverse_import(conn2, res_bh_bidir.import_file_id)
+        reverted_row = conn2.execute("SELECT id, ticker FROM instruments WHERE id = ?", (tl_row["id"],)).fetchone()
+        assert reverted_row["ticker"] is None
+        pbh_again = preview_import(conn2, bh_one, "BenefitHistory.xlsx", pan_confirmations=confs2)
+        assert len(pbh_again.instrument_questions) == 1
     finally:
         conn2.close()
 
@@ -782,3 +794,234 @@ def test_oversized_cell_refused_in_etrade_child(tmp_path: Path) -> None:
     big_cash = make_cash_transactions_xlsx([("06/01/2025", "X" * 33_000, 10.0)])
     with pytest.raises(IngestionError, match=r"300|32,767"):
         parse(detect(big_cash, "Cash_Transactions_big.xlsx", None), big_cash, "Cash_Transactions_big.xlsx")
+
+
+def test_skipped_cover_sale_survives_undo_and_reread(tmp_path: Path) -> None:
+    """A G&L cover sale skipped as `problem` must not break undo or re-read of any file."""
+    bh = make_benefit_history_xlsx(
+        rs_rows=[
+            {"record_type": "Grant", "symbol": "ACME", "grant_number": "GR-W", "granted_qty": 40},
+            {"record_type": "Event", "symbol": "ACME", "grant_number": "GR-W", "event_date": "05/15/2025", "event_type": "Shares released", "event_qty": 26},
+            {"record_type": "Vest Schedule", "symbol": "ACME", "grant_number": "GR-W", "vest_period": "1", "vest_date": "05/15/2025", "released_qty": 40, "released_amount": 0, "total_taxes_paid": 1400},
+            {"record_type": "Tax Withholding", "symbol": "ACME", "grant_number": "GR-W", "vest_period": "1", "tax_description": "Federal", "taxable_gain": 4000, "effective_tax_rate": "35%", "withholding_amount": 1400},
+        ]
+    )
+    gl = make_gl_expanded_xlsx(
+        [
+            {"symbol": "ACME", "plan_type": "RS", "qty": 14, "date_sold": "05/15/2025", "proceeds_per_share": 100, "total_proceeds": 1400, "order_number": "ORD-COV", "order_type": "Sell-to-Cover", "vest_date": "05/15/2025", "grant_number": "GR-W"},
+            {"symbol": "ACME", "plan_type": "RS", "qty": 6, "date_sold": "08/10/2025", "proceeds_per_share": 120, "total_proceeds": 720, "order_number": "ORD-SALE"},
+        ]
+    )
+    cash = make_cash_transactions_xlsx([("06/01/2025", "ACME CORP REC 05/15/2025 PAY 06/01/2025", 50.00)])
+
+    cfg, conn = _fresh_db(tmp_path)
+    try:
+        p_bh = preview_import(conn, bh, "BenefitHistory.xlsx")
+        confs = {u.account_key: PAN_A for u in p_bh.unconfirmed_accounts}
+        p_bh = preview_import(conn, bh, "BenefitHistory.xlsx", pan_confirmations=confs)
+        res_bh = commit_import(conn, cfg, p_bh, bh, pan_confirmations=confs)
+
+        p_gl = preview_import(conn, gl, "G&L_2025.xlsx", pan_confirmations=confs)
+        assert sum(1 for d in p_gl.diff_events if d.status == "problem") == 1
+        assert p_gl.new_count == 1
+        res_gl = commit_import(conn, cfg, p_gl, gl, pan_confirmations=confs)
+        assert res_gl.inserted_events == 1
+
+        p_cash = preview_import(conn, cash, "Cash_2025.xlsx", pan_confirmations=confs)
+        acme_id = p_cash.instrument_questions[0].candidates[0].instrument_id
+        ans = {p_cash.instrument_questions[0].instrument_key: f"use_existing:{acme_id}"}
+        p_cash = preview_import(conn, cash, "Cash_2025.xlsx", pan_confirmations=confs, instrument_answers=ans)
+        res_cash = commit_import(conn, cfg, p_cash, cash, pan_confirmations=confs, instrument_answers=ans)
+
+        # Re-reading G&L and BenefitHistory both succeed cleanly
+        rr_gl, _, _ = reread_import_preview(conn, cfg, res_gl.import_file_id)
+        assert sum(1 for d in rr_gl.diff_events if d.status == "problem") == 1
+        rr_bh, _, _ = reread_import_preview(conn, cfg, res_bh.import_file_id)
+        assert rr_bh.new_count == 1
+
+        # Undoing Cash succeeds cleanly
+        reverse_import(conn, res_cash.import_file_id)
+
+        # Undoing BenefitHistory does NOT insert the skipped 14-share cover sale, and BH can be re-imported
+        reverse_import(conn, res_bh.import_file_id)
+        active_sells = conn.execute(
+            """
+            SELECT quantity FROM ledger_events le
+            WHERE event_type = 'SELL'
+              AND NOT EXISTS (
+                  SELECT 1 FROM ledger_events r WHERE r.event_type = 'REVERSAL' AND r.related_event_id = le.id
+              )
+            """
+        ).fetchall()
+        assert [Decimal(r["quantity"]) for r in active_sells] == [Decimal("6")]
+
+        p_bh_again = preview_import(conn, bh, "BenefitHistory.xlsx", pan_confirmations=confs)
+        res_bh_again = commit_import(conn, cfg, p_bh_again, bh, pan_confirmations=confs)
+        assert res_bh_again.inserted_events == 1
+    finally:
+        conn.close()
+
+
+def test_release_matching_conflicting_tax_bases_and_unreadable_rows() -> None:
+    """Covers split same-day releases, same-day/nearby vests, conflicting Taxable Gain, and bad rows."""
+    bh = make_benefit_history_xlsx(
+        rs_rows=[
+            # Grant 1: split same-day release (60 + 40 = 100) with no tax -> 100 received, 0 withheld
+            {"record_type": "Grant", "symbol": "ACME", "grant_number": "GR-SPLIT", "granted_qty": 100},
+            {"record_type": "Event", "symbol": "ACME", "grant_number": "GR-SPLIT", "event_date": "05/15/2025", "event_type": "Shares released", "event_qty": 60},
+            {"record_type": "Event", "symbol": "ACME", "grant_number": "GR-SPLIT", "event_date": "05/15/2025", "event_type": "Shares released", "event_qty": 40},
+            {"record_type": "Vest Schedule", "symbol": "ACME", "grant_number": "GR-SPLIT", "vest_period": "1", "vest_date": "05/15/2025", "released_qty": 100, "released_amount": 0, "total_taxes_paid": 0},
+            # Conflicting tax bases (4000, 4000, 2500) must NOT sum to 10500!
+            {"record_type": "Tax Withholding", "symbol": "ACME", "grant_number": "GR-SPLIT", "vest_period": "1", "tax_description": "Fed", "taxable_gain": 4000, "effective_tax_rate": "0%", "withholding_amount": 0},
+            {"record_type": "Tax Withholding", "symbol": "ACME", "grant_number": "GR-SPLIT", "vest_period": "1", "tax_description": "State", "taxable_gain": 4000, "effective_tax_rate": "0%", "withholding_amount": 0},
+            {"record_type": "Tax Withholding", "symbol": "ACME", "grant_number": "GR-SPLIT", "vest_period": "1", "tax_description": "Local", "taxable_gain": 2500, "effective_tax_rate": "0%", "withholding_amount": 0},
+            # Grant 2: nearby 12 May vest (no release) must NOT steal 15 May vest's exact release
+            {"record_type": "Grant", "symbol": "BETA", "grant_number": "GR-NEAR", "granted_qty": 70},
+            {"record_type": "Event", "symbol": "BETA", "grant_number": "GR-NEAR", "event_date": "05/15/2025", "event_type": "Shares released", "event_qty": 26},
+            {"record_type": "Vest Schedule", "symbol": "BETA", "grant_number": "GR-NEAR", "vest_period": "1", "vest_date": "05/12/2025", "released_qty": 30, "released_amount": 0, "total_taxes_paid": 0},
+            {"record_type": "Vest Schedule", "symbol": "BETA", "grant_number": "GR-NEAR", "vest_period": "2", "vest_date": "05/15/2025", "released_qty": 40, "released_amount": 0, "total_taxes_paid": 1400},
+            {"record_type": "Tax Withholding", "symbol": "BETA", "grant_number": "GR-NEAR", "vest_period": "1", "tax_description": "Fed", "taxable_gain": 3000, "effective_tax_rate": "0%", "withholding_amount": 0},
+            {"record_type": "Tax Withholding", "symbol": "BETA", "grant_number": "GR-NEAR", "vest_period": "2", "tax_description": "Fed", "taxable_gain": 4000, "effective_tax_rate": "35%", "withholding_amount": 1400},
+            # Grant 3: two vests on same day -> distinct rsu_vest_key values
+            {"record_type": "Grant", "symbol": "GAMMA", "grant_number": "GR-DUPD", "granted_qty": 120},
+            {"record_type": "Event", "symbol": "GAMMA", "grant_number": "GR-DUPD", "event_date": "06/01/2025", "event_type": "Shares released", "event_qty": 50},
+            {"record_type": "Event", "symbol": "GAMMA", "grant_number": "GR-DUPD", "event_date": "06/01/2025", "event_type": "Shares released", "event_qty": 70},
+            {"record_type": "Vest Schedule", "symbol": "GAMMA", "grant_number": "GR-DUPD", "vest_period": "1", "vest_date": "06/01/2025", "released_qty": 50, "released_amount": 0, "total_taxes_paid": 0},
+            {"record_type": "Vest Schedule", "symbol": "GAMMA", "grant_number": "GR-DUPD", "vest_period": "2", "vest_date": "06/01/2025", "released_qty": 70, "released_amount": 0, "total_taxes_paid": 0},
+            # Unreadable row (bad date / qty)
+            {"record_type": "Event", "symbol": "ACME", "grant_number": "GR-SPLIT", "event_date": "2025/08/10", "event_type": "Shares sold", "event_qty": "3 sh"},
+        ]
+    )
+    stmt = parse(detect(bh, "BenefitHistory.xlsx", None), bh, "BenefitHistory.xlsx")
+    by_sym = defaultdict(list)
+    for ev in stmt.events:
+        by_sym[ev.instrument_key].append(ev)
+
+    # Grant 1: 100 shares, 0 withheld, cost unknown due to conflicting tax bases
+    acme_ev = by_sym["EQUITY:ACME"][0]
+    assert acme_ev.quantity == Decimal("100")
+    assert "withheld_shares" not in acme_ev.detail
+    assert acme_ev.detail.get("cost_known") is False
+    assert any("conflicting Taxable Gain" in w for w in stmt.warnings)
+    assert any("unreadable row(s)" in w for w in stmt.warnings)
+
+    # Grant 2: May 12 keeps full 30 gross; May 15 gets exact-date 26 net (14 withheld)
+    beta_evs = sorted(by_sym["EQUITY:BETA"], key=lambda e: e.trade_date)
+    assert [e.quantity for e in beta_evs] == [Decimal("30"), Decimal("26")]
+    assert "withheld_shares" not in beta_evs[0].detail
+    assert beta_evs[1].detail.get("withheld_shares") == "14"
+
+    # Grant 3: two same-day vests get distinct rsu_vest_key values
+    gamma_keys = [e.detail["rsu_vest_key"] for e in by_sym["EQUITY:GAMMA"]]
+    assert len(set(gamma_keys)) == 2
+
+
+def test_generic_workbook_not_blocked_pdf_precedence_and_cash_pairing_and_owner_gate(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Covers non-E*TRADE Est. Market Value sheet, PDF precedence, Cash pairing, multi-owner gate, CLI guard, and <dimension ref='A1'/>."""
+    # 1. Generic workbook with "Est. Market Value" must NOT be flagged as E*TRADE ByBenefitType
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    assert ws is not None
+    ws.title = "Portfolio"
+    ws.append(["Date", "Symbol", "Qty", "Price", "Est. Market Value"])
+    ws.append(["2025-05-01", "INFY", 10, 1500, 15000])
+    generic_bytes = _wb_bytes(wb)
+    assert detect(generic_bytes, "portfolio.xlsx", None).parser != "etrade"
+
+    # 2. Client Statement PDF that mentions "trade confirmation" in disclosures still gets statement advice
+    mixed_pdf = make_minimal_pdf("E*TRADE from Morgan Stanley Client Statement. See trade confirmation for details.")
+    cfg, conn = _fresh_db(tmp_path)
+    try:
+        with pytest.raises(UnknownFileError) as ufe:
+            preview_import(conn, mixed_pdf, "stmt.pdf")
+        assert "90-day statement PDF" in ufe.value.detail()["guidance_note"]
+
+        # 3. Cash same-day $100 and $10 dividends with out-of-order $2.50 and $25 withholdings
+        cash_pair = make_cash_transactions_xlsx(
+            [
+                ("06/01/2025", "ACME CORP REC 05/15/2025 PAY 06/01/2025", 100.00),
+                ("06/01/2025", "ACME CORP REC 05/15/2025 PAY 06/01/2025", 10.00),
+                ("06/01/2025", "ACME CORP NON RESIDENT WITHHOLDING", -2.50),
+                ("06/01/2025", "ACME CORP NON RESIDENT WITHHOLDING", -25.00),
+            ]
+        )
+        stmt_c = parse(detect(cash_pair, "Cash.xlsx", None), cash_pair, "Cash.xlsx")
+        paired = {ev.amount: ev.detail.get("foreign_tax_withheld") for ev in stmt_c.events}
+        assert paired == {Decimal("100.00"): "25", Decimal("10.00"): "2.5"}
+
+        # 4. G&L with one zero-proceeds row skips that row with warning instead of aborting file
+        gl_zero = make_gl_expanded_xlsx(
+            [
+                {"symbol": "ACME", "qty": 5, "date_sold": "08/10/2025", "proceeds_per_share": 0, "total_proceeds": 0, "order_number": "ORD-Z"},
+                {"symbol": "ACME", "qty": 5, "date_sold": "08/11/2025", "proceeds_per_share": 120, "total_proceeds": 600, "order_number": "ORD-OK"},
+            ]
+        )
+        stmt_glz = parse(detect(gl_zero, "G&L.xlsx", None), gl_zero, "G&L.xlsx")
+        assert len(stmt_glz.events) == 1
+        assert any("non-positive Total Proceeds" in w for w in stmt_glz.warnings)
+
+        # 5. Stale <dimension ref="A1"/> still reads all rows via reset_dimensions()
+        buf = io.BytesIO()
+        with zipfile.ZipFile(io.BytesIO(gl_zero), "r") as zin, zipfile.ZipFile(buf, "w") as zout:
+            for item in zin.infolist():
+                raw = zin.read(item.filename)
+                if item.filename.startswith("xl/worksheets/sheet"):
+                    text = raw.decode("utf-8")
+                    import re as _re
+                    text = _re.sub(r'<dimension ref="[^"]*"\s*/>', '<dimension ref="A1"/>', text)
+                    raw = text.encode("utf-8")
+                zout.writestr(item, raw)
+        stmt_dim = parse(detect(buf.getvalue(), "G&L_dim.xlsx", None), buf.getvalue(), "G&L_dim.xlsx")
+        assert len(stmt_dim.events) == 1
+
+        # 6. Multi-owner gate: PAN A holds OTHR, PAN B commits Cash -> CommitBlockedError (NOT PreviewOutdatedError!)
+        bh_othr = make_benefit_history_xlsx(
+            rs_rows=[
+                {"record_type": "Grant", "symbol": "OTHR", "grant_number": "GR-O", "granted_qty": 10},
+                {"record_type": "Event", "symbol": "OTHR", "grant_number": "GR-O", "event_date": "05/15/2025", "event_type": "Shares released", "event_qty": 10},
+                {"record_type": "Vest Schedule", "symbol": "OTHR", "grant_number": "GR-O", "vest_period": "1", "vest_date": "05/15/2025", "released_qty": 10, "released_amount": 0, "total_taxes_paid": 0},
+                {"record_type": "Tax Withholding", "symbol": "OTHR", "grant_number": "GR-O", "vest_period": "1", "tax_description": "Fed", "taxable_gain": 1000, "effective_tax_rate": "0%", "withholding_amount": 0},
+            ]
+        )
+        p_o = preview_import(conn, bh_othr, "BH_A.xlsx")
+        confs_a = {u.account_key: PAN_A for u in p_o.unconfirmed_accounts}
+        p_o = preview_import(conn, bh_othr, "BH_A.xlsx", pan_confirmations=confs_a)
+        commit_import(conn, cfg, p_o, bh_othr, pan_confirmations=confs_a)
+
+        cash_one = make_cash_transactions_xlsx([("06/01/2025", "ACME CORP REC 05/15/2025 PAY 06/01/2025", 40.00)])
+        confs_b = {u.account_key: PAN_B for u in p_o.unconfirmed_accounts}
+        p_cb = preview_import(conn, cash_one, "Cash_B.xlsx", pan_confirmations=confs_b)
+        assert p_cb.instrument_questions[0].question_kind == "company_name_needs_holding"
+        with pytest.raises(CommitBlockedError):
+            commit_import(conn, cfg, p_cb, cash_one, pan_confirmations=confs_b)
+
+        # 7. CLI refuses auto-linking ACME CORP to unrelated sole USD holding OTHR
+        c_path = tmp_path / "Cash_A.xlsx"
+        c_path.write_bytes(cash_one)
+        monkeypatch.setenv("CHAVANNI_DATA_DIR", str(cfg.data_dir))
+        monkeypatch.setenv("CHAVANNI_CONFIG_DIR", str(cfg.config_dir))
+        capsys.readouterr()
+        with pytest.raises(SystemExit) as exc_cli:
+            cli_main(["import", str(c_path), "--pan", PAN_A, "--ticker-match", "existing", "--commit"])
+        assert exc_cli.value.code != 0
+        assert "unrelated holding" in capsys.readouterr().err
+
+        # 8. Mixed batch with unrelated existing OTHR holding: Cash is non-blocking until ACME arrives
+        p_ca = preview_import(conn, cash_one, "Cash_A.xlsx", pan_confirmations=confs_a)
+        assert p_ca.instrument_questions[0].blocking is False
+        bh_acme = make_benefit_history_xlsx(
+            rs_rows=[
+                {"record_type": "Grant", "symbol": "ACME", "grant_number": "GR-A", "granted_qty": 10},
+                {"record_type": "Event", "symbol": "ACME", "grant_number": "GR-A", "event_date": "05/15/2025", "event_type": "Shares released", "event_qty": 10},
+                {"record_type": "Vest Schedule", "symbol": "ACME", "grant_number": "GR-A", "vest_period": "1", "vest_date": "05/15/2025", "released_qty": 10, "released_amount": 0, "total_taxes_paid": 0},
+                {"record_type": "Tax Withholding", "symbol": "ACME", "grant_number": "GR-A", "vest_period": "1", "tax_description": "Fed", "taxable_gain": 1000, "effective_tax_rate": "0%", "withholding_amount": 0},
+            ]
+        )
+        p_a = preview_import(conn, bh_acme, "BH_ACME.xlsx", pan_confirmations=confs_a)
+        commit_import(conn, cfg, p_a, bh_acme, pan_confirmations=confs_a)
+        with pytest.raises(PreviewOutdatedError):
+            commit_import(conn, cfg, p_ca, cash_one, pan_confirmations=confs_a)
+    finally:
+        conn.close()

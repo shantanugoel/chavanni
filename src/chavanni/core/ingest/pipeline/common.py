@@ -816,6 +816,30 @@ def _suppressed_count_for_dedup(
     return count
 
 
+def company_tokens_match_candidate(
+    company_name: str | None,
+    *,
+    cand_ticker: str | None,
+    cand_name: str | None,
+) -> bool:
+    """True when a candidate USD share shares at least one >=2-char token with `company_name`."""
+    stop = ("INC", "CORP", "LTD", "LLC", "PLC", "CO", "THE")
+    tokens = {
+        tok
+        for tok in re.findall(r"[A-Z0-9]+", str(company_name or "").upper())
+        if len(tok) >= 2 and tok not in stop
+    }
+    if not tokens:
+        return False
+    ticker = str(cand_ticker or "").strip().upper()
+    name_tokens = {
+        tok
+        for tok in re.findall(r"[A-Z0-9]+", str(cand_name or "").upper())
+        if len(tok) >= 2 and tok not in stop
+    }
+    return (bool(ticker) and ticker in tokens) or bool(tokens & name_tokens)
+
+
 def usd_equity_candidates_for_owner(
     conn: sqlite3.Connection,
     *,
@@ -1094,14 +1118,13 @@ def _same_day_conflicts(
 
         incoming_rsu_key = rsu_vest_key(ev.detail) or rsu_linked_vest_key(ev.detail)
         existing_rsu_key = rsu_vest_key(sdetail) or rsu_linked_vest_key(sdetail)
-        # Only skip same-day conflicts when both sides carry external source keys (not manual
-        # "rsu:" UUIDs), so a manual vest entered before importing BenefitHistory still conflicts.
+        # Skip same-day conflicts when both rows carry external keys or both carry manual "rsu:"
+        # keys; only flag when one side is manual and the other is an imported external key.
         if (
             incoming_rsu_key
             and existing_rsu_key
             and incoming_rsu_key != existing_rsu_key
-            and not incoming_rsu_key.startswith("rsu:")
-            and not existing_rsu_key.startswith("rsu:")
+            and incoming_rsu_key.startswith("rsu:") == existing_rsu_key.startswith("rsu:")
         ):
             continue
         found.append(srow)

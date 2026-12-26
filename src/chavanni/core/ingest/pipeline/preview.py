@@ -1775,6 +1775,7 @@ def preview_statement(
     ]
     from chavanni.core.ingest.models import InstrumentMatchCandidate, InstrumentMatchQuestion
     from chavanni.core.ingest.pipeline.common import (
+        company_tokens_match_candidate,
         find_tickerless_usd_company_matches,
         usd_equity_candidates_for_owner,
     )
@@ -1834,6 +1835,12 @@ def preview_statement(
                 )
                 if cands:
                     first_c = cands[0]
+                    has_token_hit = any(
+                        company_tokens_match_candidate(
+                            inst.name, cand_ticker=c.ticker, cand_name=c.name
+                        )
+                        for c in cands
+                    )
                     instrument_questions.append(
                         InstrumentMatchQuestion(
                             instrument_key=ikey,
@@ -1853,7 +1860,7 @@ def preview_statement(
                             candidate_exchange=first_c.exchange,
                             row_count=count,
                             candidates=tuple(cands),
-                            blocking=True,
+                            blocking=has_token_hit,
                         )
                     )
                 else:
@@ -1884,8 +1891,9 @@ def preview_statement(
 
             if not inst.ticker:
                 continue
-            # Bidirectional match: if a tickerless USD company was previously saved (e.g. from Cash
-            # Transactions) and a tickered USD share arrives with no existing ticker match, ask.
+            # Non-INR ticker without ISIN: if no ISIN-less row with this ticker exists yet,
+            # check (1) an existing non-INR row with the same ticker and an ISIN, and (2) any
+            # tickerless USD company saved earlier (e.g. from Cash Transactions).
             if inst_ccy != "INR":
                 if (
                     not inst.isin
@@ -1893,6 +1901,61 @@ def preview_statement(
                     and ikey not in inst_answered_different
                     and _find_existing_instrument(conn, inst) is None
                 ):
+                    from chavanni.core.ledger.listing import _normalize_ticker
+
+                    want_t = _normalize_ticker(inst.ticker)
+                    isin_rows = [
+                        r
+                        for r in conn.execute(
+                            """
+                            SELECT id, name, ticker, isin, exchange, currency
+                            FROM instruments
+                            WHERE kind IN ('equity', 'etf')
+                              AND upper(trim(coalesce(currency, 'INR'))) = ?
+                              AND trim(coalesce(isin, '')) != ''
+                              AND trim(coalesce(ticker, '')) != ''
+                            ORDER BY id
+                            """,
+                            (inst_ccy,),
+                        ).fetchall()
+                        if _normalize_ticker(r["ticker"]) == want_t
+                    ]
+                    if isin_rows:
+                        isin_cands = tuple(
+                            InstrumentMatchCandidate(
+                                instrument_id=int(r["id"]),
+                                name=str(r["name"]),
+                                ticker=str(r["ticker"]).strip(),
+                                isin=str(r["isin"]).strip(),
+                                exchange=str(r["exchange"]).strip() if r["exchange"] else None,
+                                currency=inst_ccy,
+                            )
+                            for r in isin_rows
+                        )
+                        first_ic = isin_cands[0]
+                        instrument_questions.append(
+                            InstrumentMatchQuestion(
+                                instrument_key=ikey,
+                                ticker=inst.ticker,
+                                incoming_name=inst.name,
+                                incoming_isin=None,
+                                kind=inst.kind,
+                                question_kind="company_name_matches_foreign_share",
+                                prompt=(
+                                    f"Ticker {inst.ticker} ({inst_ccy}) has no ISIN and matches "
+                                    f"your existing holding {first_ic.name} ({first_ic.isin}). "
+                                    "Are they the same share?"
+                                ),
+                                candidate_instrument_id=first_ic.instrument_id,
+                                candidate_name=first_ic.name,
+                                candidate_isin=first_ic.isin,
+                                candidate_exchange=first_ic.exchange,
+                                row_count=count,
+                                candidates=isin_cands,
+                                blocking=True,
+                            )
+                        )
+                        continue
                     tl_cands = find_tickerless_usd_company_matches(
                         conn, owner_pan=owner_pan_by_inst.get(ikey)
                     )
@@ -2030,7 +2093,12 @@ def preview_statement(
     # Cross-file RSU integrity checks for new/conflict rows against active ledger entries:
     # refuse combining withheld shares with linked cover sales, cover sales dated before their
     # vest, or reusing the same vest key on a different date for the same owner & instrument group.
-    if not already_imported and not is_reread:
+    # For E*TRADE files, also run during re-read so per-row problem marks stay consistent across
+    # re-read and undo replay.
+    run_rsu_cross_file = (not already_imported and not is_reread) or (
+        is_reread and parsed.source_kind in ("etrade_gl", "etrade_benefit_history")
+    )
+    if run_rsu_cross_file:
         from chavanni.core.rsu import (
             active_vests_for_key,
             rsu_linked_vest_key,
@@ -2078,17 +2146,20 @@ def preview_statement(
                     detail=ev.detail,
                 )
             except ValueError as exc:
-                # For E*TRADE G&L, mark an explicit cover sale that clashes with an already-withheld
-                # vest as a per-row problem instead of aborting unrelated sales in the same file.
-                if parsed.source_kind == "etrade_gl" and ev.event_type == "SELL":
+                # For E*TRADE G&L and BenefitHistory, mark a clashing cover/vest row as a per-row
+                # problem instead of aborting unrelated rows in the same workbook.
+                if (parsed.source_kind == "etrade_gl" and ev.event_type == "SELL") or (
+                    parsed.source_kind == "etrade_benefit_history" and ev.event_type == "RSU_VEST"
+                ):
                     msg = redact_text(str(exc))
                     safe_diff_events[idx] = dataclasses.replace(
                         diff,
                         status="problem",
                         reason=msg,
                     )
+                    label = "cover sale" if ev.event_type == "SELL" else "RSU vest"
                     warnings.append(
-                        f"Skipped cover sale on {ev.trade_date.isoformat()} for "
+                        f"Skipped {label} on {ev.trade_date.isoformat()} for "
                         f"{inst_obj.name}: {msg}"
                     )
                     continue
