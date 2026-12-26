@@ -1347,8 +1347,8 @@ def test_manual_api_zero_amount_is_cost_unknown_for_costly_acquisitions(
                 "/api/manual-events",
                 json={
                     "pan": PAN,
-                    "kind": "mutual_fund",
-                    "name": "Zero Cost Fund",
+                    "kind": "equity" if event_type == "RSU_VEST" else "mutual_fund",
+                    "name": "Zero Cost Share" if event_type == "RSU_VEST" else "Zero Cost Fund",
                     "event_type": event_type,
                     "trade_date": "2024-06-01",
                     "quantity": "10",

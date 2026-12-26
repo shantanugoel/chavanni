@@ -101,7 +101,6 @@ from chavanni.core.ledger.quality import (
     OPENING_PARTIAL_NOTE,
     SEGREGATION_COST_RULE_ID,
     UNKNOWN_ORDER_BEFORE_STATEMENT_NOTE,
-    UNMATCHED_SALE_NOTE,
     USER_ENTERED_COST_KEY,
     AcquisitionFacts,
     acquisition_facts,
@@ -153,6 +152,13 @@ from chavanni.core.ledger.settlement import (
 )
 from chavanni.core.number_format import plain_decimal as _plain_decimal_text
 from chavanni.core.rounding import to_paisa
+from chavanni.core.rsu import (
+    UNMATCHED_REASON_VEST_MISSING,
+    UNMATCHED_REASON_VEST_SHORTAGE,
+    rsu_linked_vest_key,
+    rsu_vest_key,
+    unmatched_cause_note,
+)
 from chavanni.core.sgb import EXCHANGE_PRICE_SOURCES, clean_sgb_exchange_prices
 from chavanni.core.tax.bonus_stripping import (
     BonusTransferTracker,
@@ -3465,10 +3471,12 @@ def match_same_day_trades(
     by_day: dict[tuple[int, int, date], list[LedgerEvent]] = defaultdict(list)
     for ev in events:
         # A depository row the user priced (a BUY or SELL with the marker) is the depository's
-        # own row, never a broker's intraday trade.
+        # own row, never a broker's intraday trade. A linked RSU cover sale targets its vest's
+        # lot rather than netting against an ordinary same-day buy.
         if (
             ev.event_type in ("BUY", "SELL")
             and not is_depository_row(ev)
+            and not (ev.event_type == "SELL" and rsu_linked_vest_key(ev.detail))
             and abs(ev.quantity) > ZERO
         ):
             by_day[(ev.account_id, ev.instrument_id, ev.trade_date)].append(ev)
@@ -4049,7 +4057,12 @@ def _ordered_replay_events(
             cats[cat] = _sort_event_part(cats[cat], lambda e: keys[e.id])
         cats[3] = sorted(cats[3], key=lambda e: _folio_opening_sort_key(ledger, e))
         cats[4] = _sort_event_part(
-            cats[4], lambda e, day=day: (e.printed_date or day, keys[e.id])
+            cats[4],
+            lambda e, day=day: (
+                0 if rsu_linked_vest_key(e.detail) else 1,
+                e.printed_date or day,
+                keys[e.id],
+            ),
         )
         for part in ([*cats[0], *cats[1], *cats[2], *cats[3]], cats[4]):
             if matches is not None:
@@ -7546,12 +7559,15 @@ def _replay_core(
                         source_aids.extend(donors)
                     from chavanni.core.nps import is_nps_charge
 
+                    linked_vest = (
+                        rsu_linked_vest_key(ev.detail) if ev.event_type == "SELL" else None
+                    )
                     if ev.id in matched_out_ids:
                         carried_slices[matches.slice_key(ev.id)] = []
                     sale_slices: list[SaleSlice] = []
                     group_accounts: list[int] = []
                     legacy_today = False
-                    if pooled_flag and is_demat_security(inst):
+                    if not linked_vest and pooled_flag and is_demat_security(inst):
                         aid_role = _account_role(ledger.accounts[aid])
                         known_key = known_group_of.get(aid)
                         if links.only_queue(group_owner_pan) and not (
@@ -7569,7 +7585,8 @@ def _replay_core(
                         else:
                             group_accounts = list(group_members.get(known_key, ()))
                     if (
-                        legacy_today
+                        not linked_vest
+                        and legacy_today
                         and len(source_aids) > 1
                         and ev.id not in matched_out_ids
                         and not same_day_own_move
@@ -7597,57 +7614,87 @@ def _replay_core(
                     charge_carry_unknown = False
                     fallback_index = 0
                     group_queue = list(group_accounts)
+                    linked_search_aids = (
+                        [aid, *(oid for oid in all_account_ids if oid != aid)]
+                        if linked_vest
+                        else []
+                    )
                     while qty_to_close > ZERO:
                         source_aid: int | None = None
-                        if group_queue:
-                            best_day = None
-                            best_lot = None
-                            for oid in group_queue:
-                                queue = lots_by_acc[oid]
-                                if not queue:
-                                    continue
-                                lot = queue[0]
-                                qday = lot.queue_date or lot.acq_date
-                                if source_aid is None or qday < best_day:
-                                    source_aid = oid
-                                    best_day = qday
-                                    best_lot = lot
-                                elif qday == best_day:
-                                    assert best_lot is not None
-                                    # One comparable key: queue day, own account first on a
-                                    # same-day tie (#154), then the unified source/content key,
-                                    # then account order. Never a mixed-type fallback.
-                                    cand_key = (
-                                        *lot_sell_order_key(lot, aid),
-                                        account_rank.get(oid, 999999),
-                                    )
-                                    best_key = (
-                                        *lot_sell_order_key(best_lot, aid),
-                                        account_rank.get(source_aid, 999999),
-                                    )
-                                    take = cand_key < best_key
-                                    if take:
-                                        source_aid = oid
-                                        best_lot = lot
-                            if source_aid is None:
-                                group_queue = []
-                        if source_aid is None:
-                            while fallback_index < len(source_aids):
-                                cand = source_aids[fallback_index]
-                                if (
-                                    lots_by_acc[cand]
-                                    and lots_by_acc[cand][0].remaining_units > ZERO
-                                ):
-                                    source_aid = cand
+                        lot_pos = 0
+                        if linked_vest:
+                            # Linked cover sales draw ONLY from lots carrying the matching vest key
+                            # (in own account first, then sibling accounts in this group); never
+                            # fall back to older FIFO lots or other vests.
+                            for cand in linked_search_aids:
+                                queue = lots_by_acc[cand]
+                                for pos, cand_lot in enumerate(queue):
+                                    if (
+                                        cand_lot.rsu_vest_key == linked_vest
+                                        and cand_lot.remaining_units > ZERO
+                                    ):
+                                        source_aid = cand
+                                        lot_pos = pos
+                                        break
+                                if source_aid is not None:
                                     break
-                                fallback_index += 1
                             if source_aid is None:
                                 break
+                        else:
+                            if group_queue:
+                                best_day = None
+                                best_lot = None
+                                for oid in group_queue:
+                                    queue = lots_by_acc[oid]
+                                    if not queue:
+                                        continue
+                                    lot = queue[0]
+                                    qday = lot.queue_date or lot.acq_date
+                                    if source_aid is None or qday < best_day:
+                                        source_aid = oid
+                                        best_day = qday
+                                        best_lot = lot
+                                    elif qday == best_day:
+                                        assert best_lot is not None
+                                        # One comparable key: queue day, own account first on a
+                                        # same-day tie (#154), then the unified source/content key,
+                                        # then account order. Never a mixed-type fallback.
+                                        cand_key = (
+                                            *lot_sell_order_key(lot, aid),
+                                            account_rank.get(oid, 999999),
+                                        )
+                                        best_key = (
+                                            *lot_sell_order_key(best_lot, aid),
+                                            account_rank.get(source_aid, 999999),
+                                        )
+                                        take = cand_key < best_key
+                                        if take:
+                                            source_aid = oid
+                                            best_lot = lot
+                                if source_aid is None:
+                                    group_queue = []
+                            if source_aid is None:
+                                while fallback_index < len(source_aids):
+                                    cand = source_aids[fallback_index]
+                                    if (
+                                        lots_by_acc[cand]
+                                        and lots_by_acc[cand][0].remaining_units > ZERO
+                                    ):
+                                        source_aid = cand
+                                        break
+                                    fallback_index += 1
+                                if source_aid is None:
+                                    break
                         source_lots = lots_by_acc[source_aid]
-                        lot = source_lots[0]
+                        lot = source_lots[lot_pos]
                         take = min(qty_to_close, lot.remaining_units)
                         if take <= ZERO:
-                            source_lots.popleft()
+                            if lot_pos == 0:
+                                source_lots.popleft()
+                            else:
+                                del source_lots[lot_pos]
+                            if linked_vest:
+                                continue
                             if group_queue and source_aid in group_queue:
                                 continue
                             fallback_index += 1
@@ -7668,7 +7715,10 @@ def _replay_core(
                                 lot.remaining_cost = ZERO
                                 lot.remaining_fees = ZERO
                                 lot.bonus_stripping_adjustment = ZERO
-                                source_lots.popleft()
+                                if lot_pos == 0:
+                                    source_lots.popleft()
+                                else:
+                                    del source_lots[lot_pos]
                             else:
                                 lot.remaining_units -= take
                                 if lot.remaining_units > ZERO:
@@ -7684,7 +7734,10 @@ def _replay_core(
                             lot.remaining_cost = ZERO
                             lot.remaining_fees = ZERO
                             lot.bonus_stripping_adjustment = ZERO
-                            source_lots.popleft()
+                            if lot_pos == 0:
+                                source_lots.popleft()
+                            else:
+                                del source_lots[lot_pos]
                         else:
                             # Allocate partial cost, fees and bonus-stripping adjustments in
                             # paise from the remaining balances so closed slices plus remaining
@@ -7775,6 +7828,8 @@ def _replay_core(
                             ),
                             cost_fx_missing_date=lot.cost_fx_missing_date,
                             sale_fx_missing_date=sale_fx_missing_date,
+                            rsu_vest_key=lot.rsu_vest_key,
+                            linked_vest_key=linked_vest,
                         )
                         sale_slices.append(
                             SaleSlice(
@@ -7829,7 +7884,7 @@ def _replay_core(
                                     )
                                 )
                         sale_slices = forced_slices
-                    if has_undated and not charge_event:
+                    if has_undated and not charge_event and not linked_vest:
                         sale_slices = mark_undated_still_held(
                             sale_slices,
                             (lot for oid in all_account_ids for lot in lots_by_acc[oid]),
@@ -7894,6 +7949,19 @@ def _replay_core(
                             ev.event_type not in ("TRANSFER_OUT", "SWITCH_OUT_MERGER")
                             or not sale_price_known
                         )
+                        unmatched_reason: str | None = None
+                        if linked_vest:
+                            vest_seen = any(
+                                other.event_type == "RSU_VEST"
+                                and other.trade_date <= ev.trade_date
+                                and rsu_vest_key(other.detail) == linked_vest
+                                for other in events_all
+                            )
+                            unmatched_reason = (
+                                UNMATCHED_REASON_VEST_SHORTAGE
+                                if vest_seen
+                                else UNMATCHED_REASON_VEST_MISSING
+                            )
                         unmatched_disposals.append(
                             UnmatchedDisposal(
                                 account_id=aid,
@@ -7908,6 +7976,8 @@ def _replay_core(
                                 sell_fees=sell_fees_rem,
                                 stt=stt_rem,
                                 sale_fx_missing_date=sale_fx_missing_date,
+                                linked_vest_key=linked_vest,
+                                unmatched_reason=unmatched_reason,
                             )
                         )
 
@@ -8422,6 +8492,8 @@ def _prepare_simple_group(
             except (ArithmeticError, ValueError):
                 return None
         if detail.get(DEPOSITORY_TXN_KEY):
+            return None
+        if ev.event_type == "SELL" and rsu_linked_vest_key(detail):
             return None
         if ev.event_type == "BUY":
             facts = event_facts(ledger, ev)
@@ -10006,7 +10078,7 @@ def compute_unmatched_sales(
                 sell_date=ud.date,
                 units=ud.units,
                 event_type=ud.event_type,
-                cause=UNMATCHED_SALE_NOTE,
+                cause=unmatched_cause_note(ud.unmatched_reason),
                 still_held=ud.instrument_id in open_inst_ids,
             )
         )
@@ -10141,7 +10213,9 @@ def compute_holdings(
                     acquired_known=True,
                     balance_only=summary_deposit,
                     quality_note=_join_notes(
-                        UNMATCHED_SALE_NOTE if unmatched_by_inst.get(inst_id) else None,
+                        unmatched_by_inst[inst_id][0].cause
+                        if unmatched_by_inst.get(inst_id)
+                        else None,
                         (
                             (
                                 (
@@ -10219,7 +10293,7 @@ def compute_holdings(
             )
         )
         if unmatched and quality_note is None:
-            quality_note = UNMATCHED_SALE_NOTE
+            quality_note = unmatched[0].cause
         cost_basis: Decimal | None = (
             sum((lot.paid_cost_with_fees for lot in inst_lots), ZERO) if cost_known else None
         )

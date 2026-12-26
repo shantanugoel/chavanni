@@ -2211,6 +2211,24 @@ def event_quality(ledger, ev, *, pan_id: str | None = None, replay=None) -> Qual
                     link_label="Edit contribution",
                 )
             )
+    if ev.event_type == "SELL" and detail.get("linked_vest_key"):
+        if replay is None:
+            from chavanni.core.ledger.engine import replay_lots
+
+            replay = replay_lots(ledger)
+        linked_ud = next(
+            (ud for ud in replay.unmatched_disposals if ud.event_id == ev.id),
+            None,
+        )
+        if linked_ud is not None:
+            from chavanni.core.rsu import unmatched_cause_note
+
+            reasons.append(
+                make_reason(
+                    UNMATCHED_DISPOSAL,
+                    detail=unmatched_cause_note(linked_ud.unmatched_reason),
+                )
+            )
     if not reasons:
         from chavanni.core.ledger.engine import provident_valuation_note
 
@@ -2506,6 +2524,9 @@ def event_reason_breakdowns(
                 "the cost and gain stay unknown and are not lost."
             )
     unmatched_ids: dict[int, set[int]] = {}
+    unmatched_notes: dict[int, str] = {}
+    from chavanni.core.rsu import unmatched_cause_note
+
     for ud in rep.unmatched_disposals:
         acc = ledger.accounts.get(ud.account_id)
         if acc is None or acc.status == "superseded" or acc.superseded_by is not None:
@@ -2516,6 +2537,8 @@ def event_reason_breakdowns(
         if inst is None or not inst.matches_bucket(bucket):
             continue
         unmatched_ids.setdefault(ud.instrument_id, set()).add(ud.event_id)
+        if ud.unmatched_reason and ud.instrument_id not in unmatched_notes:
+            unmatched_notes[ud.instrument_id] = unmatched_cause_note(ud.unmatched_reason)
     out: dict[int, dict[str, QualityReason]] = {}
     for inst_id, codes in left.reasons.items():
         code_set = set(codes)
@@ -2538,6 +2561,7 @@ def event_reason_breakdowns(
                 UNMATCHED_DISPOSAL,
                 count=max(1, len(unmatched_ids.get(inst_id, ()))),
                 value=None,
+                detail=unmatched_notes.get(inst_id),
             )
         if COST_UNKNOWN in code_set and cost_ids.get(inst_id):
             item[COST_UNKNOWN] = make_reason(

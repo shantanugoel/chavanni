@@ -40,6 +40,13 @@ export interface ManualFormState {
   foreign_tax_withheld: string;
   dividend_tax_date: string;
   dividend_tax_country: string;
+  rsu_tax_mode: "none" | "withheld" | "sell_to_cover";
+  withheld_shares: string;
+  employer_tax_inr_per_share: string;
+  cover_sale_date: string;
+  cover_sale_shares: string;
+  cover_sale_price: string;
+  cover_sale_fees: string;
   employee_amount: string;
   employer_amount: string;
   taxable_corpus: string;
@@ -100,6 +107,8 @@ export const ManualEventFields: React.FC<{
   const isInr = currency === "INR";
   const plan = manualFieldPlan(mForm.kind, mForm.event_type, currency);
 
+  const isRsuVest = mForm.event_type === "RSU_VEST";
+
   const tradeDate = (
     <Field
       label={
@@ -107,6 +116,8 @@ export const ManualEventFields: React.FC<{
           ? "First date"
           : mForm.event_type === "DIVIDEND"
           ? "Payment date"
+          : isRsuVest
+          ? "Allotment / vest date"
           : "Trade date"
       }
     >
@@ -128,6 +139,14 @@ export const ManualEventFields: React.FC<{
       foreign_tax_withheld: nextEvent === "DIVIDEND" ? prev.foreign_tax_withheld : "",
       dividend_tax_date: nextEvent === "DIVIDEND" ? prev.dividend_tax_date : "",
       dividend_tax_country: nextEvent === "DIVIDEND" ? prev.dividend_tax_country : "",
+      rsu_tax_mode: nextEvent === "RSU_VEST" ? prev.rsu_tax_mode : "none",
+      withheld_shares: nextEvent === "RSU_VEST" ? prev.withheld_shares : "",
+      employer_tax_inr_per_share:
+        nextEvent === "RSU_VEST" ? prev.employer_tax_inr_per_share : "",
+      cover_sale_date: nextEvent === "RSU_VEST" ? prev.cover_sale_date : "",
+      cover_sale_shares: nextEvent === "RSU_VEST" ? prev.cover_sale_shares : "",
+      cover_sale_price: nextEvent === "RSU_VEST" ? prev.cover_sale_price : "",
+      cover_sale_fees: nextEvent === "RSU_VEST" ? prev.cover_sale_fees : "0",
       employee_amount:
         prev.kind === "epf" && nextEvent === "CONTRIBUTION" ? prev.employee_amount : "",
       employer_amount:
@@ -350,7 +369,7 @@ export const ManualEventFields: React.FC<{
       <fieldset className="min-w-0 space-y-2 border-0 p-0">
         <legend className={sectionLegend}>Transaction details</legend>
 
-        {plan.mode === "units" && (
+        {plan.mode === "units" && !isRsuVest && (
           <>
             <div className="grid grid-cols-2 gap-2">
               {tradeDate}
@@ -382,6 +401,144 @@ export const ManualEventFields: React.FC<{
               </Field>
             </div>
           </>
+        )}
+
+        {isRsuVest && (
+          <div className="space-y-2">
+            <div className="grid grid-cols-2 gap-2">
+              {tradeDate}
+              <Field label="Shares vested">
+                <Input
+                  required
+                  inputMode="decimal"
+                  value={mForm.quantity}
+                  onChange={(e) => setMForm({ ...mForm, quantity: e.target.value })}
+                  placeholder="40"
+                />
+              </Field>
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              <Field label={`Market value per share (${sym})`}>
+                <Input
+                  required
+                  inputMode="decimal"
+                  value={mForm.price}
+                  onChange={(e) => setMForm({ ...mForm, price: e.target.value })}
+                  placeholder={isInr ? "1000.00" : "150.00"}
+                />
+              </Field>
+              <Field label="Employer rupee value / share (₹)" optional>
+                <Input
+                  inputMode="decimal"
+                  value={mForm.employer_tax_inr_per_share}
+                  onChange={(e) =>
+                    setMForm({ ...mForm, employer_tax_inr_per_share: e.target.value })
+                  }
+                  placeholder="For tax only"
+                />
+              </Field>
+            </div>
+            <Field label="Tax at vest">
+              <NativeSelect
+                value={mForm.rsu_tax_mode}
+                onChange={(e) => {
+                  const mode = e.target.value as ManualFormState["rsu_tax_mode"];
+                  setMForm((prev) => ({
+                    ...prev,
+                    rsu_tax_mode: mode,
+                    withheld_shares: mode === "withheld" ? prev.withheld_shares : "",
+                    cover_sale_date:
+                      mode === "sell_to_cover"
+                        ? prev.cover_sale_date || prev.trade_date
+                        : "",
+                    cover_sale_shares: mode === "sell_to_cover" ? prev.cover_sale_shares : "",
+                    cover_sale_price:
+                      mode === "sell_to_cover"
+                        ? prev.cover_sale_price || prev.price
+                        : "",
+                    cover_sale_fees: mode === "sell_to_cover" ? prev.cover_sale_fees : "0",
+                  }));
+                }}
+              >
+                <option value="none">No shares withheld or sold</option>
+                <option value="withheld">Shares withheld for tax (never issued)</option>
+                <option value="sell_to_cover">Shares sold to cover tax</option>
+              </NativeSelect>
+            </Field>
+            {mForm.rsu_tax_mode === "withheld" && (
+              <div className="space-y-1.5 rounded-box border border-rule bg-surface-sunken/40 p-2.5">
+                <Field label="Shares withheld for tax">
+                  <Input
+                    required
+                    inputMode="decimal"
+                    value={mForm.withheld_shares}
+                    onChange={(e) => setMForm({ ...mForm, withheld_shares: e.target.value })}
+                    placeholder="14"
+                  />
+                </Field>
+                <p className="text-xs text-ink-muted leading-snug">
+                  Withheld shares are never issued and are not a sale. Only the shares received
+                  are recorded, with cost based on those shares. Tax withheld on a vest is salary
+                  tax, never foreign dividend tax credit.
+                </p>
+              </div>
+            )}
+            {mForm.rsu_tax_mode === "sell_to_cover" && (
+              <div className="space-y-1.5 rounded-box border border-rule bg-surface-sunken/40 p-2.5">
+                <div className="grid grid-cols-2 gap-2">
+                  <Field label="Cover sale date">
+                    <Input
+                      required
+                      type="date"
+                      min={mForm.trade_date}
+                      value={mForm.cover_sale_date || mForm.trade_date}
+                      onChange={(e) =>
+                        setMForm({ ...mForm, cover_sale_date: e.target.value })
+                      }
+                    />
+                  </Field>
+                  <Field label="Shares sold to cover">
+                    <Input
+                      required
+                      inputMode="decimal"
+                      value={mForm.cover_sale_shares}
+                      onChange={(e) =>
+                        setMForm({ ...mForm, cover_sale_shares: e.target.value })
+                      }
+                      placeholder="14"
+                    />
+                  </Field>
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <Field label={`Cover sale price (${sym})`}>
+                    <Input
+                      required
+                      inputMode="decimal"
+                      value={mForm.cover_sale_price}
+                      onChange={(e) =>
+                        setMForm({ ...mForm, cover_sale_price: e.target.value })
+                      }
+                      placeholder={mForm.price || "150.00"}
+                    />
+                  </Field>
+                  <Field label={`Cover sale fees (${sym})`}>
+                    <Input
+                      inputMode="decimal"
+                      value={mForm.cover_sale_fees}
+                      onChange={(e) =>
+                        setMForm({ ...mForm, cover_sale_fees: e.target.value })
+                      }
+                      placeholder="0"
+                    />
+                  </Field>
+                </div>
+                <p className="text-xs text-ink-muted leading-snug">
+                  Records the full vest and links this cover sale to its lot, leaving older lots
+                  untouched.
+                </p>
+              </div>
+            )}
+          </div>
         )}
 
         {plan.mode === "custom_valuation" && (
@@ -481,7 +638,7 @@ export const ManualEventFields: React.FC<{
           </p>
         )}
 
-        {plan.showComputedTotal && !mForm.amount && computedAmount !== null && (
+        {plan.showComputedTotal && !isRsuVest && !mForm.amount && computedAmount !== null && (
           <div className="text-xs text-ink-muted">
             Computed total:{" "}
             <span className="font-semibold font-mono-figure text-ink">

@@ -79,6 +79,13 @@ function emptyForm(pan: string): ManualFormState {
     foreign_tax_withheld: "",
     dividend_tax_date: "",
     dividend_tax_country: "",
+    rsu_tax_mode: "none",
+    withheld_shares: "",
+    employer_tax_inr_per_share: "",
+    cover_sale_date: "",
+    cover_sale_shares: "",
+    cover_sale_price: "",
+    cover_sale_fees: "0",
     employee_amount: "",
     employer_amount: "",
     taxable_corpus: "",
@@ -173,6 +180,13 @@ export const ManualEventPanel: React.FC<ManualEventPanelProps> = ({
           foreign_tax_withheld: "",
           dividend_tax_date: "",
           dividend_tax_country: "",
+          rsu_tax_mode: "none",
+          withheld_shares: "",
+          employer_tax_inr_per_share: "",
+          cover_sale_date: "",
+          cover_sale_shares: "",
+          cover_sale_price: "",
+          cover_sale_fees: "0",
           event_type: eventTypeForKind(prefill.kind, prefill.eventType ?? "BUY"),
           fd_reference: "",
           fd_rate_pct: "",
@@ -285,18 +299,45 @@ export const ManualEventPanel: React.FC<ManualEventPanelProps> = ({
       amt = mForm.amount;
     }
     const cleanCurrency = (mForm.currency || "INR").toUpperCase();
-    const payload: ManualPayload = {
-      pan: mForm.pan,
-      kind: mForm.kind,
-      currency: cleanCurrency,
-      event_type: mForm.event_type,
-      trade_date: mForm.trade_date,
-      name: mForm.name,
-      quantity,
-      price,
-      amount: amt,
-      fees: mForm.fees,
-    };
+    const isRsuVest = mForm.event_type === "RSU_VEST";
+    const payload: ManualPayload = isRsuVest
+      ? {
+          pan: mForm.pan,
+          kind: mForm.kind,
+          currency: cleanCurrency,
+          event_type: mForm.event_type,
+          trade_date: mForm.trade_date,
+          name: mForm.name,
+          vested_shares: mForm.quantity.trim(),
+          price: mForm.price.trim(),
+          fees: mForm.fees,
+        }
+      : {
+          pan: mForm.pan,
+          kind: mForm.kind,
+          currency: cleanCurrency,
+          event_type: mForm.event_type,
+          trade_date: mForm.trade_date,
+          name: mForm.name,
+          quantity,
+          price,
+          amount: amt,
+          fees: mForm.fees,
+        };
+    if (isRsuVest) {
+      if (mForm.employer_tax_inr_per_share.trim()) {
+        payload.employer_tax_inr_per_share = mForm.employer_tax_inr_per_share.trim();
+      }
+      if (mForm.rsu_tax_mode === "withheld" && mForm.withheld_shares.trim()) {
+        payload.withheld_shares = mForm.withheld_shares.trim();
+      }
+      if (mForm.rsu_tax_mode === "sell_to_cover") {
+        payload.cover_sale_date = (mForm.cover_sale_date || mForm.trade_date).trim();
+        payload.cover_sale_shares = mForm.cover_sale_shares.trim();
+        payload.cover_sale_price = mForm.cover_sale_price.trim();
+        payload.cover_sale_fees = mForm.cover_sale_fees.trim() || "0";
+      }
+    }
     if (mForm.event_type === "DIVIDEND") {
       if (mForm.foreign_tax_withheld.trim()) {
         payload.foreign_tax_withheld = mForm.foreign_tax_withheld.trim();
@@ -420,6 +461,13 @@ export const ManualEventPanel: React.FC<ManualEventPanelProps> = ({
         fd_reference: "",
         fd_rate_pct: "",
         fd_maturity_date: "",
+        rsu_tax_mode: "none",
+        withheld_shares: "",
+        employer_tax_inr_per_share: "",
+        cover_sale_date: "",
+        cover_sale_shares: "",
+        cover_sale_price: "",
+        cover_sale_fees: "0",
         repeat_until: "",
         skipped_months: [],
       }));

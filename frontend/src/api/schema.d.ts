@@ -5154,6 +5154,41 @@ export interface components {
              */
             dividend_tax_country?: string | null;
             /**
+             * Vested Shares
+             * @description Gross shares vested on an RSU_VEST; empty string clears it.
+             */
+            vested_shares?: string | null;
+            /**
+             * Withheld Shares
+             * @description Shares withheld for tax on an RSU_VEST; empty string clears it.
+             */
+            withheld_shares?: string | null;
+            /**
+             * Salary Tax Withheld
+             * @description Salary tax withheld on an RSU_VEST in the row's currency; empty string clears it.
+             */
+            salary_tax_withheld?: string | null;
+            /**
+             * Employer Tax Inr Per Share
+             * @description Rupee FMV per share taxed by the employer on an RSU_VEST; empty string clears it.
+             */
+            employer_tax_inr_per_share?: string | null;
+            /**
+             * Linked Vest Key
+             * @description Stable rsu_vest_key linking a SELL to its RSU vest lot; empty string unlinks it.
+             */
+            linked_vest_key?: string | null;
+            /**
+             * Grant Number
+             * @description Employer grant identifier on an RSU_VEST or SELL; empty string clears it.
+             */
+            grant_number?: string | null;
+            /**
+             * Vest Date
+             * @description Vest date (YYYY-MM-DD) on an RSU_VEST or SELL; empty string clears it.
+             */
+            vest_date?: string | null;
+            /**
              * Employee Amount
              * @description Employee share of an EPF CONTRIBUTION. Left out: unchanged; empty string clears it. Together with employer_amount it must add up to the event's total amount.
              */
@@ -7108,6 +7143,71 @@ export interface components {
              */
             dividend_tax_country?: string | null;
             /**
+             * Rsu Vest Key
+             * @description Optional stable source key for an RSU_VEST (auto-generated for manual vests when omitted).
+             */
+            rsu_vest_key?: string | null;
+            /**
+             * Linked Vest Key
+             * @description Optional rsu_vest_key linking a SELL to its RSU vest lot.
+             */
+            linked_vest_key?: string | null;
+            /**
+             * Vested Shares
+             * @description Gross shares vested on an RSU_VEST before any shares withheld for tax.
+             */
+            vested_shares?: string | null;
+            /**
+             * Withheld Shares
+             * @description Shares withheld for tax and never issued on an RSU_VEST (not a sale).
+             */
+            withheld_shares?: string | null;
+            /**
+             * Salary Tax Withheld
+             * @description Optional salary tax withheld on an RSU_VEST in the entry's currency.
+             */
+            salary_tax_withheld?: string | null;
+            /**
+             * Employer Tax Inr Per Share
+             * @description Optional rupee value per share taxed by the employer on an RSU_VEST (used for tax only).
+             */
+            employer_tax_inr_per_share?: string | null;
+            /**
+             * Grant Number
+             * @description Optional employer grant identifier for an RSU_VEST or cover SELL.
+             */
+            grant_number?: string | null;
+            /**
+             * Vest Date
+             * @description Optional vest date (YYYY-MM-DD) for an RSU_VEST or cover SELL.
+             */
+            vest_date?: string | null;
+            /**
+             * Cover Sale Date
+             * @description Sale date (YYYY-MM-DD) for shares sold to cover tax alongside a manual RSU_VEST.
+             */
+            cover_sale_date?: string | null;
+            /**
+             * Cover Sale Shares
+             * @description Number of shares sold to cover tax alongside a manual RSU_VEST.
+             */
+            cover_sale_shares?: string | null;
+            /**
+             * Cover Sale Price
+             * @description Per-share sale price in the entry's currency for shares sold to cover tax.
+             */
+            cover_sale_price?: string | null;
+            /**
+             * Cover Sale Amount
+             * @description Total sale proceeds in the entry's currency for shares sold to cover tax (derived from shares × price when omitted).
+             */
+            cover_sale_amount?: string | null;
+            /**
+             * Cover Sale Fees
+             * @description Optional brokerage/charges in the entry's currency on the cover sale.
+             */
+            cover_sale_fees?: string | null;
+            /**
              * More Dates
              * @description Further dates to add the same entry on, such as a monthly contribution. Only for a CONTRIBUTION or INTEREST of an EPF, a PPF or a fixed deposit. All dates are saved, or none.
              */
@@ -8780,6 +8880,46 @@ export interface components {
              * @description Country that withheld tax on a DIVIDEND (e.g. 'US'), when recorded.
              */
             dividend_tax_country?: string | null;
+            /**
+             * Rsu Vest Key
+             * @description Stable source key identifying an RSU_VEST lot, when recorded.
+             */
+            rsu_vest_key?: string | null;
+            /**
+             * Linked Vest Key
+             * @description Stable rsu_vest_key targeted by a sell-to-cover SELL, when recorded.
+             */
+            linked_vest_key?: string | null;
+            /**
+             * Vested Shares
+             * @description Gross shares vested before tax withholding, when recorded on an RSU_VEST.
+             */
+            vested_shares?: string | null;
+            /**
+             * Withheld Shares
+             * @description Shares withheld for tax and never issued on an RSU_VEST, when recorded.
+             */
+            withheld_shares?: string | null;
+            /**
+             * Salary Tax Withheld
+             * @description Salary tax withheld on an RSU_VEST in the row's currency, when recorded.
+             */
+            salary_tax_withheld?: string | null;
+            /**
+             * Employer Tax Inr Per Share
+             * @description Rupee FMV per share taxed by the employer on an RSU_VEST (for tax only), when recorded.
+             */
+            employer_tax_inr_per_share?: string | null;
+            /**
+             * Grant Number
+             * @description Employer grant identifier on an RSU_VEST or linked SELL, when recorded.
+             */
+            grant_number?: string | null;
+            /**
+             * Vest Date
+             * @description Vest date (YYYY-MM-DD) on an RSU_VEST or linked SELL, when recorded.
+             */
+            vest_date?: string | null;
             /**
              * Employee Amount
              * @description Employee share of an EPF contribution, when recorded.

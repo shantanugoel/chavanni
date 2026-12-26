@@ -793,37 +793,155 @@ def _add_us_share_example(conn: sqlite3.Connection, config: Config) -> None:
     refresh_sample_us_data(conn, today=today)
 
 
+_SAMPLE_US_PRICE_SERIES: dict[str, list[Decimal]] = {
+    "US0378331005": [
+        Decimal("224.50"),
+        Decimal("226.10"),
+        Decimal("227.80"),
+        Decimal("229.00"),
+        Decimal("228.40"),
+        Decimal("230.20"),
+        Decimal("231.50"),
+        Decimal("234.00"),
+    ],
+    "US5949181045": [
+        Decimal("432.00"),
+        Decimal("435.50"),
+        Decimal("438.20"),
+        Decimal("440.10"),
+        Decimal("439.00"),
+        Decimal("441.80"),
+        Decimal("444.20"),
+        Decimal("448.00"),
+    ],
+}
+
+
+def _add_us_rsu_example(conn: sqlite3.Connection, config: Config) -> None:
+    """Seed one USD RSU holding (older lot + RSU vest + linked cover sale) for Sample Data mode."""
+    if not config.sample_mode:
+        return
+    today = today_ist()
+    now = datetime.now(UTC).isoformat()
+    old_buy_d = today - timedelta(days=240)
+    vest_d = today - timedelta(days=60)
+    cover_d = today - timedelta(days=59)
+    vest_key = "demo:rsu:MSFT-2026:1"
+    with write_tx(conn):
+        acc_id = int(
+            conn.execute(
+                """
+                INSERT INTO accounts (
+                    kind, institution, external_id, owner_pan, holding_pattern,
+                    owner_confirmed_at, status, created_at
+                ) VALUES ('broker', 'E*TRADE', 'ETRADE-DEMO-01', 'ABCDE1234F', 'single', ?, 'active', ?)
+                """,
+                (now, now),
+            ).lastrowid
+        )
+        inst_id = int(
+            conn.execute(
+                """
+                INSERT INTO instruments (kind, isin, ticker, exchange, name, currency, metadata)
+                VALUES ('equity', 'US5949181045', 'MSFT', 'NASDAQ', 'Microsoft Corp', 'USD', '{}')
+                """
+            ).lastrowid
+        )
+        # Older purchase lot: must remain untouched when the later RSU vest sells to cover.
+        conn.execute(
+            """
+            INSERT INTO ledger_events (
+                event_type, account_id, instrument_id, trade_date, settle_date,
+                quantity, price, amount, fees, currency, source_kind, dedup_key,
+                occurrence_index, detail, created_at
+            ) VALUES ('BUY', ?, ?, ?, ?, '10.0000', '380.00', '3800.00', '0',
+                      'USD', 'manual', 'demo-us-msft-buy-1', 0, '{}', ?)
+            """,
+            (acc_id, inst_id, old_buy_d.isoformat(), old_buy_d.isoformat(), now),
+        )
+        vest_detail = json.dumps(
+            {
+                "rsu_vest_key": vest_key,
+                "vested_shares": "40",
+                "grant_number": "G-DEMO-1",
+                "vest_date": vest_d.isoformat(),
+                "employer_tax_inr_per_share": "35910.00",
+            },
+            sort_keys=True,
+        )
+        conn.execute(
+            """
+            INSERT INTO ledger_events (
+                event_type, account_id, instrument_id, trade_date, settle_date,
+                quantity, price, amount, fees, currency, source_kind, dedup_key,
+                occurrence_index, detail, created_at
+            ) VALUES ('RSU_VEST', ?, ?, ?, ?, '40.0000', '420.00', '16800.00', '0',
+                      'USD', 'manual', 'demo-us-msft-vest-1', 0, ?, ?)
+            """,
+            (acc_id, inst_id, vest_d.isoformat(), vest_d.isoformat(), vest_detail, now),
+        )
+        cover_detail = json.dumps(
+            {
+                "linked_vest_key": vest_key,
+                "grant_number": "G-DEMO-1",
+                "vest_date": vest_d.isoformat(),
+            },
+            sort_keys=True,
+        )
+        conn.execute(
+            """
+            INSERT INTO ledger_events (
+                event_type, account_id, instrument_id, trade_date, settle_date,
+                quantity, price, amount, fees, currency, source_kind, dedup_key,
+                occurrence_index, detail, created_at
+            ) VALUES ('SELL', ?, ?, ?, ?, '14.0000', '422.00', '5908.00', '0',
+                      'USD', 'manual', 'demo-us-msft-cover-1', 0, ?, ?)
+            """,
+            (acc_id, inst_id, cover_d.isoformat(), cover_d.isoformat(), cover_detail, now),
+        )
+    refresh_sample_us_data(conn, today=today)
+
+
 def refresh_sample_us_data(conn: sqlite3.Connection, *, today: date | None = None) -> None:
     """Keep Sample Data's US share prices and FX rates current so reopening never goes stale."""
     cur_day = today or today_ist()
-    inst = conn.execute(
-        "SELECT id FROM instruments WHERE isin = 'US0378331005' AND currency = 'USD' LIMIT 1"
-    ).fetchone()
-    if inst is None:
+    sample_isins = tuple(_SAMPLE_US_PRICE_SERIES.keys())
+    marks = ",".join("?" for _ in sample_isins)
+    inst_rows = conn.execute(
+        f"SELECT id, isin FROM instruments WHERE isin IN ({marks}) AND currency = 'USD' ORDER BY id",
+        sample_isins,
+    ).fetchall()
+    if not inst_rows:
         return
-    inst_id = int(inst["id"])
-    latest_px = conn.execute(
-        "SELECT MAX(as_of) AS d FROM prices WHERE instrument_id = ? AND source = 'yahoo_us'",
-        (inst_id,),
-    ).fetchone()
     latest_fx = conn.execute(
         "SELECT MAX(as_of) AS d FROM fx_rates WHERE base = 'USD' AND quote = 'INR' AND source = 'sbi_tt_buy'"
     ).fetchone()
-    px_d = date.fromisoformat(str(latest_px["d"])[:10]) if latest_px and latest_px["d"] else None
     fx_d = date.fromisoformat(str(latest_fx["d"])[:10]) if latest_fx and latest_fx["d"] else None
-    if (
-        px_d is not None
-        and fx_d is not None
-        and (cur_day - px_d).days <= 2
-        and (cur_day - fx_d).days <= 2
-    ):
+    all_fresh = fx_d is not None and (cur_day - fx_d).days <= 2
+    if all_fresh:
+        for r in inst_rows:
+            latest_px = conn.execute(
+                "SELECT MAX(as_of) AS d FROM prices WHERE instrument_id = ? AND source = 'yahoo_us'",
+                (int(r["id"]),),
+            ).fetchone()
+            px_d = (
+                date.fromisoformat(str(latest_px["d"])[:10])
+                if latest_px and latest_px["d"]
+                else None
+            )
+            if px_d is None or (cur_day - px_d).days > 2:
+                all_fresh = False
+                break
+    if all_fresh:
         return
 
     now = datetime.now(UTC).isoformat()
-    # Deterministic smooth series up to today: recent closes with prev_close + matching SBI FX rates.
+    inst_ids = [int(r["id"]) for r in inst_rows]
+    id_marks = ",".join("?" for _ in inst_ids)
     buy_rows = conn.execute(
-        "SELECT trade_date FROM ledger_events WHERE instrument_id = ? AND event_type != 'REVERSAL'",
-        (inst_id,),
+        f"SELECT trade_date FROM ledger_events WHERE instrument_id IN ({id_marks}) "
+        "AND event_type != 'REVERSAL'",
+        tuple(inst_ids),
     ).fetchall()
     trade_fx_points: list[tuple[date, str]] = []
     for r in buy_rows:
@@ -836,16 +954,6 @@ def refresh_sample_us_data(conn: sqlite3.Connection, *, today: date | None = Non
             continue
 
     recent_days = [cur_day - timedelta(days=offset) for offset in (10, 7, 5, 4, 3, 2, 1, 0)]
-    price_series = [
-        Decimal("224.50"),
-        Decimal("226.10"),
-        Decimal("227.80"),
-        Decimal("229.00"),
-        Decimal("228.40"),
-        Decimal("230.20"),
-        Decimal("231.50"),
-        Decimal("234.00"),
-    ]
     fx_recent = [
         Decimal("85.80"),
         Decimal("85.85"),
@@ -856,28 +964,32 @@ def refresh_sample_us_data(conn: sqlite3.Connection, *, today: date | None = Non
         Decimal("86.10"),
         Decimal("86.20"),
     ]
-    recent_fx_points: list[tuple[date, str]] = []
+    recent_fx_points = [(d, f"{fx_r:.4f}") for d, fx_r in zip(recent_days, fx_recent, strict=True)]
+    prices_upserted = 0
     with write_tx(conn):
-        prev_px: Decimal | None = None
-        for d, px, fx_r in zip(recent_days, price_series, fx_recent, strict=True):
-            conn.execute(
-                """
-                INSERT INTO prices (instrument_id, as_of, source, price, prev_close, currency)
-                VALUES (?, ?, 'yahoo_us', ?, ?, 'USD')
-                ON CONFLICT(instrument_id, as_of, source) DO UPDATE SET
-                    price = excluded.price,
-                    prev_close = excluded.prev_close,
-                    currency = excluded.currency
-                """,
-                (
-                    inst_id,
-                    d.isoformat(),
-                    f"{px:.2f}",
-                    f"{prev_px:.2f}" if prev_px is not None else None,
-                ),
-            )
-            prev_px = px
-            recent_fx_points.append((d, f"{fx_r:.4f}"))
+        for r in inst_rows:
+            inst_id = int(r["id"])
+            series = _SAMPLE_US_PRICE_SERIES[str(r["isin"])]
+            prev_px: Decimal | None = None
+            for d, px in zip(recent_days, series, strict=True):
+                conn.execute(
+                    """
+                    INSERT INTO prices (instrument_id, as_of, source, price, prev_close, currency)
+                    VALUES (?, ?, 'yahoo_us', ?, ?, 'USD')
+                    ON CONFLICT(instrument_id, as_of, source) DO UPDATE SET
+                        price = excluded.price,
+                        prev_close = excluded.prev_close,
+                        currency = excluded.currency
+                    """,
+                    (
+                        inst_id,
+                        d.isoformat(),
+                        f"{px:.2f}",
+                        f"{prev_px:.2f}" if prev_px is not None else None,
+                    ),
+                )
+                prev_px = px
+                prices_upserted += 1
         # Never overwrite historical trade-date FX rates on reopen so sample cost basis stays fixed.
         for d, rate_str in trade_fx_points:
             conn.execute(
@@ -904,9 +1016,9 @@ def refresh_sample_us_data(conn: sqlite3.Connection, *, today: date | None = Non
                 now,
                 json.dumps(
                     {
-                        "held_instruments": 1,
-                        "synced_instruments": 1,
-                        "prices_upserted": len(recent_days),
+                        "held_instruments": len(inst_rows),
+                        "synced_instruments": len(inst_rows),
+                        "prices_upserted": prices_upserted,
                         "data_date": cur_day.isoformat(),
                     }
                 ),
@@ -942,6 +1054,7 @@ def add_sample_examples(conn: sqlite3.Connection, config: Config) -> None:
         _add_bonus_proposal,
         _add_plugin_card,
         _add_us_share_example,
+        _add_us_rsu_example,
         _add_alerts,
     ):
         try:

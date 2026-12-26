@@ -36,7 +36,7 @@ VALID_LEDGER_BASES: frozenset[str] = frozenset(
 # Event detail keys that hold monetary amounts in the event's currency and are converted
 # alongside the event when loading a book/tax ledger.
 CONVERTED_DETAIL_MONEY_KEYS: frozenset[str] = frozenset(
-    {"stt", "foreign_tax_withheld", "statement_value", "statement_price"}
+    {"stt", "foreign_tax_withheld", "salary_tax_withheld", "statement_value", "statement_price"}
 )
 # Indian-only monetary detail keys that cannot appear on a non-INR event.
 REFUSED_FOREIGN_DETAIL_MONEY_KEYS: frozenset[str] = frozenset(
@@ -739,6 +739,8 @@ class OpenLot:
     link_account_id: int | None = None
     # Missing FX rate date when a foreign acquisition could not be converted to rupees.
     cost_fx_missing_date: date | None = None
+    # Stable source key of the RSU vest that opened this lot (preserved across splits and moves).
+    rsu_vest_key: str | None = None
 
     @property
     def cost_with_fees(self) -> Decimal:
@@ -842,6 +844,9 @@ class ClosedLotMatch:
     # Missing FX rate dates when a foreign acquisition or sale could not be converted to rupees.
     cost_fx_missing_date: date | None = None
     sale_fx_missing_date: date | None = None
+    # RSU vest key carried by the lot (for moves) and cover-sale link key (when matched by vest).
+    rsu_vest_key: str | None = None
+    linked_vest_key: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -1085,6 +1090,8 @@ class UnmatchedDisposal(NamedTuple):
     sell_fees: Decimal
     stt: Decimal
     sale_fx_missing_date: date | None = None
+    linked_vest_key: str | None = None
+    unmatched_reason: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

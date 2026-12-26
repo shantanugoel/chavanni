@@ -855,6 +855,12 @@ def _same_day_conflicts(
         existing_trade_id = str(sdetail.get("trade_id") or "").strip()
         if incoming_trade_id and existing_trade_id and incoming_trade_id != existing_trade_id:
             continue
+        from chavanni.core.rsu import rsu_linked_vest_key, rsu_vest_key
+
+        incoming_rsu_key = rsu_vest_key(ev.detail) or rsu_linked_vest_key(ev.detail)
+        existing_rsu_key = rsu_vest_key(sdetail) or rsu_linked_vest_key(sdetail)
+        if incoming_rsu_key and existing_rsu_key and incoming_rsu_key != existing_rsu_key:
+            continue
         found.append(srow)
     return found
 

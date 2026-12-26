@@ -35,6 +35,14 @@ export interface EventEditPayload {
   dividend_tax_date?: string;
   /** Country that withheld tax on a DIVIDEND (e.g. "US"); "" clears it. */
   dividend_tax_country?: string;
+  /** Gross shares vested on an RSU_VEST; "" clears it. */
+  vested_shares?: string;
+  /** Shares withheld for tax on an RSU_VEST; "" clears it. */
+  withheld_shares?: string;
+  /** Rupee value per share taxed by employer on an RSU_VEST (for tax only); "" clears it. */
+  employer_tax_inr_per_share?: string;
+  /** Stable rsu_vest_key linking a SELL to its RSU vest lot; "" unlinks it. */
+  linked_vest_key?: string;
   /** True confirms a 409 shortfall (a sale or back-dated edit leaving unmatched units). */
   confirm_shortfall?: boolean;
   /** Random key of this edit attempt; a retry returns the same answer and adds nothing. */
@@ -55,9 +63,13 @@ export interface EventFormValues {
   foreign_tax_withheld: string;
   dividend_tax_date: string;
   dividend_tax_country: string;
+  vested_shares?: string;
+  withheld_shares?: string;
+  employer_tax_inr_per_share?: string;
+  linked_vest_key?: string;
 }
 
-/** An event DTO as loaded by the forms; EPF/foreign-dividend fields may be absent. */
+/** An event DTO as loaded by the forms; EPF/foreign-dividend/RSU fields may be absent. */
 export interface EventFormSource {
   event_type: string;
   trade_date: string;
@@ -71,6 +83,10 @@ export interface EventFormSource {
   foreign_tax_withheld?: string | null;
   dividend_tax_date?: string | null;
   dividend_tax_country?: string | null;
+  vested_shares?: string | null;
+  withheld_shares?: string | null;
+  employer_tax_inr_per_share?: string | null;
+  linked_vest_key?: string | null;
 }
 
 
@@ -99,6 +115,10 @@ export function eventFormValues(ev: EventFormSource): EventFormValues {
     foreign_tax_withheld: ev.foreign_tax_withheld ?? "",
     dividend_tax_date: ev.dividend_tax_date ?? "",
     dividend_tax_country: ev.dividend_tax_country ?? "",
+    vested_shares: ev.vested_shares ?? "",
+    withheld_shares: ev.withheld_shares ?? "",
+    employer_tax_inr_per_share: ev.employer_tax_inr_per_share ?? "",
+    linked_vest_key: ev.linked_vest_key ?? "",
   };
 }
 
@@ -215,7 +235,11 @@ export function changedEventFields(
   draft: EventFormValues
 ): Partial<EventFormValues> {
   const out: Partial<EventFormValues> = {};
-  for (const key of Object.keys(original) as (keyof EventFormValues)[]) {
+  const keys = new Set<keyof EventFormValues>([
+    ...(Object.keys(original) as (keyof EventFormValues)[]),
+    ...(Object.keys(draft) as (keyof EventFormValues)[]),
+  ]);
+  for (const key of keys) {
     const origVal = original[key] ?? "";
     const draftVal = draft[key] ?? "";
     if (draftVal === origVal) continue;
@@ -223,7 +247,8 @@ export function changedEventFields(
       key !== "event_type" &&
       key !== "trade_date" &&
       key !== "dividend_tax_date" &&
-      key !== "dividend_tax_country"
+      key !== "dividend_tax_country" &&
+      key !== "linked_vest_key"
     ) {
       const a = comparableDecimal(origVal);
       const b = comparableDecimal(draftVal);
@@ -261,6 +286,14 @@ export function editEventChanges(
     delete out.foreign_tax_withheld;
     delete out.dividend_tax_date;
     delete out.dividend_tax_country;
+  }
+  if (evType !== "RSU_VEST") {
+    delete out.vested_shares;
+    delete out.withheld_shares;
+    delete out.employer_tax_inr_per_share;
+  }
+  if (evType !== "SELL") {
+    delete out.linked_vest_key;
   }
   return out;
 }
@@ -458,6 +491,16 @@ export function eventEditHint(
 
   let derived: "price" | "amount" | null = null;
   if (changedPrice && !changedAmount && (isBuySell || isCashValue)) {
+    derived = "amount";
+    amount = divideTo8(times(qty, price), ONE);
+  } else if (
+    evType === "RSU_VEST" &&
+    changedQty &&
+    !changedPrice &&
+    !changedAmount &&
+    isPositive(price) &&
+    isPositive(qty)
+  ) {
     derived = "amount";
     amount = divideTo8(times(qty, price), ONE);
   } else if (!changedPrice && (changedQty || changedAmount) && isPositive(qty)) {

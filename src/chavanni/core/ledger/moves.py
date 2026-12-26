@@ -642,6 +642,7 @@ class CarriedSlice:
     statement_bonus_credit_id: int | None
     fifo_key: tuple[object, ...] = ()
     cost_fx_missing_date: date | None = None
+    rsu_vest_key: str | None = None
 
     @classmethod
     def from_match(
@@ -684,6 +685,7 @@ class CarriedSlice:
             statement_bonus_credit_id=m.statement_bonus_credit_id,
             fifo_key=getattr(m, "fifo_key", ()),
             cost_fx_missing_date=getattr(m, "cost_fx_missing_date", None),
+            rsu_vest_key=getattr(m, "rsu_vest_key", None),
         )
 
 
@@ -734,6 +736,13 @@ def incoming_main_lot(
         ),
         fifo_key=fifo_key,
         cost_fx_missing_date=ev.fx_missing_date,
+        rsu_vest_key=(
+            str(ev.detail.get("rsu_vest_key")).strip() or None
+            if ev.event_type == "RSU_VEST"
+            and isinstance(ev.detail, dict)
+            and ev.detail.get("rsu_vest_key")
+            else None
+        ),
     )
 
 
@@ -996,6 +1005,7 @@ def carried_incoming_lots(
                 fifo_key=(sl.fifo_key if sl is not None else ()),
                 queue_date=ev.trade_date,
                 cost_fx_missing_date=lot_fx_missing_date,
+                rsu_vest_key=(sl.rsu_vest_key if sl is not None else None),
             )
         )
     _keep_senders_order(new_lots)

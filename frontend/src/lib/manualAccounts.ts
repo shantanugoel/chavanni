@@ -43,7 +43,7 @@ export function chosenAccountId(
 
 
 const EVENT_TYPES_BY_KIND: Record<string, string[]> = {
-  equity: ["BUY", "SELL", "OPENING_LOT", "DIVIDEND", "TRANSFER_IN", "TRANSFER_OUT"],
+  equity: ["BUY", "SELL", "OPENING_LOT", "DIVIDEND", "TRANSFER_IN", "TRANSFER_OUT", "RSU_VEST"],
   etf: ["BUY", "SELL", "OPENING_LOT", "DIVIDEND", "TRANSFER_IN", "TRANSFER_OUT"],
   mutual_fund: ["BUY", "SELL", "OPENING_LOT", "DIVIDEND", "TRANSFER_IN", "TRANSFER_OUT"],
   custom: ["BUY", "SELL", "OPENING_LOT", "DIVIDEND", "VALUATION"],

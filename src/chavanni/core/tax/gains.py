@@ -49,7 +49,6 @@ from chavanni.core.ledger.quality import (
     SALE_PRICE_UNKNOWN,
     SGB_MATURITY_UNKNOWN,
     UNMATCHED_DISPOSAL,
-    UNMATCHED_SALE_NOTE,
     USER_ENTERED_COST_KEY,
     effective_fmv_2018_per_unit,
     fmv_2018_value_for_instrument,
@@ -2117,11 +2116,22 @@ def realized_gains(
                     "The sale is left out of every total, the estimated tax and Schedule 112A.",
                 )
             ud_fx_missing = getattr(ud, "sale_fx_missing_date", None)
-            ud_reasons: tuple[str, ...] = (
-                (FX_RATE_MISSING, manual_reason)
-                if ud_fx_missing is not None
-                else (manual_reason,)
-            )
+            ud_reason_list: list[str] = []
+            if ud.unmatched_reason is not None:
+                ud_reason_list.append(UNMATCHED_DISPOSAL)
+            if ud_fx_missing is not None:
+                ud_reason_list.append(FX_RATE_MISSING)
+            ud_reason_list.append(manual_reason)
+            ud_reasons: tuple[str, ...] = tuple(ud_reason_list)
+            if ud.unmatched_reason is not None:
+                from chavanni.core.rsu import unmatched_cause_note
+
+                linked_note = unmatched_cause_note(ud.unmatched_reason)
+                row_note = f"{linked_note} {custom_note}"
+                row_assumptions = (linked_note, *manual_assumptions)
+            else:
+                row_note = custom_note
+                row_assumptions = manual_assumptions
             incomplete.append(
                 _incomplete_row(
                     sell_event_id=ud.event_id,
@@ -2141,10 +2151,10 @@ def realized_gains(
                     section=None,
                     possibly_112a=manual_possibly_112a,
                     reasons=ud_reasons,
-                    note=custom_note,
+                    note=row_note,
                     rule_ids=manual_rule_ids,
                     cost_source="unknown",
-                    assumptions=manual_assumptions,
+                    assumptions=row_assumptions,
                     rule_evidence="unverified",
                     unsupported=True,
                     unsupported_note=custom_note,
@@ -2168,6 +2178,9 @@ def realized_gains(
             reasons.append(FX_RATE_MISSING)
         elif not ud.sale_price_known:
             reasons.append(SALE_PRICE_UNKNOWN)
+        from chavanni.core.rsu import unmatched_cause_note
+
+        ud_note = unmatched_cause_note(ud.unmatched_reason)
         incomplete.append(
             _incomplete_row(
                 sell_event_id=ud.event_id,
@@ -2187,9 +2200,13 @@ def realized_gains(
                 section=None,
                 possibly_112a=basis == "equity_oriented",
                 reasons=tuple(reasons),
-                note=UNMATCHED_SALE_NOTE,
+                note=ud_note,
                 cost_source="unknown",
-                assumptions=("No earlier purchase is on record, so no gain is worked out.",),
+                assumptions=(
+                    ud_note
+                    if ud.unmatched_reason
+                    else "No earlier purchase is on record, so no gain is worked out.",
+                ),
                 rule_evidence="unverified",
                 fx_missing_date=ud_fx_missing,
                 fx_missing_currency=inst.currency if ud_fx_missing is not None else None,

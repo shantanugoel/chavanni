@@ -557,10 +557,12 @@ def test_sample_mode_includes_us_share_and_reopen_tops_up_rates(tmp_path: Path) 
             if (inst := ledger.instruments.get(h.instrument_id)) is not None
             and inst.currency == "USD"
         ]
-        assert len(usd_hs) == 1
-        h = usd_hs[0]
-        assert h.market_value is not None and h.market_value > Decimal("0")
-        assert h.day_change is not None
+        assert len(usd_hs) == 2
+        assert {h.ticker for h in usd_hs} == {"AAPL", "MSFT"}
+        for h in usd_hs:
+            assert h.market_value is not None and h.market_value > Decimal("0")
+            assert h.day_change is not None
+        h = next(item for item in usd_hs if item.ticker == "AAPL")
         health = build_data_health(ledger, conn, sample_cfg)
         us_feed = next(f for f in health["feeds"] if f["job_name"] == "sync-us-prices")
         assert us_feed["stale"] is False
@@ -570,11 +572,15 @@ def test_sample_mode_includes_us_share_and_reopen_tops_up_rates(tmp_path: Path) 
         future_day = date(2027, 2, 15)
         refresh_sample_us_data(conn, today=future_day)
         future_ledger = load_ledger(conn, as_of=future_day)
-        future_usd = next(
-            fh for fh in compute_holdings(future_ledger) if fh.instrument_id == h.instrument_id
-        )
-        assert future_usd.market_value is not None and future_usd.fx_missing_date is None
-        assert future_usd.cost_basis == orig_cost
+        for sample_h in usd_hs:
+            future_usd = next(
+                fh
+                for fh in compute_holdings(future_ledger)
+                if fh.instrument_id == sample_h.instrument_id
+            )
+            assert future_usd.market_value is not None and future_usd.fx_missing_date is None
+            if sample_h.instrument_id == h.instrument_id:
+                assert future_usd.cost_basis == orig_cost
     finally:
         conn.close()
 

@@ -375,7 +375,11 @@ def _mark(
             if budget <= _DUST:
                 break
             sl = slices[idx]
-            if not sl.match.acquired_known or not extra.could_fill(sl):
+            if (
+                not sl.match.acquired_known
+                or getattr(sl.match, "linked_vest_key", None)
+                or not extra.could_fill(sl)
+            ):
                 continue
             key = (extra.event_id, sl.match.lot_id, sl.moved_in)
             before = in_doubt.units.get(key, ZERO)
@@ -476,6 +480,8 @@ def _direct(
     """Whether a slice of a sale before the statement could have been one of its units."""
 
     def could_fill(sl: SaleSlice) -> bool:
+        if getattr(sl.match, "linked_vest_key", None):
+            return False
         day = sl.match.sell_date
         if not_before is not None and min(sl.queued_on, day) < not_before:
             return False

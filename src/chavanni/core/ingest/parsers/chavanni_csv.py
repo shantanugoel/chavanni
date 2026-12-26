@@ -60,7 +60,7 @@ def _heading_delimiter(text: str) -> str:
 
 def _check_spreadsheet_changes(row: dict[str, str], row_num: int) -> None:
     """Refuse the values a spreadsheet changes on its own, and say how to keep them."""
-    for field_name in ("trade_date", "original_acq_date", "dividend_tax_date"):
+    for field_name in ("trade_date", "original_acq_date", "dividend_tax_date", "vest_date"):
         value = row.get(field_name) or ""
         if not value:
             continue

@@ -697,6 +697,7 @@ def parse_ledger_export(raw_bytes: bytes) -> ExportArchive:
             ) from exc
     _validate_archive_references(tables)
     _validate_archive_nps(tables)
+    _validate_archive_rsu(tables)
     _validate_archive_custom(tables)
     return ExportArchive(
         format_version=version,
@@ -1454,6 +1455,40 @@ def _validate_archive_nps(tables: dict[str, list[dict[str, Any]]]) -> None:
         validate_nps_scheme_change_events(rows)
     except ValueError as exc:
         raise IngestionError(f"ledger_events.csv: {exc}") from exc
+
+
+def _validate_archive_rsu(tables: dict[str, list[dict[str, Any]]]) -> None:
+    """Validate RSU vest and cover-sale detail fields on active rows (missing vests allowed)."""
+    from chavanni.core.rsu import RSU_ALL_DETAIL_KEYS, validate_rsu_detail
+
+    reversed_ids = {
+        int(row["related_event_id"])
+        for row in tables["ledger_events"]
+        if str(row.get("event_type") or "") == "REVERSAL"
+        and row.get("related_event_id") is not None
+    }
+    for row in tables["ledger_events"]:
+        ev_type = str(row.get("event_type") or "")
+        if ev_type == "REVERSAL" or int(row["id"]) in reversed_ids:
+            continue
+        raw_det = row.get("detail")
+        if not raw_det:
+            continue
+        try:
+            det = json.loads(str(raw_det)) if isinstance(raw_det, str) else raw_det
+        except (TypeError, ValueError):
+            continue
+        if not isinstance(det, dict) or not any(
+            det.get(k) not in (None, "") for k in RSU_ALL_DETAIL_KEYS
+        ):
+            continue
+        try:
+            qty = Decimal(str(row["quantity"]))
+            validate_rsu_detail(event_type=ev_type, quantity=qty, detail=det)
+        except (ValueError, InvalidOperation) as exc:
+            raise IngestionError(
+                f"ledger_events.csv: RSU row #{row['id']} ({ev_type}): {exc}"
+            ) from exc
 
 
 def _validate_archive_references(tables: dict[str, list[dict[str, Any]]]) -> None:

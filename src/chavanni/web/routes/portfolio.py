@@ -81,7 +81,6 @@ from chavanni.core.ledger.mutations import (
     ShortfallRequiredError,
     check_new_shortfalls,
     custom_valuation_price,
-    delete_events_info,
     edit_event,
     format_event_decimal,
     insert_manual_event,
@@ -1282,7 +1281,18 @@ def patch_event(
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     empty_edit_fields = {
         name
-        for name in ("foreign_tax_withheld", "dividend_tax_date", "dividend_tax_country")
+        for name in (
+            "foreign_tax_withheld",
+            "dividend_tax_date",
+            "dividend_tax_country",
+            "vested_shares",
+            "withheld_shares",
+            "salary_tax_withheld",
+            "employer_tax_inr_per_share",
+            "linked_vest_key",
+            "grant_number",
+            "vest_date",
+        )
         if getattr(body, name) is None
     }
     save_fp = fingerprint_request_body(body, omit=empty_edit_fields) if save_key else None
@@ -1362,6 +1372,13 @@ def patch_event(
             foreign_tax_withheld=body.foreign_tax_withheld,
             dividend_tax_date=body.dividend_tax_date,
             dividend_tax_country=body.dividend_tax_country,
+            vested_shares=body.vested_shares,
+            withheld_shares=body.withheld_shares,
+            salary_tax_withheld=body.salary_tax_withheld,
+            employer_tax_inr_per_share=body.employer_tax_inr_per_share,
+            linked_vest_key=body.linked_vest_key,
+            grant_number=body.grant_number,
+            vest_date=body.vest_date,
             confirm_shortfall=body.confirm_shortfall,
             save_key=save_key,
             save_fingerprint=save_fp,
@@ -1424,16 +1441,29 @@ def remove_single_event(
         (body.confirm_shortfall if body is not None else False) or confirm_shortfall
     )
     try:
-        cnt, change_ids = delete_events_info(conn, [event_id], confirm_shortfall=confirm)
+        from chavanni.core.ledger.mutations import delete_events_detailed
+
+        deleted_records, change_ids = delete_events_detailed(
+            conn, [event_id], confirm_shortfall=confirm
+        )
     except ShortfallRequiredError as exc:
         raise HTTPException(status_code=409, detail=exc.detail()) from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    cnt = len(deleted_records)
     if cnt == 0:
         raise HTTPException(status_code=404, detail=f"Active event #{event_id} not found.")
-    message = (
-        f"Deleted the whole NPS scheme change ({cnt} rows)." if change_ids else None
-    )
+    rsu_expanded = cnt > 1 and any(r.get("rsu_vest_key") for r in deleted_records)
+    if change_ids:
+        message = f"Deleted the whole NPS scheme change ({cnt} rows)."
+    elif rsu_expanded:
+        extra = cnt - 1
+        message = (
+            f"Deleted the RSU vest and {extra} linked cover "
+            f"{'sale' if extra == 1 else 'sales'} ({cnt} rows)."
+        )
+    else:
+        message = None
     return BulkDeleteEventsResponse(reversed_events=cnt, message=message)
 
 
@@ -1446,7 +1476,9 @@ def bulk_remove_events(
     cfg = get_config(request)
     require_full_session(request, conn, cfg)
     try:
-        cnt, change_ids = delete_events_info(
+        from chavanni.core.ledger.mutations import delete_events_detailed
+
+        deleted_records, change_ids = delete_events_detailed(
             conn,
             body.event_ids,
             reason=body.reason,
@@ -1456,9 +1488,17 @@ def bulk_remove_events(
         raise HTTPException(status_code=409, detail=exc.detail()) from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    message = (
-        f"Deleted the whole NPS scheme change(s) ({cnt} rows)." if change_ids else None
+    cnt = len(deleted_records)
+    req_set = {int(i) for i in body.event_ids if int(i) > 0}
+    rsu_expanded = any(
+        r.get("rsu_vest_key") and int(r["orig_id"]) not in req_set for r in deleted_records
     )
+    if change_ids:
+        message = f"Deleted the whole NPS scheme change(s) ({cnt} rows)."
+    elif rsu_expanded:
+        message = f"Deleted the selected RSU vest(s) and their linked cover sales ({cnt} rows)."
+    else:
+        message = None
     return BulkDeleteEventsResponse(reversed_events=cnt, message=message)
 
 
@@ -1529,6 +1569,19 @@ def add_manual_event(body: ManualEventRequest, request: Request, conn: DbDep) ->
             "foreign_tax_withheld",
             "dividend_tax_date",
             "dividend_tax_country",
+            "rsu_vest_key",
+            "linked_vest_key",
+            "vested_shares",
+            "withheld_shares",
+            "salary_tax_withheld",
+            "employer_tax_inr_per_share",
+            "grant_number",
+            "vest_date",
+            "cover_sale_date",
+            "cover_sale_shares",
+            "cover_sale_price",
+            "cover_sale_amount",
+            "cover_sale_fees",
         )
         if not getattr(body, name) and getattr(body, name) is not False
     }
@@ -1788,7 +1841,58 @@ def add_manual_event(body: ManualEventRequest, request: Request, conn: DbDep) ->
                 "Enter the number of units for this custom asset. For a one-off asset such as a "
                 "plot, enter 1."
             )
-        qty_d = parse_event_decimal("quantity", body.quantity)
+        from chavanni.core.rsu import (
+            RSU_ALL_DETAIL_KEYS,
+            RSU_GRANT_NUMBER_KEY,
+            RSU_LINKED_VEST_KEY,
+            RSU_VEST_DATE_KEY,
+            RSU_VEST_KEY,
+            active_vest_for_key,
+            new_manual_rsu_vest_key,
+            validate_rsu_detail,
+        )
+
+        has_cover_sale = any(
+            str(getattr(body, k) or "").strip()
+            for k in (
+                "cover_sale_date",
+                "cover_sale_shares",
+                "cover_sale_price",
+                "cover_sale_amount",
+                "cover_sale_fees",
+            )
+        )
+        if has_cover_sale and ev_type != "RSU_VEST":
+            raise ValueError("Cover sale fields are only supported when adding an RSU_VEST.")
+        if ev_type == "RSU_VEST" and kind != "equity":
+            raise ValueError("RSU vests are only supported for equity instruments.")
+
+        raw_vested_text = str(body.vested_shares or "").strip()
+        raw_withheld_text = str(body.withheld_shares or "").strip()
+        vested_in = parse_event_decimal("vested_shares", raw_vested_text) if raw_vested_text else None
+        withheld_in = (
+            parse_event_decimal("withheld_shares", raw_withheld_text) if raw_withheld_text else None
+        )
+        if has_cover_sale and withheld_in is not None and withheld_in > ZERO:
+            raise ValueError(
+                "Choose either shares withheld for tax or shares sold to cover tax, not both."
+            )
+        if (
+            ev_type == "RSU_VEST"
+            and vested_in is not None
+            and withheld_in is not None
+            and "quantity" not in body.model_fields_set
+        ):
+            qty_d = vested_in - withheld_in
+        elif (
+            ev_type == "RSU_VEST"
+            and vested_in is not None
+            and withheld_in is None
+            and "quantity" not in body.model_fields_set
+        ):
+            qty_d = vested_in
+        else:
+            qty_d = parse_event_decimal("quantity", body.quantity)
         costly_acq = ev_type in {
             "OPENING_LOT",
             "SWITCH_IN",
@@ -1830,12 +1934,72 @@ def add_manual_event(body: ManualEventRequest, request: Request, conn: DbDep) ->
             px_d = custom_valuation_price(amt_d, qty_d)
         else:
             px_d = parse_event_decimal("price", body.price)
+        # When an RSU vest sends shares and per-share FMV without an explicit amount string,
+        # derive the exact Decimal amount on the server so JS float drift never enters the ledger.
+        if (
+            ev_type == "RSU_VEST"
+            and body.amount is None
+            and qty_d > ZERO
+            and px_d > ZERO
+        ):
+            amt_d = (qty_d * px_d).quantize(Decimal("0.01"))
         fees_d = parse_event_decimal("fees", body.fees.strip() or "0")
         if kind == FIXED_DEPOSIT_KIND:
             validate_fixed_deposit_event(
                 ev_type, amount=amt_d, fees=fees_d, quantity=qty_d, price=px_d
             )
         validate_event_values(ev_type, qty_d, px_d, amt_d)
+        if ev_type == "RSU_VEST" and (vested_in is not None or withheld_in is not None) and px_d > ZERO and amt_d > ZERO:
+            # Structured RSU vest with gross/withheld fields must match net_shares * FMV tightly.
+            expected_net_amt = qty_d * px_d
+            if abs(expected_net_amt - amt_d) > Decimal("0.05") + qty_d * Decimal("0.0005"):
+                raise ValueError(
+                    "RSU vest amount must match shares received × market value per share."
+                )
+
+        cover_sale_spec: dict[str, object] | None = None
+        if has_cover_sale:
+            if not str(body.cover_sale_date or "").strip():
+                raise ValueError("Enter the cover sale date.")
+            cover_d = parse_event_date(str(body.cover_sale_date).strip())
+            if cover_d > today_ist():
+                raise ValueError("Cover sale date cannot be in the future.")
+            if cover_d < trade_d:
+                raise ValueError(
+                    f"Cover sale date ({cover_d.isoformat()}) cannot be before the vest date "
+                    f"({trade_d.isoformat()})."
+                )
+            if not str(body.cover_sale_shares or "").strip():
+                raise ValueError("Enter the number of shares sold to cover tax.")
+            cover_qty = parse_event_decimal("cover_sale_shares", str(body.cover_sale_shares))
+            if cover_qty <= ZERO:
+                raise ValueError("cover_sale_shares must be greater than zero.")
+            raw_cpx = str(body.cover_sale_price or "").strip()
+            raw_camt = str(body.cover_sale_amount or "").strip()
+            if not raw_cpx and not raw_camt:
+                raise ValueError("Enter the cover sale price per share or total proceeds.")
+            if raw_cpx and raw_camt:
+                cover_px = parse_event_decimal("cover_sale_price", raw_cpx)
+                cover_amt = parse_event_decimal("cover_sale_amount", raw_camt)
+            elif raw_cpx:
+                cover_px = parse_event_decimal("cover_sale_price", raw_cpx)
+                cover_amt = (cover_qty * cover_px).quantize(Decimal("0.01"))
+            else:
+                cover_amt = parse_event_decimal("cover_sale_amount", raw_camt)
+                cover_px = (cover_amt / cover_qty).quantize(Decimal("0.00000001"))
+            cover_fees = parse_event_decimal(
+                "cover_sale_fees", str(body.cover_sale_fees or "0").strip() or "0"
+            )
+            if cover_fees < ZERO:
+                raise ValueError("cover_sale_fees cannot be negative.")
+            validate_event_values("SELL", cover_qty, cover_px, cover_amt)
+            cover_sale_spec = {
+                "trade_date": cover_d,
+                "quantity": cover_qty,
+                "price": cover_px,
+                "amount": cover_amt,
+                "fees": cover_fees,
+            }
         if kind == "nps":
             from chavanni.core.nps import (
                 normalize_scheme_name,
@@ -1910,6 +2074,22 @@ def add_manual_event(body: ManualEventRequest, request: Request, conn: DbDep) ->
                 dividend_tax_country=body.dividend_tax_country,
             )
         )
+        rsu_payload = {
+            k: getattr(body, k)
+            for k in RSU_ALL_DETAIL_KEYS
+            if hasattr(body, k) and getattr(body, k) not in (None, "")
+        }
+        if ev_type == "RSU_VEST":
+            # Give every manual RSU vest a stable source key so a later cover sale can link to it.
+            rsu_payload.setdefault(RSU_VEST_KEY, new_manual_rsu_vest_key())
+        if rsu_payload:
+            epf_detail.update(
+                validate_rsu_detail(
+                    event_type=ev_type,
+                    quantity=qty_d,
+                    detail=rsu_payload,
+                )
+            )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -2125,6 +2305,19 @@ def add_manual_event(body: ManualEventRequest, request: Request, conn: DbDep) ->
             if save_key:
                 epf_detail = with_save_meta(epf_detail, save_key, save_fp)
                 epf_detail["save_reply"] = save_reply
+            if ev_type == "SELL" and epf_detail.get(RSU_LINKED_VEST_KEY):
+                target_vest = active_vest_for_key(
+                    conn,
+                    instrument_id=inst_id,
+                    vest_key=str(epf_detail[RSU_LINKED_VEST_KEY]),
+                )
+                if target_vest is not None:
+                    vest_d = date.fromisoformat(str(target_vest["trade_date"])[:10])
+                    if trade_d < vest_d:
+                        raise ValueError(
+                            f"Cover sale date ({trade_d.isoformat()}) cannot be before its "
+                            f"linked RSU vest on {vest_d.isoformat()}."
+                        )
             before_unmatched: dict[tuple[int, int, date], Decimal] | None = (
                 None
                 if body.confirm_shortfall and kind != "nps"
@@ -2147,6 +2340,31 @@ def add_manual_event(body: ManualEventRequest, request: Request, conn: DbDep) ->
                 )
                 for day in trade_dates
             ]
+            if cover_sale_spec is not None:
+                cover_detail: dict[str, object] = {
+                    RSU_LINKED_VEST_KEY: str(epf_detail[RSU_VEST_KEY]),
+                    RSU_VEST_DATE_KEY: trade_d.isoformat(),
+                }
+                if epf_detail.get(RSU_GRANT_NUMBER_KEY):
+                    cover_detail[RSU_GRANT_NUMBER_KEY] = str(epf_detail[RSU_GRANT_NUMBER_KEY])
+                if save_key:
+                    cover_detail = with_save_meta(cover_detail, save_key, save_fp)
+                    cover_detail["save_reply"] = save_reply
+                cover_id = insert_manual_event(
+                    conn,
+                    account_id=acc_id,
+                    instrument_id=inst_id,
+                    event_type="SELL",
+                    trade_date=cover_sale_spec["trade_date"],
+                    quantity=cover_sale_spec["quantity"],
+                    price=cover_sale_spec["price"],
+                    amount=cover_sale_spec["amount"],
+                    fees=cover_sale_spec["fees"],
+                    currency=clean_currency,
+                    now=now,
+                    detail=cover_detail,
+                )
+                event_ids.append(cover_id)
             if before_unmatched is not None:
                 check_new_shortfalls(conn, [inst_id], before_unmatched)
     except ShortfallRequiredError as exc:

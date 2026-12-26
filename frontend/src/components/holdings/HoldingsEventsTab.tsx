@@ -97,6 +97,10 @@ export const HoldingsEventsTab: React.FC<{
                 <span className="font-semibold text-ink">
                   {evRow.nps_scheme_change
                     ? "Delete the whole NPS scheme change (all its rows)?"
+                    : evRow.event_type === "RSU_VEST" &&
+                      evRow.rsu_vest_key &&
+                      filteredEvents.some((other) => other.linked_vest_key === evRow.rsu_vest_key)
+                    ? "Delete this RSU vest and its linked cover sales?"
                     : "Delete this transaction?"}
                 </span>
                 <Button

@@ -15,6 +15,7 @@ export const EventEditFields: React.FC<{
   isStatementOpening: boolean;
   gridClassName: string;
   taxableCorpusFieldClassName?: string;
+  rsuVestOptions?: Array<{ key: string; label: string }>;
 }> = ({
   kind,
   currency = "INR",
@@ -24,6 +25,7 @@ export const EventEditFields: React.FC<{
   isStatementOpening,
   gridClassName,
   taxableCorpusFieldClassName,
+  rsuVestOptions = [],
 }) => {
   const cleanCurrency = (currency || "INR").toUpperCase();
   const sym = currencySymbol(cleanCurrency);
@@ -141,6 +143,63 @@ export const EventEditFields: React.FC<{
               />
             </Field>
           </>
+        )}
+      {draft.event_type === "RSU_VEST" && (
+        <>
+          <Field label="Employer rupee value / share (₹)">
+            <Input
+              size="sm"
+              type="text"
+              inputMode="decimal"
+              placeholder="Optional (for tax)"
+              value={draft.employer_tax_inr_per_share ?? ""}
+              onChange={(e) =>
+                setDraft({ ...draft, employer_tax_inr_per_share: e.target.value })
+              }
+            />
+          </Field>
+          {(draft.vested_shares || draft.withheld_shares) && (
+            <>
+              <Field label="Vested shares">
+                <Input
+                  size="sm"
+                  type="text"
+                  inputMode="decimal"
+                  value={draft.vested_shares ?? ""}
+                  onChange={(e) => setDraft({ ...draft, vested_shares: e.target.value })}
+                />
+              </Field>
+              <Field label="Withheld shares">
+                <Input
+                  size="sm"
+                  type="text"
+                  inputMode="decimal"
+                  value={draft.withheld_shares ?? ""}
+                  onChange={(e) => setDraft({ ...draft, withheld_shares: e.target.value })}
+                />
+              </Field>
+            </>
+          )}
+        </>
+      )}
+      {draft.event_type === "SELL" &&
+        (rsuVestOptions.length > 0 || Boolean(draft.linked_vest_key)) && (
+          <Field label="Linked RSU vest (cover sale)" className="col-span-2">
+            <Select
+              label="Linked RSU vest (cover sale)"
+              size="sm"
+              value={draft.linked_vest_key ?? ""}
+              onValueChange={(v) => setDraft({ ...draft, linked_vest_key: v })}
+              options={[
+                { value: "", label: "None (use FIFO)" },
+                ...rsuVestOptions.map((o) => ({ value: o.key, label: o.label })),
+                ...(draft.linked_vest_key &&
+                !rsuVestOptions.some((o) => o.key === draft.linked_vest_key)
+                  ? [{ value: draft.linked_vest_key, label: draft.linked_vest_key }]
+                  : []),
+              ]}
+            />
+          </Field>
         )}
       {kind === "epf" && draft.event_type === "CONTRIBUTION" && (
         <>

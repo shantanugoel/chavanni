@@ -1978,6 +1978,34 @@ def create_ext_read_service(
                         if raw_detail.get("dividend_tax_country")
                         else None
                     ),
+                    "rsu_vest_key": (
+                        str(raw_detail.get("rsu_vest_key"))
+                        if raw_detail.get("rsu_vest_key")
+                        else None
+                    ),
+                    "linked_vest_key": (
+                        str(raw_detail.get("linked_vest_key"))
+                        if raw_detail.get("linked_vest_key")
+                        else None
+                    ),
+                    "vested_shares": _exact_detail_amount(raw_detail, "vested_shares"),
+                    "withheld_shares": _exact_detail_amount(raw_detail, "withheld_shares"),
+                    "salary_tax_withheld": _exact_detail_amount(
+                        raw_detail, "salary_tax_withheld"
+                    ),
+                    "employer_tax_inr_per_share": _exact_detail_amount(
+                        raw_detail, "employer_tax_inr_per_share"
+                    ),
+                    "grant_number": (
+                        str(raw_detail.get("grant_number"))
+                        if raw_detail.get("grant_number")
+                        else None
+                    ),
+                    "vest_date": (
+                        str(raw_detail.get("vest_date"))
+                        if raw_detail.get("vest_date")
+                        else None
+                    ),
                     "nps_charge": bool(raw_detail.get("nps_charge")),
                     "nps_scheme_change": nps_sc,
                     "nps_change_id": (

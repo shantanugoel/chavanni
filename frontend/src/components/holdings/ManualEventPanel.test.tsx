@@ -819,3 +819,67 @@ describe("ManualEventPanel foreign currency and dividend fields", () => {
     }
   });
 });
+
+describe("ManualEventPanel RSU vest form", () => {
+  it("submits net-share withheld and sell-to-cover USD RSU vests without JS-computed amount", async () => {
+    const onAddManualEvent = vi.fn(async () => ({}));
+    render(
+      <ManualEventPanel
+        open
+        pans={pans}
+        accounts={[]}
+        onClose={vi.fn()}
+        onAddManualEvent={onAddManualEvent}
+      />
+    );
+    fireEvent.change(screen.getByLabelText("Event type"), { target: { value: "RSU_VEST" } });
+    fireEvent.change(screen.getByLabelText("Currency"), { target: { value: "USD" } });
+    fireEvent.change(screen.getByLabelText("Instrument name"), { target: { value: "Acme Corp" } });
+    fireEvent.change(screen.getByLabelText("Shares vested"), { target: { value: "40" } });
+    fireEvent.change(screen.getByLabelText("Market value per share ($)"), {
+      target: { value: "100.00" },
+    });
+    fireEvent.change(screen.getByLabelText(/Employer rupee value/), {
+      target: { value: "8500.00" },
+    });
+    fireEvent.change(screen.getByLabelText("Tax at vest"), { target: { value: "withheld" } });
+    fireEvent.change(screen.getByLabelText("Shares withheld for tax"), {
+      target: { value: "14" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Save transaction" }));
+    await waitFor(() => expect(onAddManualEvent).toHaveBeenCalledTimes(1));
+    const withheldPayload = (
+      onAddManualEvent.mock.calls[0] as unknown as [Record<string, unknown>]
+    )[0];
+    expect(withheldPayload.event_type).toBe("RSU_VEST");
+    expect(withheldPayload.currency).toBe("USD");
+    expect(withheldPayload.vested_shares).toBe("40");
+    expect(withheldPayload.withheld_shares).toBe("14");
+    expect(withheldPayload.employer_tax_inr_per_share).toBe("8500.00");
+    expect(withheldPayload.amount).toBeUndefined();
+    expect(withheldPayload.quantity).toBeUndefined();
+
+    // After save, RSU fields reset cleanly; fill out a sell-to-cover vest next
+    expect((screen.getByLabelText("Tax at vest") as HTMLSelectElement).value).toBe("none");
+    fireEvent.change(screen.getByLabelText("Instrument name"), { target: { value: "Acme Corp" } });
+    fireEvent.change(screen.getByLabelText("Shares vested"), { target: { value: "40" } });
+    fireEvent.change(screen.getByLabelText("Market value per share ($)"), {
+      target: { value: "100.00" },
+    });
+    fireEvent.change(screen.getByLabelText("Tax at vest"), { target: { value: "sell_to_cover" } });
+    fireEvent.change(screen.getByLabelText("Shares sold to cover"), { target: { value: "14" } });
+    fireEvent.change(screen.getByLabelText("Cover sale price ($)"), {
+      target: { value: "102.50" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Save transaction" }));
+    await waitFor(() => expect(onAddManualEvent).toHaveBeenCalledTimes(2));
+    const coverPayload = (
+      onAddManualEvent.mock.calls[1] as unknown as [Record<string, unknown>]
+    )[0];
+    expect(coverPayload.vested_shares).toBe("40");
+    expect(coverPayload.withheld_shares).toBeUndefined();
+    expect(coverPayload.cover_sale_shares).toBe("14");
+    expect(coverPayload.cover_sale_price).toBe("102.50");
+    expect(coverPayload.cover_sale_date).toBeTruthy();
+  });
+});

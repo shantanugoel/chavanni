@@ -1572,7 +1572,9 @@ def enqueue_transaction_change_set(
                     raise ReviewQueueError(f"Transaction #{eid} not found.")
             active_rows_by_id[eid] = row
 
-        # Freeze authorized NPS scheme-change sibling expansion metadata.
+        # Freeze authorized NPS scheme-change and RSU vest linked-deletion expansion metadata.
+        from chavanni.core.ledger.mutations import expanded_rsu_cover_sales_for_event
+
         frozen_nps_expansions: dict[str, dict[str, Any]] = {}
         for op in norm_ops:
             if op.get("op") != "transaction_delete":
@@ -1596,6 +1598,27 @@ def enqueue_transaction_change_set(
                     "change_id": cid,
                     "sibling_ids": sib_ids,
                 }
+            elif str(row["event_type"]) == "RSU_VEST":
+                vkey, covers = expanded_rsu_cover_sales_for_event(conn, eid)
+                if vkey and covers:
+                    cover_ids = sorted(int(c["id"]) for c in covers)
+                    if allowed_pans is not None:
+                        for c in covers:
+                            c_acc = conn.execute(
+                                "SELECT owner_pan FROM accounts WHERE id = ?",
+                                (int(c["account_id"]),),
+                            ).fetchone()
+                            c_owner = (
+                                str(c_acc["owner_pan"]).upper()
+                                if c_acc and c_acc["owner_pan"]
+                                else None
+                            )
+                            if c_owner is None or c_owner not in allowed_pans:
+                                raise ReviewQueueError(f"Transaction #{eid} not found.")
+                    frozen_nps_expansions[str(eid)] = {
+                        "change_id": f"rsu:{vkey}",
+                        "sibling_ids": cover_ids,
+                    }
 
         ops_fp = canonical_ops_fingerprint(norm_ops)
         for opt in options:

@@ -452,6 +452,16 @@ def _event_dto(ledger: Ledger, ev: LedgerEvent) -> RecentEventDto:
             withheld_str = format_event_decimal(Decimal(str(raw_withheld)), 2)
         except Exception:
             withheld_str = str(raw_withheld)
+
+    def _raw_money(key: str) -> str | None:
+        val = raw_detail.get(key)
+        if val in (None, ""):
+            return None
+        try:
+            return format_event_decimal(Decimal(str(val)), 2)
+        except Exception:
+            return str(val)
+
     return RecentEventDto(
         id=ev.id,
         trade_date=ev.trade_date.isoformat(),
@@ -477,6 +487,28 @@ def _event_dto(ledger: Ledger, ev: LedgerEvent) -> RecentEventDto:
             if raw_detail.get("dividend_tax_country")
             else None
         ),
+        rsu_vest_key=(
+            str(raw_detail["rsu_vest_key"]) if raw_detail.get("rsu_vest_key") else None
+        ),
+        linked_vest_key=(
+            str(raw_detail["linked_vest_key"]) if raw_detail.get("linked_vest_key") else None
+        ),
+        vested_shares=(
+            str(raw_detail["vested_shares"])
+            if raw_detail.get("vested_shares") not in (None, "")
+            else None
+        ),
+        withheld_shares=(
+            str(raw_detail["withheld_shares"])
+            if raw_detail.get("withheld_shares") not in (None, "")
+            else None
+        ),
+        salary_tax_withheld=_raw_money("salary_tax_withheld"),
+        employer_tax_inr_per_share=_raw_money("employer_tax_inr_per_share"),
+        grant_number=(
+            str(raw_detail["grant_number"]) if raw_detail.get("grant_number") else None
+        ),
+        vest_date=(str(raw_detail["vest_date"]) if raw_detail.get("vest_date") else None),
         source_kind=ev.source_kind,
         **_event_quality(ledger, ev),
         **_statement_fields(ev),
@@ -762,10 +794,15 @@ def _sold_out_holding(
     sales: list[UnmatchedSale],
     *,
     pan: str | None = None,
-    quality_note: str | None = UNMATCHED_SALE_NOTE,
+    quality_note: str | None = None,
     left_out_reasons: tuple[str, ...] = (),
 ) -> HoldingSummary:
     """Summary for the detail panel of an instrument that is fully sold out (no open units)."""
+    effective_note = (
+        quality_note
+        if quality_note is not None
+        else (sales[0].cause if sales else UNMATCHED_SALE_NOTE)
+    )
     inst = ledger.instruments[instrument_id]
     sold_out_class = scheme_class_on(ledger, instrument_id, ledger.as_of)
     if sales:
@@ -824,7 +861,7 @@ def _sold_out_holding(
         cost_known=True,
         acquired_known=True,
         cost_unknown_units=ZERO,
-        quality_note=quality_note,
+        quality_note=effective_note,
         unmatched_sales=tuple(sales),
         xirr_left_out_reasons=left_out_reasons,
     )

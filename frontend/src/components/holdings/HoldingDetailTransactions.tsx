@@ -152,7 +152,21 @@ export const HoldingDetailTransactions: React.FC<{
                           {ev.trade_date}
                         </td>
                         <td className="text-xs sm:text-xs">
-                          <span className="break-words">{isFdSnapshot(ev) ? "Bank balance" : eventTypeLabel(ev.event_type)}</span>
+                          <span className="break-words">
+                            {isFdSnapshot(ev) ? "Bank balance" : eventTypeLabel(ev.event_type)}
+                          </span>
+                          {ev.linked_vest_key && (
+                            <span className="ml-1 inline-block rounded px-1 py-0.5 text-2xs font-medium bg-surface-sunken text-ink-muted border border-rule">
+                              Cover sale
+                            </span>
+                          )}
+                          {ev.event_type === "RSU_VEST" &&
+                            ev.withheld_shares &&
+                            Number(ev.withheld_shares) > 0 && (
+                              <span className="ml-1 text-2xs text-ink-muted">
+                                ({ev.withheld_shares} withheld)
+                              </span>
+                            )}
                           <span className="block text-2xs text-ink-muted [overflow-wrap:anywhere]">
                             {accountNameWithOwner(ev.account_label, ev.owner_pan)}
                           </span>
@@ -257,6 +271,12 @@ export const HoldingDetailTransactions: React.FC<{
                               <span className="font-semibold text-ink">
                                 {ev.nps_scheme_change
                                   ? "Delete the whole NPS scheme change (all its rows)?"
+                                  : ev.event_type === "RSU_VEST" &&
+                                    ev.rsu_vest_key &&
+                                    detail.events.some(
+                                      (other) => other.linked_vest_key === ev.rsu_vest_key
+                                    )
+                                  ? "Delete this RSU vest and its linked cover sales?"
                                   : "Delete this transaction?"}
                               </span>
                               <Button
