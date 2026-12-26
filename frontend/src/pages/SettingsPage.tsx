@@ -46,6 +46,8 @@ export interface SettingsPageProps {
   onChangeSubTab?: (tab: SettingsSubTab) => void;
   /** Scroll to and focus one account's link choice when arriving from Quality. */
   initialAccountId?: number | null;
+  /** The date of a missing exchange rate to enter when arriving from Quality. */
+  initialFxDate?: string | null;
   /** Focus the fund folio selector for this mutual fund when arriving from Quality. */
   initialInstrumentId?: number | null;
   onUpdatePreferences: (
@@ -101,6 +103,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   initialSubTab,
   onChangeSubTab,
   initialAccountId,
+  initialFxDate = null,
   initialInstrumentId,
   summary,
   mcpTokens,
@@ -399,6 +402,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
       {subTab === "system" && (
         <SettingsSystemTab
           summary={summary}
+          fxDate={initialFxDate}
           sampleMode={dataMode === "sample"}
           launchMode={launchMode}
           prefDraft={prefDraft}

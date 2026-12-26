@@ -126,6 +126,7 @@ export const TaxPage: React.FC<TaxPageProps> = ({
 
   const unknownFigures = new Set(gains?.unknown_figures ?? []);
   const figureUnknown = (key: string) => unknownFigures.has(key);
+  const foreignInSlab = Boolean(gains?.slab_includes_foreign);
   const limitNum = Number(gains?.ltcg_112a_exemption_limit || 0);
   const usedNum = Number(gains?.ltcg_112a_exemption_used || 0);
   const pctUsed = limitNum > 0 ? Math.min(100, (usedNum / limitNum) * 100) : 0;
@@ -442,8 +443,18 @@ export const TaxPage: React.FC<TaxPageProps> = ({
 
           <Card className="p-4 space-y-1 min-w-0">
             <div className="text-xs label-case tracking-wider font-semibold text-ink-muted flex items-center gap-1 flex-wrap min-w-0">
-              <span>{taxLabels?.debt_50aa_label ?? "Debt / specified funds (Slab)"}</span>
-              <InfoTip term="SEC_50AA" explanation={taxLabels?.debt_50aa_note} />
+              <span>
+                {taxLabels?.debt_50aa_label ?? "Debt / specified funds (Slab)"}
+                {foreignInSlab && " and short-term foreign shares"}
+              </span>
+              <InfoTip
+                term="SEC_50AA"
+                explanation={
+                  taxLabels && foreignInSlab
+                    ? `${taxLabels.debt_50aa_note} Foreign shares held for 24 months or less are also taxed at your slab rate.`
+                    : taxLabels?.debt_50aa_note
+                }
+              />
             </div>
             <div className="text-xl font-semibold flex flex-wrap items-center gap-1.5">
               <Money
@@ -454,7 +465,7 @@ export const TaxPage: React.FC<TaxPageProps> = ({
               />
               <QualityBadge
                 quality={gains.gains_quality}
-                subject="Debt / 50AA gains"
+                subject={foreignInSlab ? "Gains taxed at slab rates" : "Debt / 50AA gains"}
                 compact
               />
             </div>

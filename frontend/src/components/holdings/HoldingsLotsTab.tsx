@@ -83,7 +83,11 @@ export const HoldingsLotsTab: React.FC<{
         accessorFn: (r) => r.holding_days ?? -1,
         header: "Term",
         cell: ({ row }) =>
-          row.original.term_status === null ? (
+          row.original.term_unknown_reason ? (
+            <span className="block text-xs text-ink-muted max-w-[14rem] whitespace-normal">
+              Unknown. {row.original.term_unknown_reason}
+            </span>
+          ) : row.original.term_status === null ? (
             <span
               className="text-xs text-ink-muted"
               title={row.original.rule_note ? "Needs a price and a known cost" : "Needs the purchase date"}

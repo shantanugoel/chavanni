@@ -27,6 +27,7 @@ from chavanni.core.ledger.quality import (
     make_reason,
     residency_reason,
 )
+from chavanni.core.pans import pan_id_for
 from chavanni.core.tax.foreign import (
     NO_FOREIGN_TAX_CREDIT_NOTE,
     ForeignDividend,
@@ -467,7 +468,11 @@ def _compute_income(
                     )
                 )
             if ev.event_type == "DIVIDEND" and acc.owner_pan and residency is None:
-                ev_reasons.append(residency_reason(fy))
+                ev_reasons.append(
+                    residency_reason(
+                        fy, pan=acc.owner_pan, pan_id=pan_id_for(ledger, acc.owner_pan)
+                    )
+                )
             if ev_fx_missing is not None and amount_request is None:
                 ev_reasons.append(fx_missing_reason(ev_raw_ccy, ev_fx_missing))
             report_reasons.extend(ev_reasons)

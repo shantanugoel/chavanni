@@ -31,6 +31,7 @@ const STALENESS_DEFAULTS: Record<string, string> = {
 
 export const SettingsSystemTab: React.FC<{
   summary: SettingsSummaryResponse | null;
+  fxDate?: string | null;
   sampleMode?: boolean;
   launchMode?: "start" | "web";
   prefDraft: Record<string, string>;
@@ -50,6 +51,7 @@ export const SettingsSystemTab: React.FC<{
   setStatusMsg: React.Dispatch<React.SetStateAction<string | null>>;
 }> = ({
   summary,
+  fxDate = null,
   sampleMode = false,
   launchMode = "web",
   prefDraft,
@@ -491,7 +493,10 @@ export const SettingsSystemTab: React.FC<{
           <DiagnosticsCard />
           <BrokerRecipesCard onMessage={(m) => { setErrMsg(null); setStatusMsg(m); }} />
           <SavedColumnMappingsCard onMessage={(m) => { setErrMsg(null); setStatusMsg(m); }} />
-          <ExchangeRatesCard onMessage={(m) => { setErrMsg(null); setStatusMsg(m); }} />
+          <ExchangeRatesCard
+            askedDate={fxDate}
+            onMessage={(m) => { setErrMsg(null); setStatusMsg(m); }}
+          />
 
           <Card className="p-5 space-y-3">
             <div>

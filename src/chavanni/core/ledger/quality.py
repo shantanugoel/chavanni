@@ -29,6 +29,7 @@ from chavanni.core.config import DEFAULT_STALENESS_DAYS
 from chavanni.core.ledger.cash import CASH_LEDGER_KINDS, FIXED_DEPOSIT_KIND
 from chavanni.core.ledger.fmv_2018 import unverified_rule_note
 from chavanni.core.number_format import format_inr, format_units
+from chavanni.core.secrets import mask_pan
 
 if TYPE_CHECKING:
     from chavanni.core.ledger.models import MatchedMove
@@ -315,6 +316,10 @@ TRANSFER_NOTE = "Units transferred in: the statement does not say what they cost
 MERGER_NOTE = "Fund merger units: the outgoing scheme could not be linked, so the cost and purchase date are unknown."
 UNMATCHED_SALE_NOTE = (
     "No earlier purchase on record — an earlier statement may be missing."
+)
+UNMATCHED_FOREIGN_SALE_NOTE = (
+    "No earlier purchase on record — an earlier statement may be missing, or a split may not be "
+    "recorded."
 )
 
 # Why an instrument is left out of XIRR (and, for the disposal reasons, TWR), in the words shown to
@@ -1395,6 +1400,9 @@ def merge_reasons(reasons: Collection[QualityReason]) -> tuple[QualityReason, ..
         value = None if any(v is None for v in values) else sum(values, _ZERO)  # type: ignore[arg-type]
         details = {r.detail.strip() for r in rs if r.detail and r.detail.strip()}
         detail = next(iter(details)) if len(details) == 1 else None
+        if code == RESIDENCY_NOT_KNOWN:
+            # Each person and year has its own answer, so a total names all of them.
+            detail = " ".join(dict.fromkeys(r.detail for r in rs if r.detail)) or None
         links = [(r.link_path, r.link_label) for r in rs if r.link_path]
         link_path, link_label = links[0] if links else (None, None)
         if links and code in _FIX_IN_HOLDING and len({r.link_path for r in rs}) > 1:
@@ -2140,13 +2148,25 @@ def _nps_change_cause_reason(ledger, ev, mv, replay=None) -> QualityReason | Non
     )
 
 
+def _unmatched_detail(note: str) -> str:
+    """The note for a short sale, without what the reason's own explanation already says."""
+    return "A split may also not be recorded." if note == UNMATCHED_FOREIGN_SALE_NOTE else note
+
+
 def fx_missing_link(missing_date: date) -> str:
     return f"/settings?tab=system&fx_date={missing_date.isoformat()}"
 
 
-def residency_reason(fy: str, *, value: Decimal | None = None) -> QualityReason:
-    """The unanswered residency question of one tax year, linked to that year's Tax page."""
-    return make_reason(RESIDENCY_NOT_KNOWN, value=value, link_path=f"/tax?fy={fy}")
+def residency_reason(
+    fy: str, *, pan: str | None, pan_id: str | None, value: Decimal | None = None
+) -> QualityReason:
+    """One person's unanswered residency question for one tax year, linked to their Tax page."""
+    return make_reason(
+        RESIDENCY_NOT_KNOWN,
+        value=value,
+        detail=f"Not answered for {mask_pan(pan)} in FY {fy}." if pan else None,
+        link_path=f"/tax?fy={fy}" + (f"&pan_id={pan_id}" if pan_id else ""),
+    )
 
 
 def fx_missing_reason(
@@ -2311,7 +2331,7 @@ def event_quality(ledger, ev, *, pan_id: str | None = None, replay=None) -> Qual
             else award_sale_request(ledger, replay, ev)
         )
         if note is not None:
-            reasons.append(make_reason(UNMATCHED_DISPOSAL, detail=note))
+            reasons.append(make_reason(UNMATCHED_DISPOSAL, detail=_unmatched_detail(note)))
     if ev.event_type == "DIVIDEND" and inst is not None and inst.currency != "INR":
         from chavanni.core.ledger.reported_sales import unheld_dividend_request
 
@@ -2635,7 +2655,7 @@ def event_reason_breakdowns(
         if ud.instrument_id not in unmatched_notes:
             note = unmatched_sale_note(ledger, rep, ud)
             if note != UNMATCHED_SALE_NOTE:
-                unmatched_notes[ud.instrument_id] = note
+                unmatched_notes[ud.instrument_id] = _unmatched_detail(note)
     out: dict[int, dict[str, QualityReason]] = {}
     for inst_id, codes in left.reasons.items():
         code_set = set(codes)
@@ -3330,7 +3350,9 @@ def realized_row_quality(
     )
 
 
-def incomplete_row_quality(row, *, pan_id: str | None = None) -> Quality:
+def incomplete_row_quality(
+    row, *, pan_id: str | None = None, pan: str | None = None
+) -> Quality:
     """Quality of one left-out sale: the gain cannot be given, so the state is unknown."""
     # The bonus-stripping note says why this sale matters to the bonus units; it goes with the
     # first reason, because a left-out sale has no figure for the rule to change.
@@ -3345,7 +3367,9 @@ def incomplete_row_quality(row, *, pan_id: str | None = None) -> Quality:
         (
             fx_missing_reason(fx_missing_ccy, fx_missing_d, value=row.sale_consideration)
             if code == FX_RATE_MISSING and fx_missing_d is not None
-            else residency_reason(indian_fy(row.sell_date), value=row.sale_consideration)
+            else residency_reason(
+                indian_fy(row.sell_date), pan=pan, pan_id=pan_id, value=row.sale_consideration
+            )
             if code == RESIDENCY_NOT_KNOWN
             else make_reason(
                 code,
@@ -3473,7 +3497,7 @@ def _sale_reason_rollup(
                 r.link_label,
             )
     for ir in report.incomplete_rows:
-        qir = incomplete_row_quality(ir, pan_id=pan_id)
+        qir = incomplete_row_quality(ir, pan_id=pan_id, pan=report.pan)
         sale_id = int(getattr(ir, "sell_event_id", id(ir)))
         if NPS_TAX_UNSUPPORTED not in ir.reasons:  # as in the report's excluded_sales_count
             items.append(

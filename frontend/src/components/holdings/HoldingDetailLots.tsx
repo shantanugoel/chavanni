@@ -90,6 +90,10 @@ export const HoldingDetailLots: React.FC<{
                             <Badge mono tone={l.term_status === "LTCG" ? "gain" : "neutral"}>
                               {l.term_status}
                             </Badge>
+                          ) : l.term_unknown_reason ? (
+                            <span className="text-xs text-ink-muted">
+                              Unknown. {l.term_unknown_reason}
+                            </span>
                           ) : (
                             <span
                               className="text-xs text-ink-muted"

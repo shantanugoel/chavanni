@@ -426,7 +426,7 @@ Applies to holdings recorded in a foreign currency. **Every foreign row is shown
 - **Unverified:** the payment date as the dividend's date, because the declaration date is not recorded; and split dates for foreign shares.
 - **Not checked:** Rule 26 (1962) for the employer's own salary conversion, foreign splits, and foreign depositary receipts (ADR or GDR), which are treated as company shares.
 
-App: rates come from `core/fx.py`, which goes back at most seven days when SBI published none; a missing rate leaves the sale or dividend out and names the date. `core/tax/foreign.py` decides what is worked out and works out the other method; it reads the ledger at month-end rates, while holdings and returns keep trade-date rates. The tax pack adds `foreign_sales.csv` and `foreign_dividends.csv` when the year has any. An employer value well below the price paid is questioned, because the discount alone is not the cost.
+App: rates come from `core/fx.py`, which goes back at most seven days when SBI published none; a missing rate leaves the sale or dividend out and names the date. An open lot in **Holdings** shows the term a sale that day would get, or why it has none. `core/tax/foreign.py` decides what is worked out and works out the other method; it reads the ledger at month-end rates, while holdings and returns keep trade-date rates. The tax pack adds `foreign_sales.csv` and `foreign_dividends.csv` when the year has any. An employer value well below the price paid is questioned, because the discount alone is not the cost.
 
 <a id="schedule-fa-and-foreign-tax-worksheets"></a>
 ## Schedule FA and foreign tax worksheets

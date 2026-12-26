@@ -236,6 +236,30 @@ def test_each_lot_has_its_own_first_highest_closing_dividend_and_proceeds(book: 
     assert (sheet.year_over, sheet.year_confirmed) == (True, True)
 
 
+def test_a_highest_value_below_another_value_says_why_on_its_row(book: AssetBook) -> None:
+    inst = book.share("Example Inc")
+    book.prices(inst, "100", d0203="110")
+    book.rate("2024-01-15", "80")
+    book.rate("2025-02-03", "80")
+    book.rate("2025-12-31", "90")
+    book.add(inst, "BUY", "2024-01-15", "10", "90")
+    row = _only(book.assets())
+    # $1,100 x 80 is less than $1,000 x 90.
+    assert (row.highest.amount, row.closing.amount) == (D("88000.00"), D("90000.00"))
+    note = (
+        "The highest value is found in USD and converted at that day's rate, so a later rate can "
+        "make another value larger."
+    )
+    assert row.notes == (note,)
+    [listed] = _csv_rows(book.assets_pack(), "schedule_fa.csv")[:1]
+    assert note in listed.values()
+    shared = foreign_worksheets_payload(FY, book.assets(), None)
+    assert shared["assets"]["rows"][0]["notes"] == [note]
+
+    book.rate("2025-02-03", "90")
+    assert _only(book.assets()).notes == ()
+
+
 def test_units_before_a_split_are_not_valued_as_units_after_it(book: AssetBook) -> None:
     inst = book.share()
     book.add(inst, "BUY", "2023-03-15", "10", "100")

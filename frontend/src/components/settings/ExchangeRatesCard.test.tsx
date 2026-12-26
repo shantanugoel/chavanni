@@ -148,4 +148,16 @@ describe("ExchangeRatesCard (#328)", () => {
     fireEvent.click(screen.getByRole("button", { name: "Remove" }));
     await waitFor(() => expect(screen.queryByText("Manual rate overrides")).toBeNull());
   });
+
+  it("opens at the rate form with the asked date, ready for the rate", async () => {
+    mockApiJson.mockResolvedValue({
+      base: "USD", quote: "INR", feed_enabled: true, has_foreign_trades: true,
+      bundled_first_date: null, bundled_last_date: null, bundled_days: 0,
+      saved_sbi_days: 0, saved_sbi_last_date: null, lookup: null, manual_rates: [], recent_rates: [],
+    });
+    render(<ExchangeRatesCard askedDate="2018-05-15" />);
+    const rate = screen.getByLabelText("Manual USD to INR rate");
+    await waitFor(() => expect(document.activeElement).toBe(rate));
+    expect(screen.getByLabelText("Manual exchange rate date")).toHaveProperty("value", "2018-05-15");
+  });
 });

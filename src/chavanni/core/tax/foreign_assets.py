@@ -85,6 +85,10 @@ FUND_TABLE_NOTE = "The department doesn't say whether an ETF or fund belongs in 
 BONUS_NOTE = "Bonus shares have no price paid. Enter the first value by hand."
 CARRIED_NOTE = "These shares came from a merger or demerger. Enter the first value by hand."
 GIFT_NOTE = "Given away on {day}."
+HIGHEST_BELOW_NOTE = (
+    "The highest value is found in {currency} and converted at that day's rate, so a later rate can "
+    "make another value larger."
+)
 MERGER_STEPS = (
     "delete this row and the transfer in of the new shares, then record the merger under corporate "
     "actions on the holding."
@@ -985,6 +989,10 @@ class _Builder:
             notes.append(FUND_TABLE_NOTE)
         if lot.given_on is not None:
             notes.append(GIFT_NOTE.format(day=lot.given_on.isoformat()))
+        if highest.amount is not None and any(
+            other.amount is not None and highest.amount < other.amount for other in (first, closing)
+        ):
+            notes.append(HIGHEST_BELOW_NOTE.format(currency=normalize_currency(inst.currency)))
         prefix = (inst.isin or "")[:2].upper()
         return ForeignAssetRow(
             row_id="-".join(str(part) for part in lot.key),

@@ -13,6 +13,7 @@ from datetime import date
 from decimal import Decimal, InvalidOperation
 from typing import TYPE_CHECKING
 
+from chavanni.core.clock import indian_fy
 from chavanni.core.fx import FxRateLookup, previous_month_end
 from chavanni.core.ledger.engine import fy_bounds
 from chavanni.core.ledger.models import (
@@ -22,6 +23,7 @@ from chavanni.core.ledger.models import (
     Instrument,
     Ledger,
     LedgerEvent,
+    OpenLot,
     ReplayResult,
     normalize_currency,
 )
@@ -227,6 +229,25 @@ def foreign_sale_by_hand(
         )
         return CUSTOM_ASSET_TAX_UNSUPPORTED, note, FOREIGN_BY_HAND_RULE_ID
     return None
+
+
+def foreign_lot_by_hand(ledger: Ledger, lot: OpenLot, on_date: date) -> str | None:
+    """Why an open foreign lot has no term if sold on this day, by the rule for sales, else None."""
+    by_hand = foreign_sale_by_hand(
+        ledger,
+        ledger.instruments[lot.instrument_id],
+        pan=lot.owner_pan or "",
+        fy=(fy := indian_fy(on_date)),
+        sell_date=on_date,
+    )
+    if by_hand is None:
+        return None
+    code, note, _rule_id = by_hand
+    if code == FOREIGN_KIND_NOT_KNOWN:
+        return "Company share or fund? Answer in its Holdings panel."
+    if code == RESIDENCY_NOT_KNOWN:
+        return f"Answer the residency question for FY {fy} on the Tax page."
+    return f"{note.partition(';')[0]}."
 
 
 def employer_value_request(currency: str, rate_date: date | None) -> str:

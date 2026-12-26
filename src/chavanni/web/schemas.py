@@ -1259,6 +1259,11 @@ class LotDto(BaseModel):
         description="Set when the term rests on a reading marked not verified (a split lot, an SGB), or "
         "says why a split lot's term is unknown.",
     )
+    term_unknown_reason: str | None = Field(
+        default=None,
+        exclude_if=lambda value: value is None,
+        description="Why a foreign lot has no term, and what to answer, where that is known.",
+    )
     market_value: str | None
     unrealized_gain: str | None
     recorded_on: str | None = Field(
@@ -2164,6 +2169,11 @@ class GainsResponse(BaseModel):
     )
     other_method: OtherMethodDto | None = Field(
         default=None, exclude_if=lambda value: value is None
+    )
+    slab_includes_foreign: bool = Field(
+        default=False,
+        exclude_if=lambda value: not value,
+        description="True when stcg_slab_gain counts short-term gains on foreign shares.",
     )
     rows: list[RealizedGainRowDto]
     incomplete_rows: list[IncompleteGainRowDto] = Field(

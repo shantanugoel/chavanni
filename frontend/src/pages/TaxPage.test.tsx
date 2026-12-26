@@ -161,6 +161,15 @@ describe("TaxPage foreign shares and dividends", () => {
     expect(screen.queryByRole("region", { name: "Foreign shares and dividends" })).toBeNull();
   });
 
+  it("names foreign shares on the slab tile only when its figure counts them", () => {
+    const tile = "Debt / specified funds (Slab)";
+    const { unmount } = renderPage(false);
+    expect(screen.getByText(tile)).toBeTruthy();
+    unmount();
+    renderPage(false, undefined, { slab_includes_foreign: true });
+    expect(screen.getByText(`${tile} and short-term foreign shares`)).toBeTruthy();
+  });
+
   it("saves the residency answer and keeps a refused answer's reason on screen", async () => {
     const save = vi.fn().mockRejectedValueOnce(new Error("Could not reach Chavanni."));
     save.mockResolvedValue(undefined);

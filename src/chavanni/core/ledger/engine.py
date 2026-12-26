@@ -10178,9 +10178,12 @@ def open_lot_tax_context(
     Used by Holdings, Lots, MCP, tax harvesting and the data-quality model so a lot's tax reading
     and quality reason are the same everywhere (#17, #68, #21).
     """
+    from chavanni.core.tax.foreign import foreign_lot_by_hand, is_foreign_currency
     from chavanni.core.tax.fund_class import GUESSED_NOTE
     from chavanni.core.tax.rules import (
+        classify_foreign_share,
         guessed_term_unknown_note,
+        lot_is_gain,
         open_lot_term,
         split_term_unknown_note,
     )
@@ -10193,11 +10196,24 @@ def open_lot_tax_context(
         from chavanni.core.nps import NPS_TAX_NOTE
 
         return None, NPS_TAX_NOTE, cls
+    mv = lot.remaining_units * price if price is not None else None
+    cost = lot.cost_with_fees if lot.cost_known else None
+    if is_foreign_currency(inst):
+        if not lot.acquired_known or foreign_lot_by_hand(ledger, lot, day) is not None:
+            return None, None, cls
+        if lot.split_date is not None and (mv is None or cost is None):
+            return None, split_term_unknown_note(lot.split_date), cls
+        foreign = classify_foreign_share(
+            acq_date=lot.acq_date,
+            sell_date=day,
+            # Only a split lot's term depends on this.
+            gain=mv is not None and cost is not None and lot_is_gain(sale=mv, sell_costs=ZERO, cost=cost),
+            split_date=lot.split_date,
+        )
+        return foreign, foreign.not_verified_note, cls
     if instrument_requires_manual_tax(inst):
         # The app has no tax rule for custom assets, bonds or shares with unknown/non-Indian listing.
         return None, None, cls
-    mv = lot.remaining_units * price if price is not None else None
-    cost = lot.cost_with_fees if lot.cost_known else None
     decision = (
         open_lot_term(
             kind=inst.effective_kind,

@@ -74,6 +74,7 @@ from chavanni.core.ledger.quality import (
     PARTIAL_DISCLOSURE,
     PURCHASE_DATE_UNKNOWN,
     REASON_ORDER,
+    RESIDENCY_NOT_KNOWN,
     SALE_NOT_RECORDED,
     SALE_PRICE_UNKNOWN,
     UNKNOWN_CLASS,
@@ -1790,6 +1791,13 @@ def build_data_health(
             data["link_label"] = reason.link_label
         if not data["detail"] and reason.detail:
             data["detail"] = reason.detail
+        elif (
+            reason.code == RESIDENCY_NOT_KNOWN
+            and reason.detail
+            and reason.detail not in data["detail"]
+        ):
+            # Each person and year has its own answer.
+            data["detail"] = f"{data['detail']} {reason.detail}"
         if source == "sale":
             data["sales"].setdefault(ref, []).append(reason.value)
         elif source == "event":
@@ -1914,7 +1922,9 @@ def build_data_health(
                     qrow = (
                         realized_row_quality(ledger, row, pan_id=tax_person)
                         if is_realized
-                        else incomplete_row_quality(row, pan_id=tax_person)
+                        else incomplete_row_quality(
+                            row, pan_id=_pan_id_for(ledger, target_pan), pan=target_pan
+                        )
                     )
                     person_key = holding_person_by_inst.get(row.instrument_id, tax_person)
                     for reason in qrow.reasons:
@@ -2100,7 +2110,8 @@ def build_data_health(
             link_path = _link(
                 override_path or spec.link_path,
                 pan_id=pan_id,
-                instrument_id=inst_id,
+                # The residency question is about a person, so its link opens no holding.
+                instrument_id=None if code == RESIDENCY_NOT_KNOWN else inst_id,
             )
             link_label = (override_label or spec.link_label) if link_path else None
             category = str(bucket_data["category"])

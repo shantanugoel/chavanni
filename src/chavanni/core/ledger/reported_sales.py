@@ -992,7 +992,7 @@ def unmatched_sale_note(ledger: Ledger, replay: ReplayResult, short: UnmatchedDi
         return unmatched_cause_note(short.unmatched_reason)
     sale = next((ev for ev in ledger.events if ev.id == short.event_id), None)
     request = award_sale_request(ledger, replay, sale) if sale is not None else None
-    return request or unmatched_cause_note(short.unmatched_reason)
+    return request or unmatched_cause_note(short.unmatched_reason, foreign=True)
 
 
 def _short_sale(
