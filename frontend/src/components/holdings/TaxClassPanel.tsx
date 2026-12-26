@@ -10,7 +10,7 @@ type Preview = components["schemas"]["ClassPreviewResponse"];
 type Choice = components["schemas"]["TaxClassChoiceRequest"];
 type PanDto = components["schemas"]["PanDto"];
 
-export const CLASS_LABELS: Record<string, string> = {
+const CLASS_LABELS: Record<string, string> = {
   equity_oriented: "Equity-oriented fund",
   specified_mf: "Specified fund (s.50AA / s.76)",
   other: "Other fund",

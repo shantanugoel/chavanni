@@ -99,7 +99,7 @@ function emptyForm(pan: string): ManualFormState {
   };
 }
 
-export interface ManualEntryResult {
+interface ManualEntryResult {
   account_label?: string | null;
   account_external_id?: string | null;
 }

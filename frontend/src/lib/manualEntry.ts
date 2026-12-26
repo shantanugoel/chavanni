@@ -2,7 +2,7 @@
 
 import { isBalanceAsset } from "./manualAccounts.ts";
 
-export const CATALOG_SEARCH_KINDS = ["equity", "etf", "mutual_fund", "sgb"] as const;
+const CATALOG_SEARCH_KINDS = ["equity", "etf", "mutual_fund", "sgb"] as const;
 export const INR_ONLY_KINDS = new Set(["epf", "ppf", "nps", "fixed_deposit", "sgb"]);
 
 export function currencySymbol(currency?: string | null): string {
@@ -55,7 +55,7 @@ export function manualPanelTitle(duplicate: boolean): string {
   return duplicate ? "Duplicate transaction" : "Add manual transaction or asset";
 }
 
-export type ManualAmountMode = "units" | "amount" | "custom_valuation";
+type ManualAmountMode = "units" | "amount" | "custom_valuation";
 
 export interface ManualFieldPlan {
   mode: ManualAmountMode;

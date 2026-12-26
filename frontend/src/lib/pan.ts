@@ -6,7 +6,7 @@
  */
 
 const PAN_ANYWHERE = /[A-Za-z]{5}[0-9]{4}[A-Za-z]/g;
-const PAN_EXACT = /^[A-Z]{5}[0-9]{4}[A-Z]$/;
+export const PAN_PATTERN = /^[A-Z]{5}[0-9]{4}[A-Z]$/;
 let knownPans: string[] = [];
 
 /** Remember the family's PANs so file names mask them however they are spelled. */
@@ -15,7 +15,7 @@ export function setKnownPans(pans: Array<string | null | undefined>): void {
     new Set(
       pans
         .map((p) => (p || "").trim().toUpperCase())
-        .filter((p) => PAN_EXACT.test(p))
+        .filter((p) => PAN_PATTERN.test(p))
     )
   );
 }

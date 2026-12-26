@@ -3,7 +3,7 @@
  * PANs are from the repo's made-up sample allow-list.
  */
 
-export const STCG_111A_RATE_FY_2025_26 = 0.2;
+const STCG_111A_RATE_FY_2025_26 = 0.2;
 
 export const HOLDING = {
   account: "E2E-DEMAT",

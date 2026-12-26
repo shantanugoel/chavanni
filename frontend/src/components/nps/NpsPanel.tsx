@@ -10,7 +10,7 @@ import { NpsSchemeChangeForm } from "./NpsSchemeChangeForm";
 import { NpsSummary } from "./NpsSummary";
 import type { MetaResponse, NpsSummaryResponse } from "./npsShared";
 
-export interface NpsPanelProps {
+interface NpsPanelProps {
   privacy: boolean;
   selectedPan?: string;
   onChanged?: () => Promise<void> | void;

@@ -7,21 +7,9 @@ import type { BatchItem, DiffFilter } from "../../lib/inbox";
 import { UnknownFileGuidance } from "./UnknownFileGuidance";
 import { ColumnMappingPanel } from "./ColumnMappingPanel";
 import { Badge, Button, Callout, SegmentedControl, Select } from "../ui";
-import type { Tone } from "../ui";
+import { recipeStatusLabel, recipeStatusTone } from "../../lib/recipeStatus";
 import { formatUnits } from "../../lib/units";
 import { eventTypeLabel } from "../../lib/labels";
-
-function recipeStatusLabel(status: string): string {
-  if (status === "confirmed") return "Confirmed";
-  if (status === "community") return "Community";
-  return "Unverified";
-}
-
-function recipeStatusTone(status: string): Tone {
-  if (status === "confirmed") return "gain";
-  if (status === "unverified") return "warning";
-  return "neutral";
-}
 
 export const InboxPreviewItem: React.FC<{
   item: BatchItem;

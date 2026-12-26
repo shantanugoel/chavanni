@@ -3,19 +3,7 @@ import { Trash2, Upload } from "../ui/icons";
 import { apiJson } from "../../lib/api";
 import type { BrokerRecipeDto } from "../../lib/inbox";
 import { Badge, Button, Card, ConfirmDialog, Switch } from "../ui";
-import type { Tone } from "../ui";
-
-function statusLabel(status: string): string {
-  if (status === "confirmed") return "Confirmed";
-  if (status === "community") return "Community";
-  return "Unverified";
-}
-
-function statusTone(status: string): Tone {
-  if (status === "confirmed") return "gain";
-  if (status === "unverified") return "warning";
-  return "neutral";
-}
+import { recipeStatusLabel, recipeStatusTone } from "../../lib/recipeStatus";
 
 /** Bundled and user-loaded broker recipes (issue #211). */
 export const BrokerRecipesCard: React.FC<{ onMessage?: (message: string) => void }> = ({
@@ -199,8 +187,8 @@ export const BrokerRecipesCard: React.FC<{ onMessage?: (message: string) => void
                     </div>
                   </td>
                   <td>
-                    <Badge tone={statusTone(recipe.status)}>
-                      {statusLabel(recipe.status)}
+                    <Badge tone={recipeStatusTone(recipe.status)}>
+                      {recipeStatusLabel(recipe.status)}
                     </Badge>
                   </td>
                   <td className="text-sm">

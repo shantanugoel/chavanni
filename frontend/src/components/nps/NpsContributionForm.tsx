@@ -3,7 +3,8 @@ import { apiJson } from "../../lib/api";
 import { accountNameWithOwner } from "../../lib/pan";
 import { makeSaveKey } from "../../lib/saveKey";
 import { Button, Field, Input, Select } from "../ui";
-import { todayIstDate, type NpsAccount } from "./npsShared";
+import { todayIst } from "../../lib/istDate";
+import { type NpsAccount } from "./npsShared";
 
 export interface NpsContributionFormProps {
   accounts: NpsAccount[];
@@ -17,7 +18,7 @@ const emptyContribution = () => ({
   pension_fund_manager: "",
   asset_class: "",
   name: "",
-  trade_date: todayIstDate(),
+  trade_date: todayIst(),
   quantity: "",
   price: "",
   amount: "",

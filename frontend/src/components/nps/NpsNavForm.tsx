@@ -1,7 +1,8 @@
 import React, { useEffect, useState } from "react";
 import { apiJson } from "../../lib/api";
 import { Button, Field, Input, NativeSelect } from "../ui";
-import { todayIstDate, type NpsHolding } from "./npsShared";
+import { todayIst } from "../../lib/istDate";
+import { type NpsHolding } from "./npsShared";
 
 export interface NpsNavFormProps {
   holdings: NpsHolding[];
@@ -12,7 +13,7 @@ export interface NpsNavFormProps {
 export const NpsNavForm: React.FC<NpsNavFormProps> = ({ holdings, onSaved, onError }) => {
   const [form, setForm] = useState({
     instrument_id: "",
-    as_of: todayIstDate(),
+    as_of: todayIst(),
     price: "",
   });
   const [busy, setBusy] = useState(false);

@@ -34,7 +34,7 @@ const sizeClass: Record<ButtonSize, string> = {
   lg: "h-10 px-4 gap-2 text-md",
 };
 
-export const buttonBase =
+const buttonBase =
   "inline-flex items-center justify-center shrink-0 whitespace-nowrap select-none rounded-control font-semibold " +
   "motion-press " +
   "active:translate-y-px data-disabled:cursor-not-allowed data-disabled:opacity-50 " +

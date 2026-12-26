@@ -4,7 +4,7 @@ import { plainTaxNote } from "./tax.ts";
 
 /** Pure wording/privacy helpers for the one shared data-quality badge (issue #17). */
 
-export interface QualityReasonLike {
+interface QualityReasonLike {
   code?: string;
   label: string;
   note: string;

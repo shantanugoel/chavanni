@@ -4,9 +4,9 @@ import { accountNameWithOwner } from "../../lib/pan";
 import { makeSaveKey } from "../../lib/saveKey";
 import { ShortfallNotice } from "../common/ShortfallNotice";
 import { Button, Field, Input, Select, NativeSelect } from "../ui";
+import { todayIst } from "../../lib/istDate";
 import {
   accountsForHolding,
-  todayIstDate,
   type NpsAccount,
   type NpsHolding,
 } from "./npsShared";
@@ -33,7 +33,7 @@ export const NpsSchemeChangeForm: React.FC<NpsSchemeChangeFormProps> = ({
   const [form, setForm] = useState({
     account_id: "",
     from_instrument_id: "",
-    trade_date: todayIstDate(),
+    trade_date: todayIst(),
     units_out: "",
     units_in: "",
     to_scheme_code: "",

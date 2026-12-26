@@ -116,7 +116,6 @@ const EDIT_EVENT_TYPES = [
 export function editEventTypesForKind(
   kind: string | null | undefined,
   current: string,
-  baseTypes?: readonly string[],
   statementBalance = false
 ): string[] {
   if (statementBalance) return ["OPENING_LOT"];
@@ -128,7 +127,7 @@ export function editEventTypesForKind(
       if (!types.includes(extra)) types.push(extra);
     }
   } else {
-    types = [...(baseTypes ?? EDIT_EVENT_TYPES)];
+    types = [...EDIT_EVENT_TYPES];
   }
   if (current && !types.includes(current)) types.push(current);
   return types;

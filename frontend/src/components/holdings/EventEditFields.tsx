@@ -42,7 +42,6 @@ export const EventEditFields: React.FC<{
           options={editEventTypesForKind(
             kind,
             originalEventType,
-            undefined,
             isStatementOpening
           ).map((t) => ({ value: t, label: eventTypeLabel(t) }))}
         />

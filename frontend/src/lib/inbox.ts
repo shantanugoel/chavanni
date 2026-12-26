@@ -1,14 +1,15 @@
 import type { components } from "../api/schema";
+import { PAN_PATTERN } from "./pan";
 
 export type ImportPreviewResponse = components["schemas"]["ImportPreviewResponse"];
 export type ImportFileDto = components["schemas"]["ImportFileDto"];
-export type UndoDecisionDto = components["schemas"]["UndoDecisionDto"];
+type UndoDecisionDto = components["schemas"]["UndoDecisionDto"];
 export type PanDto = components["schemas"]["PanDto"];
 export type AccountDto = components["schemas"]["AccountDto"];
 export type FreshnessChipDto = components["schemas"]["FreshnessChipDto"];
 export type ColumnMappingPlan = components["schemas"]["ColumnMappingPlanDto"];
 export type SavedColumnMapping = components["schemas"]["SavedColumnMappingDto"];
-export type AppliedRecipe = components["schemas"]["AppliedRecipeDto"];
+type AppliedRecipe = components["schemas"]["AppliedRecipeDto"];
 export type BrokerRecipeDto = components["schemas"]["BrokerRecipeDto"];
 export type ContributeRecipeResponse = components["schemas"]["ContributeRecipeResponse"];
 
@@ -27,7 +28,7 @@ export interface ContributedFormatContext {
 
 export type InboxSubTab = "review" | "alerts" | "upload" | "history";
 
-export interface SupportedFormatDetail {
+interface SupportedFormatDetail {
   name: string;
   format: string;
   download: string;
@@ -111,8 +112,6 @@ export interface BatchItem {
   previewNotice?: string | null;
 }
 
-export const PAN_PATTERN = /^[A-Z]{5}\d{4}[A-Z]$/;
-
 type PreviewAccount = ImportPreviewResponse["unconfirmed_accounts"][number];
 
 /**
@@ -137,7 +136,7 @@ export function choicesForFile<T>(
 }
 
 /** The missing points shown next to Commit: the same sentences the server returns in its 400. */
-export function commitMissingPoints(
+function commitMissingPoints(
   item: BatchItem,
   panMap: Record<string, string>,
   accountOverrides: Record<string, number>,

@@ -857,7 +857,7 @@ describe("ManualEventPanel employee purchase", () => {
 
     // The next purchase must not inherit the last one's value.
     const next = screen.getByLabelText(/Full market value per share/) as HTMLInputElement;
-    expect(next.value).toBe("");
+    await waitFor(() => expect(next.value).toBe(""));
     fireEvent.change(next, { target: { value: "8620" } });
     fireEvent.change(screen.getByLabelText("Currency"), { target: { value: "INR" } });
     fill();

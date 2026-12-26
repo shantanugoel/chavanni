@@ -5,7 +5,7 @@ import { currentKit } from "../../theme/store";
 import { cx } from "./cx";
 import { themed } from "./themed";
 
-export const controlBase =
+const controlBase =
   "w-full min-w-0 rounded-field border border-rule-control bg-surface text-ink placeholder:text-ink-muted " +
   "motion-colors hover:border-ink-muted " +
   "focus-visible:border-accent focus-visible:outline-offset-0 " +

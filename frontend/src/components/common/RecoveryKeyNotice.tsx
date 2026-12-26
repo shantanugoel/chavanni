@@ -7,8 +7,6 @@ export interface RecoveryKeyNoticeProps {
   title: string;
   description?: string;
   onDismiss?: () => void;
-  dismissLabel?: string;
-  className?: string;
   /** Heading level matching the surrounding page (Security tab uses h2 directly under page h1). */
   titleLevel?: "h2" | "h3";
 }
@@ -22,8 +20,6 @@ export const RecoveryKeyNotice: React.FC<RecoveryKeyNoticeProps> = ({
   title,
   description,
   onDismiss,
-  dismissLabel = "I have saved it",
-  className = "",
   titleLevel = "h3",
 }) => {
   const [copied, setCopied] = useState(false);
@@ -63,7 +59,7 @@ export const RecoveryKeyNotice: React.FC<RecoveryKeyNoticeProps> = ({
   return (
     <section
       aria-label="Recovery key"
-      className={`p-4 rounded-box border border-gain bg-gain-soft space-y-3 ${className}`.trim()}
+      className="p-4 rounded-box border border-gain bg-gain-soft space-y-3"
     >
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div className="min-w-0 flex-1 space-y-1">
@@ -77,7 +73,7 @@ export const RecoveryKeyNotice: React.FC<RecoveryKeyNoticeProps> = ({
         </div>
         {onDismiss && (
           <Button variant="secondary" size="sm" onClick={onDismiss}>
-            {dismissLabel}
+            I have saved it
           </Button>
         )}
       </div>

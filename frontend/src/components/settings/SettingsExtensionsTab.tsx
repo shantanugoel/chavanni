@@ -26,7 +26,7 @@ type PluginPreviewResponse = components["schemas"]["PluginPreviewResponse"];
 type PluginActionResponse = components["schemas"]["PluginActionResponse"];
 type PluginGlobalToggleResponse = components["schemas"]["PluginGlobalToggleResponse"];
 
-export interface JobRunResultPayload {
+interface JobRunResultPayload {
   job_name: string;
   status: string;
   summary: Record<string, unknown>;

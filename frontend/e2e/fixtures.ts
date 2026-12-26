@@ -534,7 +534,7 @@ export async function startServer(options: StartServerOptions = {}): Promise<App
   }
 }
 
-export type DatasetKind = "default" | "empty" | "one_pan" | "two_pan" | "edge";
+type DatasetKind = "default" | "empty" | "one_pan" | "two_pan" | "edge";
 
 export interface StartServerOptions {
   dataset?: DatasetKind;
