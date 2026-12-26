@@ -4,7 +4,11 @@ from __future__ import annotations
 
 import re
 
-from chavanni.core.ledger.disclosure_rows import isin_security_kind, valid_isin
+from chavanni.core.ledger.disclosure_rows import (
+    is_government_security_isin,
+    isin_security_kind,
+    valid_isin,
+)
 from chavanni.core.ledger.models import is_etf_instrument, is_fund_isin
 from chavanni.core.sgb import tranche_for_isin
 
@@ -16,6 +20,20 @@ def kind_for_isin(kind: str, isin: str | None) -> str:
     if kind in ("equity", "etf", "mutual_fund", "custom") and tranche_for_isin(isin) is not None:
         return "sgb"
     return kind
+
+
+def is_mislabelled_gold_bond(
+    kind: str, isin: str | None, name: str | None, ticker: str | None
+) -> bool:
+    """An ordinary government bond saved as `sgb`, as CDSL and CAS imports once did."""
+    text = f"{name or ''} {ticker or ''}".upper()
+    return (
+        kind == "sgb"
+        and is_government_security_isin(isin)
+        and tranche_for_isin(isin) is None
+        and "GOLD" not in text
+        and "SGB" not in text
+    )
 
 
 def sgb_instrument(
@@ -116,4 +134,9 @@ def instrument_kind_for_row(
     return ("etf" if etf else "equity"), None
 
 
-__all__ = ["instrument_kind_for_row", "kind_for_isin", "sgb_instrument"]
+__all__ = [
+    "instrument_kind_for_row",
+    "is_mislabelled_gold_bond",
+    "kind_for_isin",
+    "sgb_instrument",
+]
