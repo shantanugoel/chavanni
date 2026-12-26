@@ -958,6 +958,8 @@ def build_parsed_statement(
                         event_type=ev_type,
                         quantity=qty,
                         detail=rsu_inputs,
+                        price=price,
+                        amount=amount,
                     )
                 )
         except ValueError as exc:
@@ -1038,7 +1040,7 @@ def build_parsed_statement(
             raise _ev_err(
                 0,
                 "rsu_vest_key",
-                f"RSU vest key '{vk}' appears on multiple dates ({prev[0].isoformat()} and "
+                f"The same RSU vest key appears on multiple dates ({prev[0].isoformat()} and "
                 f"{ev.trade_date.isoformat()}). Give each vest date its own key.",
             )
         vest_dates_by_key[k] = (ev.trade_date, has_wh or (prev[1] if prev else False))
@@ -1065,7 +1067,7 @@ def build_parsed_statement(
                 raise _ev_err(
                     0,
                     "linked_vest_key",
-                    f"RSU vest '{lk}' already has withheld_shares and cannot also link a cover sale.",
+                    "That RSU vest already has withheld_shares and cannot also link a cover sale.",
                 )
 
     # Count repeats in file order only after every group has its final keys.

@@ -578,6 +578,12 @@ def _cache_preview_response(
                     and d.event.detail.get("vest_date") not in (None, "")
                     else None
                 ),
+                vest_period=(
+                    redact_text(str(d.event.detail["vest_period"]))
+                    if isinstance(d.event.detail, dict)
+                    and d.event.detail.get("vest_period") not in (None, "")
+                    else None
+                ),
                 settled_quantity=f"{d.settled_quantity:.4f}",
                 question_kind=d.question_kind,
                 group_key=(

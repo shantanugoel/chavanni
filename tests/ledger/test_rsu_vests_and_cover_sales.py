@@ -1741,3 +1741,457 @@ def test_ambiguous_different_date_keys_merger_shortage_pan_redaction_and_sold_ou
     assert pv2.diff_events[0].status == "duplicate"
     assert "won't be saved" in pv2.diff_events[0].reason
     conn.close()
+
+
+def test_vest_date_edits_relink_allotment_date_and_exhausted_ambiguity(tmp_path: Path) -> None:
+    """Editing vest date, relinking cover sale, or vest/allotment date offset keep links intact;
+    exhausting a newer duplicate-date vest never lets an undated cover fall back to an older vest."""
+    cfg, conn = _make_env(tmp_path)
+    with write_tx(conn):
+        for d in (
+            "2025-04-15",
+            "2025-05-14",
+            "2025-05-15",
+            "2025-05-16",
+            "2025-05-20",
+            "2025-05-25",
+            "2025-05-26",
+            "2025-05-27",
+        ):
+            _add_fx(conn, d, "85.00")
+    client = _client(cfg, conn)
+
+    # 1. Create vest (May 15) + cover (May 16) via API, then move vest to May 14 -> still matches!
+    r_pair = client.post(
+        "/api/manual-events",
+        json={
+            "pan": PAN_A,
+            "kind": "equity",
+            "currency": "USD",
+            "name": "Acme Corp",
+            "isin": "US0000010001",
+            "ticker": "ACME",
+            "event_type": "RSU_VEST",
+            "trade_date": "2025-05-15",
+            "vested_shares": "40",
+            "price": "100.00",
+            "cover_sale_date": "2025-05-16",
+            "cover_sale_shares": "14",
+            "cover_sale_price": "102.00",
+        },
+    )
+    assert r_pair.status_code == 200, r_pair.text
+    v1_id, c1_id = r_pair.json()["event_ids"]
+    r_move = client.patch(f"/api/events/{v1_id}", json={"trade_date": "2025-05-14"})
+    assert r_move.status_code == 200, r_move.text
+    rep1 = replay_lots(load_ledger(conn, as_of=date(2025, 6, 1), basis="native"))
+    assert rep1.unmatched_disposals == []
+    assert len(rep1.closed_matches) == 1 and rep1.closed_matches[0].units == Decimal("14")
+    assert sum((lot.remaining_units for lot in rep1.open_lots), Decimal("0")) == Decimal("26")
+
+    # 2. Relink cover sale to a second vest (May 15) via linked_vest_key -> succeeds & clears stale vest_date!
+    r_v2 = client.post(
+        "/api/manual-events",
+        json={
+            "pan": PAN_A,
+            "kind": "equity",
+            "currency": "USD",
+            "name": "Acme Corp",
+            "isin": "US0000010001",
+            "ticker": "ACME",
+            "event_type": "RSU_VEST",
+            "trade_date": "2025-05-15",
+            "vested_shares": "30",
+            "price": "105.00",
+        },
+    )
+    assert r_v2.status_code == 200, r_v2.text
+    v2_key = next(
+        e.raw_detail["rsu_vest_key"]
+        for e in load_ledger(conn, as_of=date(2025, 6, 1)).listed_events
+        if e.id == r_v2.json()["event_id"]
+    )
+    r_relink = client.patch(f"/api/events/{c1_id}", json={"linked_vest_key": v2_key})
+    assert r_relink.status_code == 200, r_relink.text
+    assert r_relink.json()["vest_date"] is None
+    rep2 = replay_lots(load_ledger(conn, as_of=date(2025, 6, 1), basis="native"))
+    assert rep2.unmatched_disposals == []
+    assert rep2.closed_matches[0].acq_date == date(2025, 5, 15)
+
+    # 3. CSV vest allotted May 26 with vest_date May 25 + cover with vest_date May 25 -> matches!
+    header = (
+        "account,pan,institution,kind,isin,ticker,name,event_type,trade_date,currency,"
+        "quantity,price,amount,fees,rsu_vest_key,linked_vest_key,vest_date,vest_period\n"
+    )
+    csv_offset = (
+        header
+        + f"ET-2,{PAN_A},E*TRADE,equity,US0000010001,ACME,Acme Corp,RSU_VEST,2025-05-26,USD,40,100,4000,0,G-OFF:2025-05-25,,2025-05-25,P1\n"
+        + f"ET-2,{PAN_A},E*TRADE,equity,US0000010001,ACME,Acme Corp,SELL,2025-05-27,USD,14,101,1414,0,,G-OFF:2025-05-25,2025-05-25,\n"
+    ).encode()
+    p_off = preview_statement(conn, parse_chavanni_csv(csv_offset), _sha(csv_offset), "offset.csv")
+    c_off = commit_import(conn, cfg, p_off, csv_offset)
+    assert c_off.inserted_events == 2
+    rep3 = replay_lots(load_ledger(conn, as_of=date(2025, 6, 1), basis="native"))
+    assert rep3.unmatched_disposals == []
+    assert any(m.linked_vest_key == "G-OFF:2025-05-25" for m in rep3.closed_matches)
+
+    # Changing only vest_period on re-import flags that RSU vest details won't be saved
+    csv_offset_p2 = csv_offset.replace(b",P1\n", b",P2\n")
+    p_off2 = preview_statement(
+        conn, parse_chavanni_csv(csv_offset_p2), _sha(csv_offset_p2), "offset2.csv"
+    )
+    assert p_off2.diff_events[0].status == "duplicate"
+    assert "won't be saved" in p_off2.diff_events[0].reason
+
+    # 4. Exhausting a newer vest with a duplicate multi-date key STILL treats undated cover as ambiguous
+    acc_id = int(conn.execute("SELECT id FROM accounts LIMIT 1").fetchone()[0])
+    inst_id = int(conn.execute("SELECT id FROM instruments LIMIT 1").fetchone()[0])
+    with write_tx(conn):
+        _insert_ev(
+            conn,
+            acc_id=acc_id,
+            inst_id=inst_id,
+            event_type="RSU_VEST",
+            trade_date="2025-04-15",
+            quantity="20",
+            price="50.00",
+            amount="1000.00",
+            dedup_key="exh-apr",
+            detail={"rsu_vest_key": "K-EXH"},
+        )
+        _insert_ev(
+            conn,
+            acc_id=acc_id,
+            inst_id=inst_id,
+            event_type="RSU_VEST",
+            trade_date="2025-05-15",
+            quantity="10",
+            price="100.00",
+            amount="1000.00",
+            dedup_key="exh-may",
+            detail={"rsu_vest_key": "K-EXH"},
+        )
+        # First cover dated with vest_date=2025-05-15 exhausts the May lot
+        _insert_ev(
+            conn,
+            acc_id=acc_id,
+            inst_id=inst_id,
+            event_type="SELL",
+            trade_date="2025-05-16",
+            quantity="10",
+            price="101.00",
+            amount="1010.00",
+            dedup_key="exh-c1",
+            detail={"linked_vest_key": "K-EXH", "vest_date": "2025-05-15"},
+        )
+        # Second cover has NO vest_date -> must NOT fall back to April ($50)!
+        cover_exh2 = _insert_ev(
+            conn,
+            acc_id=acc_id,
+            inst_id=inst_id,
+            event_type="SELL",
+            trade_date="2025-05-20",
+            quantity="5",
+            price="102.00",
+            amount="510.00",
+            dedup_key="exh-c2",
+            detail={"linked_vest_key": "K-EXH"},
+        )
+    rep_exh = replay_lots(load_ledger(conn, as_of=date(2025, 6, 1), basis="native"))
+    ud_exh = next(ud for ud in rep_exh.unmatched_disposals if ud.event_id == cover_exh2)
+    assert ud_exh.unmatched_reason == UNMATCHED_REASON_VEST_AMBIGUOUS
+    conn.close()
+
+
+def test_cross_file_withholding_zero_cover_prices_and_multi_tranche_change_sets(
+    tmp_path: Path,
+) -> None:
+    """Cross-file double withholding & different-date keys are refused; zero cover prices refused on
+    POST/PATCH/CSV; multi-tranche & relink change sets are properly guarded and PAN-redacted."""
+    from chavanni.core.ingest.models import IngestionError
+
+    cfg, conn = _make_env(tmp_path)
+    with write_tx(conn):
+        for d in ("2025-05-15", "2025-05-16"):
+            _add_fx(conn, d, "85.00")
+    client = _client(cfg, conn)
+
+    header = (
+        "account,pan,institution,kind,isin,ticker,name,event_type,trade_date,currency,"
+        "quantity,price,amount,fees,rsu_vest_key,linked_vest_key,vested_shares,withheld_shares\n"
+    )
+    # 1. Zero-priced cover sale refused in CSV, standalone POST, and PATCH
+    csv_zero_cover = (
+        header
+        + f"ET-1,{PAN_A},E*TRADE,equity,US0000010001,ACME,Acme Corp,SELL,2025-05-16,USD,14,0,0,0,,K-ZERO,,\n"
+    ).encode()
+    with pytest.raises(Exception, match="greater than zero"):
+        parse_chavanni_csv(csv_zero_cover)
+
+    assert (
+        client.post(
+            "/api/manual-events",
+            json={
+                "pan": PAN_A,
+                "kind": "equity",
+                "currency": "USD",
+                "name": "Acme Corp",
+                "isin": "US0000010001",
+                "ticker": "ACME",
+                "event_type": "SELL",
+                "trade_date": "2025-05-16",
+                "quantity": "14",
+                "price": "0",
+                "amount": "0",
+                "linked_vest_key": "K-ZERO",
+            },
+        ).status_code
+        == 400
+    )
+
+    # 2. Cross-file double withholding refused in BOTH orders (vest-then-cover AND cover-then-vest)
+    f_wh = (
+        header
+        + f"ET-1,{PAN_A},E*TRADE,equity,US0000010001,ACME,Acme Corp,RSU_VEST,2025-05-15,USD,26,100,2600,0,K-WH,,40,14\n"
+    ).encode()
+    f_cov = (
+        header
+        + f"ET-1,{PAN_A},E*TRADE,equity,US0000010001,ACME,Acme Corp,SELL,2025-05-16,USD,14,102,1428,0,,K-WH,,\n"
+    ).encode()
+    p_wh = preview_statement(conn, parse_chavanni_csv(f_wh), _sha(f_wh), "wh.csv")
+    commit_import(conn, cfg, p_wh, f_wh)
+    with pytest.raises(IngestionError, match="withheld"):
+        preview_statement(conn, parse_chavanni_csv(f_cov), _sha(f_cov), "cov.csv")
+
+    # Reverse order (cover first, then withheld vest)
+    f_cov2 = (
+        header
+        + f"ET-1,{PAN_A},E*TRADE,equity,US0000010001,ACME,Acme Corp,SELL,2025-05-16,USD,14,102,1428,0,,K-WH2,,\n"
+    ).encode()
+    f_wh2 = (
+        header
+        + f"ET-1,{PAN_A},E*TRADE,equity,US0000010001,ACME,Acme Corp,RSU_VEST,2025-05-15,USD,26,100,2600,0,K-WH2,,40,14\n"
+    ).encode()
+    p_c2 = preview_statement(conn, parse_chavanni_csv(f_cov2), _sha(f_cov2), "cov2.csv")
+    commit_import(conn, cfg, p_c2, f_cov2)
+    with pytest.raises(IngestionError, match="withheld"):
+        preview_statement(conn, parse_chavanni_csv(f_wh2), _sha(f_wh2), "wh2.csv")
+
+    # Cross-file different-date duplicate key refused
+    f_dup_date = (
+        header
+        + f"ET-1,{PAN_A},E*TRADE,equity,US0000010001,ACME,Acme Corp,RSU_VEST,2025-05-16,USD,10,100,1000,0,K-WH,,10,\n"
+    ).encode()
+    with pytest.raises(IngestionError, match="vest key"):
+        preview_statement(conn, parse_chavanni_csv(f_dup_date), _sha(f_dup_date), "dupdate.csv")
+
+    # 3. Duplicate-date POST error does NOT echo a PAN-shaped vest key
+    r_pan_v1 = client.post(
+        "/api/manual-events",
+        json={
+            "pan": PAN_A,
+            "kind": "equity",
+            "currency": "USD",
+            "name": "Acme Corp",
+            "isin": "US0000010001",
+            "ticker": "ACME",
+            "event_type": "RSU_VEST",
+            "trade_date": "2025-05-15",
+            "vested_shares": "10",
+            "price": "100.00",
+            "rsu_vest_key": f"grant:{PAN_A}",
+        },
+    )
+    assert r_pan_v1.status_code == 200
+    r_pan_v2 = client.post(
+        "/api/manual-events",
+        json={
+            "pan": PAN_A,
+            "kind": "equity",
+            "currency": "USD",
+            "name": "Acme Corp",
+            "isin": "US0000010001",
+            "ticker": "ACME",
+            "event_type": "RSU_VEST",
+            "trade_date": "2025-05-16",
+            "vested_shares": "10",
+            "price": "100.00",
+            "rsu_vest_key": f"grant:{PAN_A}",
+        },
+    )
+    assert r_pan_v2.status_code == 400
+    assert PAN_A not in r_pan_v2.text
+
+    # 4. Multi-tranche change set: deleting BOTH vests exposes cover sale, blocks edit+delete & untick,
+    #    blocks relinking a sale to a vest being deleted, and redacts PAN in linked_group_id!
+    acc_id = int(conn.execute("SELECT id FROM accounts LIMIT 1").fetchone()[0])
+    inst_id = int(conn.execute("SELECT id FROM instruments LIMIT 1").fetchone()[0])
+    with write_tx(conn):
+        t1 = _insert_ev(
+            conn,
+            acc_id=acc_id,
+            inst_id=inst_id,
+            event_type="RSU_VEST",
+            trade_date="2025-05-15",
+            quantity="10",
+            price="100.00",
+            amount="1000.00",
+            dedup_key="cs-t1",
+            detail={"rsu_vest_key": f"tranche:{PAN_A}"},
+        )
+        t2 = _insert_ev(
+            conn,
+            acc_id=acc_id,
+            inst_id=inst_id,
+            event_type="RSU_VEST",
+            trade_date="2025-05-15",
+            quantity="20",
+            price="100.00",
+            amount="2000.00",
+            dedup_key="cs-t2",
+            detail={"rsu_vest_key": f"tranche:{PAN_A}"},
+        )
+        c_tr = _insert_ev(
+            conn,
+            acc_id=acc_id,
+            inst_id=inst_id,
+            event_type="SELL",
+            trade_date="2025-05-16",
+            quantity="15",
+            price="102.00",
+            amount="1530.00",
+            dedup_key="cs-ct",
+            detail={"linked_vest_key": f"tranche:{PAN_A}"},
+        )
+        plain_sell = _insert_ev(
+            conn,
+            acc_id=acc_id,
+            inst_id=inst_id,
+            event_type="SELL",
+            trade_date="2025-05-16",
+            quantity="2",
+            price="102.00",
+            amount="204.00",
+            dedup_key="cs-plain",
+        )
+
+    # Zero-price PATCH on existing cover sale refused!
+    assert client.patch(f"/api/events/{c_tr}", json={"price": "0", "amount": "0"}).status_code == 400
+
+    # Edit cover + delete both tranches -> BLOCKED + linked_group_id redacted
+    rec_both = enqueue_transaction_change_set(
+        conn,
+        producer="mcp_stdio",
+        producer_label="Test",
+        title="Edit cover and delete both tranches",
+        changes=[
+            {
+                "op": "transaction_edit",
+                "event_id": c_tr,
+                "expected": {
+                    "event_type": "SELL",
+                    "trade_date": "2025-05-16",
+                    "quantity": "15",
+                    "price": "102.00",
+                    "amount": "1530.00",
+                    "fees": "0",
+                },
+                "changes": {"fees": "1.00"},
+            },
+            {
+                "op": "transaction_delete",
+                "event_id": t1,
+                "expected": {
+                    "event_type": "RSU_VEST",
+                    "trade_date": "2025-05-15",
+                    "quantity": "10",
+                    "price": "100.00",
+                    "amount": "1000.00",
+                    "fees": "0",
+                },
+            },
+            {
+                "op": "transaction_delete",
+                "event_id": t2,
+                "expected": {
+                    "event_type": "RSU_VEST",
+                    "trade_date": "2025-05-15",
+                    "quantity": "20",
+                    "price": "100.00",
+                    "amount": "2000.00",
+                    "fees": "0",
+                },
+            },
+        ],
+    )
+    item_both = int(
+        conn.execute(
+            "SELECT review_item_id FROM review_submissions WHERE id = ?", (rec_both.submission_id,)
+        ).fetchone()[0]
+    )
+    prev_both = preview_review_item(conn, cfg, item_both)
+    assert prev_both["change_set_preview"]["can_apply"] is False
+    assert prev_both["change_set_preview"]["blocking_errors"]
+    assert PAN_A not in json.dumps(prev_both["change_set_preview"])
+    # Both vest delete ops show c_tr in linked_event_ids!
+    vest_ops = [
+        o for o in prev_both["change_set_preview"]["operations"] if o["op"] == "transaction_delete"
+    ]
+    assert all(c_tr in o["linked_event_ids"] for o in vest_ops)
+
+    # Relinking plain_sell to tranche vest while deleting both tranches -> BLOCKED!
+    rec_relink = enqueue_transaction_change_set(
+        conn,
+        producer="mcp_stdio",
+        producer_label="Test",
+        title="Relink sale to deleted vest",
+        changes=[
+            {
+                "op": "transaction_edit",
+                "event_id": plain_sell,
+                "expected": {
+                    "event_type": "SELL",
+                    "trade_date": "2025-05-16",
+                    "quantity": "2",
+                    "price": "102.00",
+                    "amount": "204.00",
+                    "fees": "0",
+                },
+                "changes": {"linked_vest_key": f"tranche:{PAN_A}"},
+            },
+            {
+                "op": "transaction_delete",
+                "event_id": t1,
+                "expected": {
+                    "event_type": "RSU_VEST",
+                    "trade_date": "2025-05-15",
+                    "quantity": "10",
+                    "price": "100.00",
+                    "amount": "1000.00",
+                    "fees": "0",
+                },
+            },
+            {
+                "op": "transaction_delete",
+                "event_id": t2,
+                "expected": {
+                    "event_type": "RSU_VEST",
+                    "trade_date": "2025-05-15",
+                    "quantity": "20",
+                    "price": "100.00",
+                    "amount": "2000.00",
+                    "fees": "0",
+                },
+            },
+        ],
+    )
+    item_relink = int(
+        conn.execute(
+            "SELECT review_item_id FROM review_submissions WHERE id = ?",
+            (rec_relink.submission_id,),
+        ).fetchone()[0]
+    )
+    prev_relink = preview_review_item(conn, cfg, item_relink)
+    assert prev_relink["change_set_preview"]["can_apply"] is False
+    assert any("link transaction" in e.lower() for e in prev_relink["change_set_preview"]["blocking_errors"])
+    conn.close()

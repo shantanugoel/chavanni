@@ -329,6 +329,7 @@ def _epf_duplicate_reason(
                 "employer_tax_inr_per_share",
                 "grant_number",
                 "vest_date",
+                "vest_period",
             )
             if str(detail.get(key) or "").strip()
         ]
@@ -1853,6 +1854,107 @@ def preview_statement(
                                 candidate_exchange=existing_unlisted["exchange"],
                                 row_count=count,
                             )
+                        )
+
+    # Cross-file RSU integrity checks for new/conflict rows against active ledger entries:
+    # refuse combining withheld shares with linked cover sales, cover sales dated before their
+    # vest, or reusing the same vest key on a different date for the same owner & instrument group.
+    if not already_imported and not is_reread:
+        from chavanni.core.rsu import (
+            RSU_WITHHELD_SHARES_KEY,
+            active_linked_cover_sales,
+            active_vests_for_key,
+            rsu_linked_vest_key,
+            rsu_vest_key,
+        )
+
+        parsed_acc_by_key = {a.account_key: a for a in parsed.accounts}
+        for diff in safe_diff_events:
+            if diff.status not in ("new", "conflict"):
+                continue
+            ev = diff.event
+            if ev.event_type not in ("RSU_VEST", "SELL"):
+                continue
+            inst_obj = parsed.instruments.get(ev.instrument_key)
+            if inst_obj is None:
+                continue
+            inst_row_chk = _find_existing_instrument(
+                conn,
+                inst_obj,
+                pinned_id=inst_pins.get(ev.instrument_key),
+            )
+            if inst_row_chk is None:
+                continue
+            inst_id_chk = int(inst_row_chk["id"])
+            acc_obj = parsed_acc_by_key.get(ev.account_key)
+            eff_pan_chk = (
+                effective_pan_by_key.get(ev.account_key)
+                or (acc_obj.holder_pans[0] if acc_obj and acc_obj.holder_pans else None)
+                or assumed_pan
+            )
+            if ev.event_type == "SELL":
+                lkey_chk = rsu_linked_vest_key(ev.detail)
+                if not lkey_chk:
+                    continue
+                target_vests = active_vests_for_key(
+                    conn,
+                    instrument_id=inst_id_chk,
+                    vest_key=lkey_chk,
+                    owner_pan=eff_pan_chk,
+                )
+                for tv in target_vests:
+                    vest_d = date.fromisoformat(str(tv["trade_date"])[:10])
+                    if ev.trade_date < vest_d:
+                        raise IngestionError(
+                            f"Cover sale on {ev.trade_date.isoformat()} cannot be before its "
+                            f"linked RSU vest on {vest_d.isoformat()}."
+                        )
+                    tv_det = json.loads(tv["detail"] or "{}") if tv["detail"] else {}
+                    if (
+                        isinstance(tv_det, dict)
+                        and tv_det.get(RSU_WITHHELD_SHARES_KEY) not in (None, "")
+                        and Decimal(str(tv_det[RSU_WITHHELD_SHARES_KEY])) > Decimal("0")
+                    ):
+                        raise IngestionError(
+                            "Cannot import a linked cover sale for an RSU vest that already "
+                            "uses shares withheld for tax."
+                        )
+            elif ev.event_type == "RSU_VEST":
+                vkey_chk = rsu_vest_key(ev.detail)
+                if not vkey_chk:
+                    continue
+                existing_vests = active_vests_for_key(
+                    conn,
+                    instrument_id=inst_id_chk,
+                    vest_key=vkey_chk,
+                    owner_pan=eff_pan_chk,
+                )
+                for ev_row in existing_vests:
+                    if str(ev_row["trade_date"])[:10] != ev.trade_date.isoformat():
+                        raise IngestionError(
+                            f"Another RSU vest on {str(ev_row['trade_date'])[:10]} already uses "
+                            "this vest key. Give each vest date its own key."
+                        )
+                existing_covers = active_linked_cover_sales(
+                    conn,
+                    instrument_id=inst_id_chk,
+                    vest_key=vkey_chk,
+                    owner_pan=eff_pan_chk,
+                )
+                if existing_covers:
+                    raw_wh = ev.detail.get(RSU_WITHHELD_SHARES_KEY) if isinstance(ev.detail, dict) else None
+                    if raw_wh not in (None, "") and Decimal(str(raw_wh)) > Decimal("0"):
+                        raise IngestionError(
+                            "Cannot import an RSU vest with withheld shares when linked cover "
+                            "sales already exist for that vest."
+                        )
+                    earliest_cover = min(
+                        date.fromisoformat(str(c["trade_date"])[:10]) for c in existing_covers
+                    )
+                    if ev.trade_date > earliest_cover:
+                        raise IngestionError(
+                            f"RSU vest on {ev.trade_date.isoformat()} cannot be after its linked "
+                            f"cover sale on {earliest_cover.isoformat()}."
                         )
 
     foreign_isin_list = sorted(foreign_isin_names)

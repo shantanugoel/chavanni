@@ -7623,27 +7623,41 @@ def _replay_core(
                     )
                     linked_matched_any = False
                     linked_ambiguous = False
-                    linked_target_vest_date: date | None = None
+                    use_target_vest_date: date | None = None
                     if linked_vest:
+                        linked_target_vest_date: date | None = None
                         raw_vd = ev.detail.get("vest_date")
                         if isinstance(raw_vd, str) and raw_vd.strip():
                             try:
                                 linked_target_vest_date = date.fromisoformat(raw_vd.strip()[:10])
                             except ValueError:
                                 linked_target_vest_date = None
-                        matching_acq_dates = {
+                        # Check every vest date that ever carried this key on or before the sale
+                        # (including exhausted lots and carried lots), so exhausting a newer lot
+                        # never causes an undated cover to fall back to an older vest date.
+                        all_key_dates = {
+                            other.trade_date
+                            for other in events_all
+                            if other.event_type == "RSU_VEST"
+                            and other.trade_date <= ev.trade_date
+                            and rsu_vest_key(other.detail) == linked_vest
+                        } | {
                             cand_lot.acq_date
                             for cand in linked_search_aids
                             for cand_lot in lots_by_acc[cand]
                             if cand_lot.rsu_vest_key == linked_vest
                             and cand_lot.remaining_units > ZERO
-                            and (
-                                linked_target_vest_date is None
-                                or cand_lot.acq_date == linked_target_vest_date
-                            )
                         }
-                        if len(matching_acq_dates) > 1:
-                            linked_ambiguous = True
+                        # Match on key alone whenever only one vest date uses this key; use
+                        # `vest_date` solely as a tie-breaker when multiple vest dates share a key.
+                        if len(all_key_dates) > 1:
+                            if (
+                                linked_target_vest_date is not None
+                                and linked_target_vest_date in all_key_dates
+                            ):
+                                use_target_vest_date = linked_target_vest_date
+                            else:
+                                linked_ambiguous = True
                     while qty_to_close > ZERO:
                         source_aid: int | None = None
                         lot_pos = 0
@@ -7660,8 +7674,8 @@ def _replay_core(
                                         cand_lot.rsu_vest_key == linked_vest
                                         and cand_lot.remaining_units > ZERO
                                         and (
-                                            linked_target_vest_date is None
-                                            or cand_lot.acq_date == linked_target_vest_date
+                                            use_target_vest_date is None
+                                            or cand_lot.acq_date == use_target_vest_date
                                         )
                                     ):
                                         source_aid = cand

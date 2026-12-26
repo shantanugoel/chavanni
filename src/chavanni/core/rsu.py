@@ -134,6 +134,8 @@ def validate_rsu_detail(
     event_type: str,
     quantity: Decimal,
     detail: Mapping[str, Any] | None,
+    price: Decimal | None = None,
+    amount: Decimal | None = None,
 ) -> dict[str, Any]:
     """Validate and normalize RSU vest / cover-sale detail keys.
 
@@ -160,6 +162,8 @@ def validate_rsu_detail(
             raise ValueError("linked_vest_key is only supported on SELL events.")
         if len(lkey) > 120:
             raise ValueError("linked_vest_key is too long.")
+        if (price is not None and price <= ZERO) or (amount is not None and amount <= ZERO):
+            raise ValueError("Cover sale price and proceeds must be greater than zero.")
         out[RSU_LINKED_VEST_KEY] = lkey
 
     if vkey is not None:

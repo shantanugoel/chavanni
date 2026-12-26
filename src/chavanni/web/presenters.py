@@ -905,7 +905,7 @@ def _overview_holding_dto(h) -> OverviewHoldingDto:
     )
 
 
-def overview_response(data, ledger: Ledger) -> OverviewResponse:
+def overview_response(data, ledger: Ledger, *, replay=None) -> OverviewResponse:
     """Build the Overview response DTO from the core calculation result."""
     from chavanni.core.analytics.overview import OverviewData
 
@@ -958,7 +958,7 @@ def overview_response(data, ledger: Ledger) -> OverviewResponse:
             )
             for p in data.twr_series
         ],
-        recent_events=[_event_dto(ledger, ev) for ev in data.recent_events],
+        recent_events=[_event_dto(ledger, ev, replay=replay) for ev in data.recent_events],
         risk_notes=[
             RiskNoteDto(
                 note_key=n.note_key,

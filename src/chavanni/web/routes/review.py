@@ -460,6 +460,12 @@ def api_preview_review_item(
                         and d.event.detail.get("vest_date") not in (None, "")
                         else None
                     ),
+                    vest_period=(
+                        redact_text(str(d.event.detail["vest_period"]))
+                        if isinstance(d.event.detail, dict)
+                        and d.event.detail.get("vest_period") not in (None, "")
+                        else None
+                    ),
                 )
                 for d in prev.diff_events
             ],

@@ -1575,6 +1575,9 @@ def enqueue_transaction_change_set(
         # Freeze authorized NPS scheme-change and RSU vest linked-deletion expansion metadata.
         from chavanni.core.ledger.mutations import expanded_rsu_cover_sales_for_event
 
+        all_delete_ids = {
+            int(op["event_id"]) for op in norm_ops if op.get("op") == "transaction_delete"
+        }
         frozen_nps_expansions: dict[str, dict[str, Any]] = {}
         for op in norm_ops:
             if op.get("op") != "transaction_delete":
@@ -1599,7 +1602,9 @@ def enqueue_transaction_change_set(
                     "sibling_ids": sib_ids,
                 }
             elif str(row["event_type"]) == "RSU_VEST":
-                vkey, covers = expanded_rsu_cover_sales_for_event(conn, eid)
+                vkey, covers = expanded_rsu_cover_sales_for_event(
+                    conn, eid, exclude_event_ids=all_delete_ids
+                )
                 if vkey and covers:
                     cover_ids = sorted(int(c["id"]) for c in covers)
                     if allowed_pans is not None:

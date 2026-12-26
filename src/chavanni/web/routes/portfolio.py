@@ -425,7 +425,7 @@ def get_overview(
         ),
         key_check=key_fn,
     )
-    resp = overview_response(data, ledger)
+    resp = overview_response(data, ledger, replay=ledger_cache.replay(ledger))
     if pan is None and bucket == "all":
         from chavanni.core.extensions.plugins import (
             load_overview_plugin_cards,
@@ -2104,6 +2104,8 @@ def add_manual_event(body: ManualEventRequest, request: Request, conn: DbDep) ->
                     event_type=ev_type,
                     quantity=qty_d,
                     detail=rsu_payload,
+                    price=px_d,
+                    amount=amt_d,
                 )
             )
     except ValueError as exc:
@@ -2379,7 +2381,7 @@ def add_manual_event(body: ManualEventRequest, request: Request, conn: DbDep) ->
                     if str(ev_row["trade_date"])[:10] != trade_d.isoformat():
                         raise ValueError(
                             f"Another RSU vest on {str(ev_row['trade_date'])[:10]} already uses "
-                            f"vest key '{vkey_str}'. Give each vest date its own key."
+                            "this vest key. Give each vest date its own key."
                         )
             before_unmatched: dict[tuple[int, int, date], Decimal] | None = (
                 None

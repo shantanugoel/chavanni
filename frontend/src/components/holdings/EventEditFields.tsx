@@ -195,7 +195,7 @@ export const EventEditFields: React.FC<{
                 ...rsuVestOptions.map((o) => ({ value: o.key, label: o.label })),
                 ...(draft.linked_vest_key &&
                 !rsuVestOptions.some((o) => o.key === draft.linked_vest_key)
-                  ? [{ value: draft.linked_vest_key, label: draft.linked_vest_key }]
+                  ? [{ value: draft.linked_vest_key, label: "Linked RSU vest" }]
                   : []),
               ]}
             />

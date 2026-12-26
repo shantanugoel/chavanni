@@ -5024,6 +5024,8 @@ export interface components {
             grant_number?: string | null;
             /** Vest Date */
             vest_date?: string | null;
+            /** Vest Period */
+            vest_period?: string | null;
             /**
              * Settled Quantity
              * @description Units of a depository row that existing broker trades settle (they add no units).

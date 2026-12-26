@@ -2459,6 +2459,7 @@ class DiffEventDto(BaseModel):
     employer_tax_inr_per_share: str | None = None
     grant_number: str | None = None
     vest_date: str | None = None
+    vest_period: str | None = None
     settled_quantity: str = Field(
         default="0.0000",
         description="Units of a depository row that existing broker trades settle (they add no units).",

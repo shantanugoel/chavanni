@@ -312,9 +312,11 @@ def _expanded_change_deletion(
 def expanded_rsu_cover_sales_for_event(
     conn: sqlite3.Connection,
     event_id: int,
+    *,
+    exclude_event_ids: set[int] | None = None,
 ) -> tuple[str | None, list[sqlite3.Row]]:
     """If `event_id` is an active RSU_VEST with a vest key and no surviving sibling vest for the
-    same owner, return `(vest_key, linked cover SELLs)`."""
+    same owner (outside `exclude_event_ids`), return `(vest_key, linked cover SELLs)`."""
     from chavanni.core.rsu import active_linked_cover_sales, active_vests_for_key, rsu_vest_key
 
     row = conn.execute(
@@ -337,12 +339,13 @@ def expanded_rsu_cover_sales_for_event(
     if not vkey:
         return None, []
     # If another active vest tranche for the same owner & group still carries this key, keep covers.
+    excluded = {int(event_id)} | set(exclude_event_ids or ())
     other_vests = active_vests_for_key(
         conn,
         instrument_id=int(row["instrument_id"]),
         vest_key=vkey,
         account_id=int(row["account_id"]),
-        exclude_event_ids={int(event_id)},
+        exclude_event_ids=excluded,
     )
     if other_vests:
         return vkey, []
@@ -2221,16 +2224,22 @@ def edit_event(
             for sib in sibling_vests:
                 if str(sib["trade_date"])[:10] != trade_d.isoformat():
                     raise ValueError(
-                        f"Another RSU vest on {str(sib['trade_date'])[:10]} already uses vest key "
-                        f"'{final_vkey}'. Give each vest date its own key."
+                        f"Another RSU vest on {str(sib['trade_date'])[:10]} already uses this "
+                        "vest key. Give each vest date its own key."
                     )
     elif ev_type == "SELL":
         merged_rsu = {}
         unlinking = linked_vest_key is not None and str(linked_vest_key).strip() == ""
+        old_lkey = str(old_rsu_values.get(RSU_LINKED_VEST_KEY) or "").strip()
+        relinking = (
+            linked_vest_key is not None
+            and str(linked_vest_key).strip() != ""
+            and str(linked_vest_key).strip() != old_lkey
+        )
         for key in (RSU_LINKED_VEST_KEY, RSU_GRANT_NUMBER_KEY, RSU_VEST_DATE_KEY):
             incoming = rsu_inputs[key]
             if incoming is None:
-                if unlinking and key == RSU_VEST_DATE_KEY:
+                if (unlinking or relinking) and key == RSU_VEST_DATE_KEY:
                     continue
                 if key in old_rsu_values:
                     merged_rsu[key] = old_rsu_values[key]
@@ -2250,6 +2259,8 @@ def edit_event(
                 event_type=ev_type,
                 quantity=calc_qty if calc_qty > ZERO else qty_d,
                 detail=merged_rsu,
+                price=px_d,
+                amount=amt_d,
             )
         target_lkey = new_rsu_values.get(RSU_LINKED_VEST_KEY)
         if target_lkey:
