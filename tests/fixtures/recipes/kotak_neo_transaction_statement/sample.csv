@@ -1,0 +1,5 @@
+﻿Trade Date,Trade Time,Order Time,Security Name,ISIN,Exchange,Order Source,Transaction Type,Quantity,Market Rate,Total,GST,Brokerage,Misc.,Total Charges,STT/CTT
+20/05/2025,11:30:00,11:30:00,Sample Gold ETF,INF000A01017   ,NSE,SIPIT,Buy,40,100.25,4010,0.02,0,0.78,0.8,4.01
+16/04/2025,14:05:10,14:05:10,Sample Alpha Motors Ltd,INE000A01018   ,NSE,Kotak Neo,Sell,10,252.5,2525,0,0.01,0.08,0.09,0.63
+16/04/2025,10:15:00,10:15:00,Sample Alpha Motors Ltd,INE000A01018   ,NSE,Kotak Neo,Buy,10,250,2500,0.01,0,0.17,0.18,0
+15/04/2025,09:15:05,09:15:05,GOVERNMENT OF SAMPLE - 7.00 FV RS 100,IN0000000019   ,NSE,Kotak Neo,Buy,50,98.4,4920,0.03,0.01,0.15,0.19,4.92
