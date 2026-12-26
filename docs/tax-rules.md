@@ -444,7 +444,7 @@ Two worksheets to copy from, for one person who answered that they were resident
 | Sale proceeds | Before fees, first-in, first-out | 31 December |
 
 - **Dividends and sale proceeds at each day's own rate** are in the CSV and in a row's details, because sources differ on the rate.
-- **A missing price or rate is never filled in.** Every day the US market was open needs a closing price, or the highest value is `—` and the days are listed. An earlier price is used only when the market was closed, and an earlier rate only within seven days and once a later rate shows that SBI published none.
+- **A missing price or rate is never filled in.** Every day the US market was open needs a closing price, or the highest value is `—` and the days are listed. An earlier price is used only when the market was closed, and an earlier rate only within seven days and once SBI's synced or bundled rates reach the day, which shows that SBI published none.
 - **Before the year is over**, figures that need 31 December's price or rate say "not due yet".
 - **Transfers between a person's own accounts** keep the row, also while the shares are on the way. A transfer out with no match has no closing value, and none for the highest, until the transfer in is added or corrected, in the person's own account or another person's, or the merger is recorded instead. Shares that went to someone who isn't in the app stay listed: work those two figures out by hand.
 - **A foreign payment with a negative amount, or none,** isn't counted. It is listed to correct, and dividends of that share are unknown for the year. A blank amount in a file is stored as zero, so zero isn't taken as nothing paid.

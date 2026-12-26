@@ -553,7 +553,7 @@ def convert_foreign_dividend(ledger: Ledger, ev: LedgerEvent) -> ForeignDividend
 
     def rate(day: date) -> tuple[FxRateLookup | None, date | None]:
         wanted = previous_month_end(day)
-        fx = ledger.fx_store.lookup(ev.raw_currency, wanted) if ledger.fx_store else None
+        fx = ledger.fx_store.tax_lookup(ev.raw_currency, wanted) if ledger.fx_store else None
         return fx, None if fx is not None else wanted
 
     gross_rate, gross_missing = rate(ev.trade_date)

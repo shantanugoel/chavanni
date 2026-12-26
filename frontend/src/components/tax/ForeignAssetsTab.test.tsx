@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { components } from "../../api/schema";
@@ -234,5 +234,30 @@ describe("ForeignAssetsTab", () => {
     expect(section.textContent).toContain("Not recorded. Edit the dividend to add it.");
     expect(section.textContent).toContain("Foreign tax in all: —");
     expect(section.textContent).toContain("Some foreign tax isn't known.");
+  });
+
+  it("says there were no foreign dividends only when none was left out either", async () => {
+    const tax = {
+      form: "Form 67",
+      rows: [],
+      tax_total: "0.00",
+      accountant: null,
+      accountant_note: null,
+      left_out: [] as string[],
+      disclaimer: "Best effort, not verified.",
+      notes: [],
+    };
+    const openSection = async () => screen.findByRole("region", { name: "Foreign tax for Form 67" });
+    answer = { fy: FY, assets: null, tax };
+    show();
+    expect((await openSection()).textContent).toContain("No foreign dividends in this year.");
+    cleanup();
+
+    const reason = "Dividend reinvest of Example Inc on 2025-06-02: add it by hand.";
+    answer = { fy: FY, assets: null, tax: { ...tax, tax_total: null, left_out: [reason] } };
+    show();
+    const section = await openSection();
+    expect(section.textContent).toContain(reason);
+    expect(section.textContent).not.toContain("No foreign dividends");
   });
 });

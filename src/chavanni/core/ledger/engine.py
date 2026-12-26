@@ -24,7 +24,7 @@ from typing import Any, cast
 from chavanni.core.account_labels import account_label as format_account_label
 from chavanni.core.clock import indian_fy as indian_fy
 from chavanni.core.clock import to_ist_date, today_ist
-from chavanni.core.fx import FxRateStore, load_fx_store, previous_month_end
+from chavanni.core.fx import FxRateLookup, FxRateStore, load_fx_store, previous_month_end
 from chavanni.core.labels import join_unique_notes as _join_notes
 from chavanni.core.ledger.account_links import (
     AccountLinks,
@@ -501,6 +501,17 @@ def _parse_detail_money(raw: object) -> Decimal | None:
     return val
 
 
+def _basis_fx_rate(
+    fx_store: FxRateStore | None, basis: str, currency: str, day: date
+) -> FxRateLookup | None:
+    """The rate that turns this day's money into rupees on a `book` or `tax` ledger."""
+    if fx_store is None:
+        return None
+    if basis == LEDGER_BASIS_TAX:
+        return fx_store.tax_lookup(currency, day)
+    return fx_store.lookup(currency, day)
+
+
 def _convert_event_to_inr(
     ev: LedgerEvent,
     *,
@@ -573,7 +584,7 @@ def _convert_event_to_inr(
     fx_target = (
         base_date if basis == LEDGER_BASIS_BOOK else previous_month_end(base_date)
     )
-    fx = fx_store.lookup(orig_ccy, fx_target) if fx_store is not None else None
+    fx = _basis_fx_rate(fx_store, basis, orig_ccy, fx_target)
     if fx is None:
         cleaned_detail = {
             k: v for k, v in raw_detail.items() if k not in CONVERTED_DETAIL_MONEY_KEYS
@@ -626,7 +637,7 @@ def _employer_valued_event(
     """An employee share at the rupee value its employer taxed; only its fees need a rate."""
     per_share = Decimal(str(raw_detail[RSU_EMPLOYER_TAX_INR_KEY]))
     target = previous_month_end(acquisition_date(ev))
-    fx = fx_store.lookup(currency, target) if fx_store is not None else None
+    fx = _basis_fx_rate(fx_store, LEDGER_BASIS_TAX, currency, target)
     fees_need_rate = fx is None and ev.fees != ZERO
     return replace(
         ev,
@@ -9618,8 +9629,7 @@ def _convert_price_point(
         if ledger.basis == LEDGER_BASIS_BOOK
         else previous_month_end(valuation_date)
     )
-    fx_store = ledger.fx_store
-    fx = fx_store.lookup(pt_ccy, fx_target) if fx_store is not None else None
+    fx = _basis_fx_rate(ledger.fx_store, ledger.basis, pt_ccy, fx_target)
     if fx is None:
         return None, fx_target
     return (
@@ -11063,7 +11073,7 @@ def compute_reconcile(
             if ledger.basis == LEDGER_BASIS_BOOK
             else previous_month_end(sn.as_of)
         )
-        fx = ledger.fx_store.lookup(inst_ccy, fx_target) if ledger.fx_store is not None else None
+        fx = _basis_fx_rate(ledger.fx_store, ledger.basis, inst_ccy, fx_target)
         if fx is None:
             return None
         return sn.reported_value * fx.rate

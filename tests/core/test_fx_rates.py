@@ -197,6 +197,37 @@ def test_bundled_sbi_archive_rules_zeros_multi_rate_gaps_and_month_end(
     conn.close()
 
 
+def test_tax_takes_an_older_rate_only_once_sbi_rates_reach_the_day(tmp_path: Path) -> None:
+    _cfg, conn, _acc = _setup(tmp_path)
+
+    def add(day: str, source: str, rate: str) -> None:
+        with write_tx(conn):
+            conn.execute(
+                "INSERT INTO fx_rates (base, quote, as_of, source, rate) "
+                "VALUES ('USD', 'INR', ?, ?, ?)",
+                (day, source, rate),
+            )
+
+    def for_tax(day: date) -> tuple[date, Decimal] | None:
+        found = load_fx_store(conn).tax_lookup("usd", day)
+        return None if found is None else (found.as_of, found.rate)
+
+    # The bundled rates reach past 31 December 2023, which SBI published none for.
+    assert for_tax(date(2023, 12, 31)) == (date(2023, 12, 30), Decimal("82.78"))
+
+    wanted = date(2026, 12, 31)
+    add("2026-12-28", SOURCE_SBI_TT_BUY, "92.00")
+    assert for_tax(wanted) is None
+    assert load_fx_store(conn).lookup("USD", wanted) is not None
+    # A rate typed for a later day doesn't show what SBI published.
+    add("2027-01-03", SOURCE_MANUAL, "95.00")
+    assert for_tax(wanted) is None
+    assert for_tax(date(2027, 1, 3)) == (date(2027, 1, 3), Decimal("95.00"))
+    add("2027-01-04", SOURCE_SBI_TT_BUY, "96.00")
+    assert for_tax(wanted) == (date(2026, 12, 28), Decimal("92.00"))
+    conn.close()
+
+
 def test_manual_override_precedence_api_and_validation(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

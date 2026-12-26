@@ -32,6 +32,7 @@ from chavanni.core.ledger.engine import (
     compute_unmatched_sales,
     load_ledger,
     open_lot_tax_context,
+    price_on_status,
     replay_lots,
     tax_basis_ledger,
     tax_basis_replay,
@@ -41,6 +42,7 @@ from chavanni.core.ledger.models import Ledger
 from chavanni.core.ledger.mutations import edit_event
 from chavanni.core.ledger.quality import UNMATCHED_FOREIGN_SALE_NOTE, UNMATCHED_SALE_NOTE
 from chavanni.core.pans import pan_ids
+from chavanni.core.rsu import RSU_EMPLOYER_TAX_INR_KEY
 from chavanni.core.tax import foreign
 from chavanni.core.tax.foreign import FOREIGN_TAX_DISCLAIMER, foreign_lot_no_term_reason
 from chavanni.core.tax.gains import GainsReport, realized_gains, tax_harvesting
@@ -146,12 +148,12 @@ class Book:
     def resident(self, answer: bool | None = True, *, pan: str = PAN_A, fy: str = FY) -> None:
         set_tax_residency(self.conn, pan, fy, answer)
 
-    def rate(self, day: str, value: str) -> None:
+    def rate(self, day: str, value: str, *, source: str = "manual") -> None:
         with write_tx(self.conn):
             self.conn.execute(
                 "INSERT OR REPLACE INTO fx_rates (base, quote, as_of, source, rate)"
-                " VALUES ('USD', 'INR', ?, 'manual', ?)",
-                (day, value),
+                " VALUES ('USD', 'INR', ?, ?, ?)",
+                (day, source, value),
             )
 
     def split(self, inst: int, day: str, new: str = "2", old: str = "1", kind: str = "SPLIT") -> None:
@@ -1065,6 +1067,57 @@ def test_dividend_and_its_foreign_tax_use_their_own_month_ends(book: Book) -> No
     assert (inc.taxable_dividend, inc.total_income) == (Decimal("8332.00"), Decimal("8332.00"))
     assert row.rule_evidence == "unverified" and inc.not_verified
     assert inc.foreign_tax is not None and inc.foreign_tax.residency == "yes"
+
+
+def test_tax_figures_wait_until_sbi_rates_reach_the_month_end(book: Book) -> None:
+    inst = book.share()
+    book.resident()
+    # The bundled rates stop on 23 December and the last synced one is for the 28th.
+    book.rate("2026-12-28", "92", source="sbi_tt_buy")
+    book.add(inst, "BUY", "2026-05-15", "10", "100")
+    sale = book.add(inst, "SELL", "2027-01-04", "4", "150")
+    book.add(
+        inst, "DIVIDEND", "2027-01-04", "0", "0", amount="10",
+        detail={"foreign_tax_withheld": "1.50"},
+    )
+    vest = {RSU_EMPLOYER_TAX_INR_KEY: "9000"}
+    free = book.add(inst, "RSU_VEST", "2027-01-04", "2", "150", detail=vest)
+    charged = book.add(inst, "RSU_VEST", "2027-01-04", "2", "150", fees="3", detail=vest)
+    wanted = date(2026, 12, 31)
+
+    ledger = book.ledger(date(2027, 1, 15))
+    gains = realized_gains(ledger, FY, PAN_A)
+    assert gains.rows == []
+    [left_out] = gains.incomplete_rows
+    assert (left_out.status, left_out.fx_missing_date) == ("needs_fx_rate", wanted)
+    [paid] = compute_income(ledger, FY, pan=PAN_A).events
+    assert paid.foreign is not None
+    assert (paid.foreign.gross, paid.foreign.foreign_tax) == (None, None)
+    assert (paid.foreign.gross_missing_for, paid.foreign.foreign_tax_missing_for) == (
+        wanted,
+        wanted,
+    )
+    # A vest at the employer's rupee value needs a rate only for its fees.
+    taxed = {ev.id: ev for ev in tax_basis_ledger(ledger).events}
+    assert (taxed[free].price, taxed[free].fx_missing_date) == (Decimal("9000"), None)
+    assert taxed[charged].fx_missing_date == wanted
+    assert price_on_status(tax_basis_ledger(ledger), inst, date(2027, 1, 4)) == (None, wanted)
+    # What was paid and what it is worth still use the trade day's latest rate.
+    [booked] = [ev for ev in ledger.events if ev.id == sale]
+    assert (booked.amount, booked.fx_date) == (Decimal("55200"), date(2026, 12, 28))
+    value, _missing = price_on_status(ledger, inst, date(2027, 1, 4))
+    assert value is not None and value.price == Decimal("13800")
+
+    book.rate("2026-12-31", "93")
+    ledger = book.ledger(date(2027, 1, 15))
+    [row] = realized_gains(ledger, FY, PAN_A).rows
+    assert row.sale_consideration == Decimal("55800.00")
+    [paid] = compute_income(ledger, FY, pan=PAN_A).events
+    assert paid.foreign is not None
+    assert (paid.foreign.gross, paid.foreign.foreign_tax) == (
+        Decimal("930.00"),
+        Decimal("139.50"),
+    )
 
 
 def test_a_missing_foreign_tax_rate_keeps_the_dividend_and_names_the_date(book: Book) -> None:

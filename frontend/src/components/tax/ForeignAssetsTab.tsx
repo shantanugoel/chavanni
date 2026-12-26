@@ -379,7 +379,8 @@ const ForeignTaxSection: React.FC<{ tax: TaxWorksheet; fy: string; privacy: bool
       </Callout>
     )}
     {tax.rows.length === 0 ? (
-      <p className="text-sm">No foreign dividends in this year.</p>
+      // With one left out, its reason below says what happened.
+      tax.left_out.length === 0 && <p className="text-sm">No foreign dividends in this year.</p>
     ) : (
       <Card className="divide-y divide-rule">
         {tax.rows.map((row) => (

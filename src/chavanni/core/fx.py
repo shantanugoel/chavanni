@@ -16,6 +16,8 @@ Lookup rules:
 - On any given date `d`, `manual` wins over `sbi_tt_buy` (DB), which wins over the bundled copy.
   Across dates within the 7-day window, the most recent date wins (so a manual rate on an older
   date does not beat a newer published SBI rate).
+- Tax (`tax_lookup`) carries an earlier rate back only once SBI's own rates (synced or bundled)
+  reach the day asked for. Until then SBI may still publish one for it.
 - "Previous month-end" is a pure Python date helper (`previous_month_end`), not a stored rate type.
 """
 
@@ -27,7 +29,7 @@ import io
 import logging
 import sqlite3
 from collections.abc import Collection, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, timedelta
 from decimal import Decimal, InvalidOperation
 from functools import lru_cache
@@ -231,6 +233,15 @@ class FxRateStore:
     manual: Mapping[str, Mapping[date, tuple[Decimal, str | None]]]
     sbi: Mapping[str, Mapping[date, tuple[Decimal, str | None]]]
     bundled: Mapping[str, Mapping[date, tuple[Decimal, str | None]]]
+    _published_through: Mapping[str, date] = field(init=False, repr=False, compare=False)
+
+    def __post_init__(self) -> None:
+        through: dict[str, date] = {}
+        for rates in (self.sbi, self.bundled):
+            for base, by_day in rates.items():
+                if by_day:
+                    through[base] = max(through.get(base, date.min), max(by_day))
+        object.__setattr__(self, "_published_through", through)
 
     def latest_date(self, base: str) -> date | None:
         clean_base = base.strip().upper()
@@ -249,6 +260,14 @@ class FxRateStore:
             *self.bundled.get(clean_base, {}).keys(),
         ]
         return min(dates) if dates else None
+
+    def tax_lookup(self, base: str, target_date: date) -> FxRateLookup | None:
+        """`lookup` for tax figures: an earlier rate waits until SBI's rates reach the day."""
+        found = self.lookup(base, target_date)
+        if found is None or found.as_of == target_date:
+            return found
+        through = self._published_through.get(found.base)
+        return found if through is not None and through >= target_date else None
 
     def lookup(
         self,
