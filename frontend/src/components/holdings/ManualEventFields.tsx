@@ -674,7 +674,7 @@ export const ManualEventFields: React.FC<{
               <div className="text-xs font-semibold text-ink-muted">
                 Foreign dividend tax withheld (optional)
               </div>
-              <div className="grid grid-cols-3 gap-2">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                 <Field label={`Tax withheld (${sym})`}>
                   <Input
                     value={mForm.foreign_tax_withheld}

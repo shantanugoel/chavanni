@@ -38,6 +38,7 @@ from chavanni.core.ledger.models import (
     UnmatchedSale,
 )
 from chavanni.core.ledger.mutations import (
+    MANUAL_PRICE_KINDS,
     format_event_decimal,
 )
 from chavanni.core.ledger.quality import (
@@ -722,6 +723,8 @@ def _holding_dto(
         fx_rate=_s(getattr(h, "fx_rate", None), 4),
         fx_rate_date=h.fx_rate_date.isoformat() if getattr(h, "fx_rate_date", None) else None,
         price_source=h.price_source,
+        takes_manual_price=inst is not None and inst.kind in MANUAL_PRICE_KINDS,
+        fx_missing_date=h.fx_missing_date.isoformat() if h.fx_missing_date else None,
         market_value=_s(h.market_value),
         day_change=_s(h.day_change),
         day_change_pct=_s(h.day_change_pct, 1),

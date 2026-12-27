@@ -6587,6 +6587,16 @@ export interface components {
             /** Price Source */
             price_source: string | null;
             /**
+             * Takes Manual Price
+             * @description True when a closing price can be typed in for this kind of holding.
+             */
+            takes_manual_price: boolean;
+            /**
+             * Fx Missing Date
+             * @description Date with no exchange rate, when that leaves a foreign holding without a value.
+             */
+            fx_missing_date?: string | null;
+            /**
              * Market Value
              * @description Market value in INR when a price is available; None for a holding with no price.
              */

@@ -7,6 +7,7 @@ import {
   test,
   type AppServer,
 } from "./fixtures";
+import { HOLDING } from "./testData";
 
 let server: AppServer;
 
@@ -238,5 +239,95 @@ test("Uncovered holdings fit at 390 px as cards, with the reason readable", asyn
     const reasonBox = await cards.locator("article").first().locator(".leading-snug").first().boundingBox();
     expect(reasonBox).not.toBeNull();
     if (reasonBox) expect(reasonBox.width).toBeGreaterThan(150);
+  }
+});
+
+async function addEntry(page: Page, entry: Record<string, string>): Promise<void> {
+  // A new holding is otherwise looked up on an outside site for its price.
+  server.runPython([
+    "-c",
+    "from chavanni.core.config import Config; from chavanni.core.db.connect import connect_rw; " +
+      "from chavanni.core.settings import set_app_settings; " +
+      "set_app_settings(connect_rw(Config.load().db_path), {'per_holding_lookups_enabled': 'false'})",
+  ]);
+  const res = await page.request.post(`${server.url}/api/manual-events`, {
+    headers: { Origin: server.url },
+    data: { pan: HOLDING.pan, trade_date: "2025-05-15", ...entry },
+  });
+  expect(res.ok(), await res.text()).toBeTruthy();
+}
+
+async function openHolding(page: Page, name: string) {
+  await page.locator("table").getByText(name).first().click();
+  const panel = page.getByRole("complementary", { name });
+  await expect(panel).toBeVisible();
+  return panel;
+}
+
+test("a vest keeps both share fields while they are retyped, and says why a save is refused", async ({
+  page,
+}) => {
+  await signInWithCreateSession(server, page.context());
+  await addEntry(page, {
+    kind: "equity",
+    currency: "USD",
+    name: "Example Vest Corp",
+    ticker: "EXVEST",
+    account_institution: "Example Stock Plan",
+    event_type: "RSU_VEST",
+    quantity: "7",
+    vested_shares: "10",
+    withheld_shares: "3",
+    price: "100",
+    amount: "700",
+  });
+  await page.goto(`${server.url}/holdings`);
+  const panel = await openHolding(page, "Example Vest Corp");
+  await panel.getByRole("button", { name: /^Edit transaction / }).click();
+  const vested = panel.getByLabel("Vested shares");
+  const withheld = panel.getByLabel("Withheld shares");
+  const save = panel.getByRole("button", { name: "Save changes" });
+
+  await vested.fill("");
+  await save.click();
+  await expect(panel.getByText("Clear withheld_shares too.")).toBeVisible();
+
+  await withheld.fill("");
+  await expect(vested).toBeVisible();
+  await expect(withheld).toBeVisible();
+  await vested.fill("10");
+  await save.click();
+  await expect(panel.getByText(/minus withheld_shares \(0\)/)).toBeVisible();
+
+  await vested.fill("7");
+  await save.click();
+  await expect(save).toHaveCount(0);
+  await expect(panel.getByText("(3 withheld)")).toHaveCount(0);
+});
+
+test("an Indian stock and fund with no price take one typed by hand", async ({ page }) => {
+  await signInWithCreateSession(server, page.context());
+  const unpriced = [
+    { kind: "equity", name: "Example Unpriced Ltd", ticker: "EXUNPR" },
+    { kind: "mutual_fund", name: "Example Unpriced Fund" },
+  ];
+  for (const holding of unpriced) {
+    await addEntry(page, {
+      ...holding,
+      account_institution: "Example Broking",
+      event_type: "BUY",
+      quantity: "10",
+      price: "100",
+      amount: "1000",
+    });
+  }
+  for (const { name } of unpriced) {
+    await page.goto(`${server.url}/holdings`);
+    const panel = await openHolding(page, name);
+    await panel.getByRole("button", { name: "Set price" }).click();
+    await panel.getByLabel("Closing price (₹)").fill("150");
+    await panel.getByRole("button", { name: "Save price" }).click();
+    await expect(panel.getByTestId("manual-price-panel")).toContainText("Typed price:");
+    await expect(panel).toContainText("₹1,500.00");
   }
 });

@@ -354,6 +354,52 @@ def test_price_missing_makes_holding_and_net_worth_unknown_without_inventing_zer
     conn.close()
 
 
+def test_an_unpriced_holding_takes_a_typed_price_only_where_one_would_give_it_a_value(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Long after the bundled exchange rates end, so a dollar holding has none to convert with.
+    monkeypatch.setattr(clock, "now_utc", lambda: datetime(2030, 1, 7, 6, tzinfo=UTC))
+    cfg, conn = _setup(tmp_path)
+    with _client(cfg, conn) as client:
+        _manual(client)
+        _manual(client, kind="mutual_fund", isin="INF179K01XQ0", ticker=None, name="Example Fund",
+                account_external_id="F-1")
+        # A gold bond saved as a custom asset: shown as a bond, but its stored kind takes no price.
+        _manual(client, isin="IN0020200104", ticker=None, name="Example Gold Bond",
+                account_external_id="G-1")
+        with write_tx(conn):
+            conn.execute("UPDATE instruments SET kind = 'custom' WHERE isin = 'IN0020200104'")
+        _manual(client, isin="US0378331005", ticker="AAPL", name="Apple Inc", currency="USD",
+                account_external_id="US-1")
+
+        def rows() -> dict[str, dict]:
+            return {h["name"]: h for h in client.get("/api/holdings").json()}
+
+        held = rows()
+        for name in ("HDFC Bank Ltd", "Example Fund", "Apple Inc"):
+            assert held[name]["market_value"] is None
+            assert held[name]["takes_manual_price"] is True
+            assert held[name]["fx_missing_date"] is None
+        bond = held["Example Gold Bond"]
+        assert (bond["kind"], bond["takes_manual_price"]) == ("sgb", False)
+
+        for name in ("HDFC Bank Ltd", "Example Fund", "Example Gold Bond", "Apple Inc"):
+            saved = client.put(
+                f"/api/instruments/{held[name]['instrument_id']}/price",
+                json={"as_of": "2026-12-09", "price": "150"},
+                headers=ORIGIN,
+            )
+            assert saved.status_code == (400 if name == "Example Gold Bond" else 200), saved.text
+
+        priced = rows()
+        assert priced["HDFC Bank Ltd"]["market_value"] == "1500.00"
+        assert priced["Example Fund"]["market_value"] == "1500.00"
+        # A price is stored, so only the exchange rate is missing.
+        assert priced["Apple Inc"]["market_value"] is None
+        assert priced["Apple Inc"]["fx_missing_date"] == "2030-01-07"
+    conn.close()
+
+
 def test_price_stale_uses_one_limit_per_kind_and_includes_weekends(tmp_path: Path) -> None:
     # Existing feed limits: funds 3 calendar days, listed shares/ETFs/SGBs 4 calendar days.
     assert price_is_stale("mutual_fund", date(2026, 12, 7), date(2026, 12, 10)) is False

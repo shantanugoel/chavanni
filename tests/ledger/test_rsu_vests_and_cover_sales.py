@@ -19,6 +19,7 @@ from chavanni.core.config import Config
 from chavanni.core.db.connect import connect_rw, write_tx
 from chavanni.core.db.migrate import migrate
 from chavanni.core.ingest.parsers.chavanni_csv import parse_chavanni_csv
+from chavanni.core.ingest.parsers.standard_statement import parse_standard_statement_dict
 from chavanni.core.ingest.pipeline import commit_import, preview_import, preview_statement
 from chavanni.core.ingest.pipeline.reread import commit_reread_import, reread_import_preview
 from chavanni.core.ingest.pipeline.undo import reverse_import
@@ -54,6 +55,7 @@ from chavanni.core.tax.gains import realized_gains
 from chavanni.mcp.server import TokenScope, create_ext_read_service
 from chavanni.web.app import create_app
 from chavanni.web.auth import create_session, session_cookie_name
+from tests.support.app import mcp_call
 
 PAN_A = "ABCDE1234F"
 
@@ -2468,3 +2470,199 @@ def test_cross_file_withholding_zero_cover_prices_and_multi_tranche_change_sets(
     ud_mamb = next(ud for ud in rep_mamb.unmatched_disposals if ud.event_id == c_mamb2)
     assert ud_mamb.unmatched_reason == UNMATCHED_REASON_VEST_AMBIGUOUS
     conn.close()
+
+
+# A vest of 10 with 3 withheld (7 received), or a vest of 7 with none withheld.
+_CLEARED_VEST_FIELDS = {
+    "withheld": ("3", {"withheld_shares": ""}, "withheld_shares (0)"),
+    "withheld_and_quantity_to_vested": (
+        "3",
+        {"withheld_shares": "", "quantity": "10", "amount": "1000"},
+        ("10", "10", None),
+    ),
+    "withheld_and_vested_to_quantity": (
+        "3",
+        {"withheld_shares": "", "vested_shares": "7"},
+        ("7", "7", None),
+    ),
+    "vested_while_withheld_stays": ("3", {"vested_shares": ""}, "Clear withheld_shares too"),
+    "vested_and_quantity_while_withheld_stays": (
+        "3",
+        {"vested_shares": "", "quantity": "8", "amount": "800"},
+        "Clear withheld_shares too",
+    ),
+    "both": ("3", {"vested_shares": "", "withheld_shares": ""}, ("7", None, None)),
+    "both_and_quantity": (
+        "3",
+        {"vested_shares": "", "withheld_shares": "", "quantity": "8", "amount": "800"},
+        ("8", None, None),
+    ),
+    "vested_and_zero_withheld": (
+        "3",
+        {"vested_shares": "", "withheld_shares": "0"},
+        ("7", None, None),
+    ),
+    "vested_with_none_withheld": (None, {"vested_shares": ""}, ("7", None, None)),
+    "vested_and_quantity_with_none_withheld": (
+        None,
+        {"vested_shares": "", "quantity": "8", "amount": "800"},
+        ("8", None, None),
+    ),
+}
+
+
+@pytest.mark.parametrize("through", ["web", "mcp"])
+@pytest.mark.parametrize("case", _CLEARED_VEST_FIELDS)
+def test_clearing_vest_share_fields_never_changes_another_figure_by_itself(
+    tmp_path: Path, case: str, through: str
+) -> None:
+    withheld, changes, outcome = _CLEARED_VEST_FIELDS[case]
+    cfg, conn = _make_env(tmp_path)
+    client = _client(cfg, conn)
+    vest = {
+        "pan": PAN_A,
+        "kind": "equity",
+        "currency": "USD",
+        "name": "Acme Corp",
+        "ticker": "ACME",
+        "event_type": "RSU_VEST",
+        "trade_date": "2025-05-15",
+        "quantity": "7",
+        "vested_shares": "10" if withheld else "7",
+        "price": "100.00",
+        "amount": "700.00",
+    }
+    if withheld:
+        vest["withheld_shares"] = withheld
+    created = client.post("/api/manual-events", json=vest)
+    assert created.status_code == 200, created.text
+    event_id = created.json()["event_id"]
+
+    def stored_rows() -> int:
+        return conn.execute("SELECT COUNT(*) FROM ledger_events").fetchone()[0]
+
+    def active_vest():
+        return next(
+            e for e in load_ledger(conn).listed_events if e.event_type == "RSU_VEST"
+        )
+
+    before = (stored_rows(), active_vest().id, active_vest().detail)
+    refusal = outcome if isinstance(outcome, str) else None
+
+    if through == "web":
+        res = client.patch(f"/api/events/{event_id}", json=changes)
+        if refusal:
+            assert res.status_code == 400, res.text
+            assert refusal in res.json()["detail"]
+        else:
+            assert res.status_code == 200, res.text
+    else:
+        row = mcp_call(cfg, "list_events", {})["rows"][0]
+        expected = {
+            k: row.get(f"exact_{k}", row.get(k))
+            for k in ("event_type", "trade_date", "quantity", "price", "amount", "fees")
+        }
+        receipt = mcp_call(
+            cfg,
+            "propose_transaction_changes",
+            {
+                "changes": [
+                    {
+                        "op": "transaction_edit",
+                        "event_id": event_id,
+                        "expected": expected,
+                        "changes": changes,
+                    }
+                ]
+            },
+        )
+        item_id = conn.execute(
+            "SELECT review_item_id FROM review_submissions WHERE id = ?",
+            (receipt["submission_id"],),
+        ).fetchone()[0]
+        preview = preview_review_item(conn, cfg, item_id)
+        blocking = preview["change_set_preview"]["blocking_errors"]
+
+        def approve() -> None:
+            approve_review_item(conn, cfg, item_id, preview_revision=preview["preview_revision"])
+
+        if refusal:
+            assert any(refusal in message for message in blocking), blocking
+            with pytest.raises(ValueError):
+                approve()
+        else:
+            assert not blocking
+            approve()
+
+    if refusal:
+        assert (stored_rows(), active_vest().id, active_vest().detail) == before
+        return
+    assert isinstance(outcome, tuple)
+    quantity, vested, left_withheld = outcome
+    saved = active_vest()
+    assert saved.quantity == Decimal(quantity)
+    assert saved.detail.get("vested_shares") == vested
+    assert saved.detail.get("withheld_shares") == left_withheld
+
+
+_VEST_FILE_FAULTS = {
+    # (rows before the faulty one, the faulty row, field, message)
+    "one_key_on_two_dates": (
+        [("RSU_VEST", "2024-02-10", "10", "K1", "", "")],
+        ("RSU_VEST", "2024-03-10", "10", "K1", "", ""),
+        "rsu_vest_key",
+        "multiple dates",
+    ),
+    "cover_sale_before_its_vest": (
+        [("RSU_VEST", "2024-02-10", "10", "K1", "", "")],
+        ("SELL", "2024-02-01", "3", "", "K1", ""),
+        "linked_vest_key",
+        "cannot be before",
+    ),
+    "cover_sale_of_a_vest_with_withheld_shares": (
+        [("RSU_VEST", "2024-02-10", "7", "K1", "", "3")],
+        ("SELL", "2024-02-11", "3", "", "K1", ""),
+        "linked_vest_key",
+        "already has withheld_shares",
+    ),
+}
+
+
+@pytest.mark.parametrize("blank_row", [False, True], ids=["no_blank", "after_blank_row"])
+@pytest.mark.parametrize("case", _VEST_FILE_FAULTS)
+def test_vest_and_cover_sale_errors_name_the_faulty_row(case: str, blank_row: bool) -> None:
+    earlier, faulty, field, message = _VEST_FILE_FAULTS[case]
+    names = ("event_type", "trade_date", "quantity", "rsu_vest_key", "linked_vest_key", "withheld_shares")
+    rows: list[dict[str, str]] = []
+    for values in [("BUY", "2024-01-02", "1", "", "", ""), *earlier, faulty]:
+        row = dict(zip(names, values, strict=True))
+        rows.append(
+            {
+                "account": "ET-1",
+                "institution": "E*TRADE",
+                "pan": PAN_A,
+                "kind": "equity",
+                "ticker": "ACME",
+                "name": "Acme Corp",
+                "currency": "USD",
+                "price": "100",
+                "amount": str(int(row["quantity"]) * 100),
+                **row,
+            }
+        )
+    if blank_row:
+        rows.insert(1, {})
+    header = list(rows[-1])
+    csv_text = "".join(
+        ",".join(cells) + "\n"
+        for cells in [header, *([row.get(key, "") for key in header] for row in rows)]
+    )
+
+    # The faulty row is last; the header is line 1.
+    with pytest.raises(Exception, match=message) as from_csv:
+        parse_chavanni_csv(csv_text.encode())
+    assert f"line {len(rows) + 1}:" in str(from_csv.value)
+
+    with pytest.raises(Exception, match=message) as from_statement:
+        parse_standard_statement_dict({"format": "statement-v1", "events": rows})
+    assert f"events[{len(rows) - 1}].{field}" in str(from_statement.value)

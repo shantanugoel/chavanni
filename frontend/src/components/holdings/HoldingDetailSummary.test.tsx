@@ -194,6 +194,7 @@ describe("HoldingDetailSummary", () => {
         ...detail(null).holding,
         instrument_id: 7,
         kind: "equity",
+        takes_manual_price: true,
         currency: "INR",
         latest_price: "155.25",
         price_date: "2026-06-15",
@@ -226,6 +227,7 @@ describe("HoldingDetailSummary", () => {
         ...detail(null).holding,
         instrument_id: 8,
         kind: "equity",
+        takes_manual_price: true,
         currency: "USD",
         latest_price: "12000.00",
         native_latest_price: "140.00",
@@ -252,6 +254,51 @@ describe("HoldingDetailSummary", () => {
     );
     expect((screen.getByLabelText("Price date") as HTMLInputElement).value).not.toBe("2025-01-10");
     expect((screen.getByLabelText("Closing price ($)") as HTMLInputElement).value).toBe("");
+  });
+
+  it("offers Set price for a held holding with no price, unless a typed price can't help", () => {
+    const panel = (holding: Record<string, unknown>) => (
+      <HoldingDetailSummary
+        detail={
+          {
+            ...detail(null),
+            holding: {
+              ...detail(null).holding,
+              kind: "equity",
+              market_value: null,
+              takes_manual_price: true,
+              ...holding,
+            },
+          } as unknown as Detail
+        }
+        privacy={false}
+        isSoldOut={false}
+        unmatchedSales={[]}
+        fmvMissingDetail={false}
+        taxClassRef={{ current: null }}
+        fmvRef={{ current: null }}
+        fmvEditSignal={0}
+        onSgbDetailsChanged={vi.fn(async () => {})}
+        onTaxClassChanged={vi.fn(async () => {})}
+        onFmvChanged={vi.fn(async () => {})}
+        onQuickAddTransaction={vi.fn()}
+      />
+    );
+    const setPrice = () => screen.queryByRole("button", { name: "Set price" });
+
+    const { rerender } = render(panel({ currency: "INR" }));
+    fireEvent.click(setPrice()!);
+    expect(screen.getByLabelText("Closing price (₹)")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+
+    rerender(panel({ instrument_id: 2, currency: "USD", fx_missing_date: "2025-01-10" }));
+    expect(setPrice()).toBeNull();
+    rerender(panel({ instrument_id: 3, currency: "USD" }));
+    expect(setPrice()).toBeTruthy();
+    rerender(panel({ instrument_id: 4, currency: "INR", takes_manual_price: false }));
+    expect(setPrice()).toBeNull();
+    rerender(panel({ instrument_id: 5, currency: "INR", units: "0.0000" }));
+    expect(setPrice()).toBeNull();
   });
 
   it("saves whether a foreign holding is a company share, and asks nothing for others", async () => {

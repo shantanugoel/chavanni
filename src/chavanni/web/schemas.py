@@ -1093,6 +1093,13 @@ class HoldingDto(BaseModel):
         description="Date of the exchange rate used to convert a foreign holding's value to rupees.",
     )
     price_source: str | None
+    takes_manual_price: bool = Field(
+        description="True when a closing price can be typed in for this kind of holding."
+    )
+    fx_missing_date: str | None = Field(
+        default=None,
+        description="Date with no exchange rate, when that leaves a foreign holding without a value.",
+    )
     market_value: str | None = Field(
         description="Market value in INR when a price is available; None for a holding with no price."
     )

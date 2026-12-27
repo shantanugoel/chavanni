@@ -14,6 +14,8 @@ export const EventEditFields: React.FC<{
   setDraft: React.Dispatch<React.SetStateAction<EventFormValues>>;
   originalEventType: string;
   isStatementOpening: boolean;
+  /** The saved vest has share counts, so their fields stay while both are being retyped. */
+  savedVestShares: boolean;
   gridClassName: string;
   taxableCorpusFieldClassName?: string;
   rsuVestOptions?: Array<{ key: string; label: string }>;
@@ -24,6 +26,7 @@ export const EventEditFields: React.FC<{
   setDraft,
   originalEventType,
   isStatementOpening,
+  savedVestShares,
   gridClassName,
   taxableCorpusFieldClassName,
   rsuVestOptions = [],
@@ -172,7 +175,7 @@ export const EventEditFields: React.FC<{
               }
             />
           </Field>
-          {(draft.vested_shares || draft.withheld_shares) && (
+          {(savedVestShares || draft.vested_shares || draft.withheld_shares) && (
             <>
               <Field label="Vested shares">
                 <Input

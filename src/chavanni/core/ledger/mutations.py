@@ -2139,6 +2139,10 @@ def edit_event(
                         "Cannot clear rsu_vest_key while cover sales are linked to this vest."
                     )
                 merged_rsu.pop(RSU_VEST_KEY, None)
+            elif key == RSU_WITHHELD_SHARES_KEY:
+                # Cleared means none withheld. Leaving it out would derive it again from
+                # vested_shares, and the save would change nothing.
+                merged_rsu[key] = "0"
         # A quantity-only edit on a vest with no withheld shares moves `vested_shares` with
         # `quantity` instead of silently inventing withheld shares out of the old vested count.
         old_withheld_val = old_rsu_values.get(RSU_WITHHELD_SHARES_KEY)
@@ -2163,6 +2167,13 @@ def edit_event(
                 event_type=ev_type,
                 quantity=calc_qty if calc_qty > ZERO else qty_d,
                 detail=merged_rsu,
+            )
+        # A cleared vested_shares that is back again was worked out from the withheld shares.
+        vested_cleared = vested_shares is not None and not str(vested_shares).strip()
+        if vested_cleared and RSU_VESTED_SHARES_KEY in new_rsu_values:
+            raise ValueError(
+                "vested_shares can't be cleared while withheld_shares is "
+                f"{new_rsu_values[RSU_WITHHELD_SHARES_KEY]}. Clear withheld_shares too."
             )
         # Cannot combine withheld shares with linked cover sales on the same vest.
         final_vkey = new_rsu_values.get(RSU_VEST_KEY)

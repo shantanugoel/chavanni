@@ -24,6 +24,11 @@ Notable, user-readable changes for each Chavanni release, newest first. Each ver
 - **EPF, PPF and FD amounts in privacy mode:** file previews, **Read this file again** and undo no longer show these balances' amounts as units, and the sample rows in column matching are masked too (#472).
 - **Tiny unit changes:** a change in the fifth decimal place or beyond now shows before and after in **Inbox → To review** instead of **No change** (#472).
 - **Proposed edits on phones:** long field changes, such as an RSU's employer value, now wrap instead of running off the screen (#472).
+- **Editing an RSU vest:** clearing **Vested shares** or **Withheld shares** no longer says it saved while changing nothing. It's cleared, or refused with the reason when the other figures wouldn't add up (#452).
+- **File errors about vests and cover sales:** CSV and `statement-v1` errors now name the row at fault instead of the first row (#452).
+- **Set price** now shows for a share, ETF, mutual fund or gold bond held in rupees that has no price (#452).
+- **Foreign dividends:** the **Tax date** you're adding is no longer cut off, on a phone or in the side panel on a wider screen (#452).
+
 
 ## [0.7.0] - 2026-12-27
 

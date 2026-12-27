@@ -1014,7 +1014,9 @@ def build_parsed_statement(
     # Validate same-file RSU vest/cover relationships: no duplicate vest keys across different
     # dates, no cover sale dated before its vest, and no vest combining withholding with cover sales.
     vest_dates_by_key: dict[tuple[str | None, str, str], tuple[date, bool]] = {}
-    for ev in events:
+    # Every row kept above became one event, so this is each event's place in the file.
+    source_rows = [idx for idx, _row_num, _row in normalized_events]
+    for idx, ev in zip(source_rows, events, strict=True):
         if ev.event_type != "RSU_VEST":
             continue
         vk = rsu_vest_key(ev.detail)
@@ -1029,13 +1031,13 @@ def build_parsed_statement(
         prev = vest_dates_by_key.get(k)
         if prev is not None and prev[0] != ev.trade_date:
             raise _ev_err(
-                0,
+                idx,
                 "rsu_vest_key",
                 f"The same RSU vest key appears on multiple dates ({prev[0].isoformat()} and "
                 f"{ev.trade_date.isoformat()}). Give each vest date its own key.",
             )
         vest_dates_by_key[k] = (ev.trade_date, has_wh or (prev[1] if prev else False))
-    for ev in events:
+    for idx, ev in zip(source_rows, events, strict=True):
         if ev.event_type != "SELL":
             continue
         lk = rsu_linked_vest_key(ev.detail)
@@ -1049,14 +1051,14 @@ def build_parsed_statement(
             v_date, has_wh = vinfo
             if ev.trade_date < v_date:
                 raise _ev_err(
-                    0,
+                    idx,
                     "linked_vest_key",
                     f"Cover sale on {ev.trade_date.isoformat()} cannot be before its linked "
                     f"RSU vest on {v_date.isoformat()}.",
                 )
             if has_wh:
                 raise _ev_err(
-                    0,
+                    idx,
                     "linked_vest_key",
                     "That RSU vest already has withheld_shares and cannot also link a cover sale.",
                 )

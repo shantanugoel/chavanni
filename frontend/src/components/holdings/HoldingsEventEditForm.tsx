@@ -107,6 +107,7 @@ export const HoldingsEventEditForm: React.FC<{
                 isStatementOpening={
                   editingEv.event_type === "OPENING_LOT" && editingEv.statement_units != null
                 }
+                savedVestShares={Boolean(editingEv.vested_shares || editingEv.withheld_shares)}
                 rsuVestOptions={(ev.allEvents ?? [])
                   .filter(
                     (e) =>

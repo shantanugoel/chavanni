@@ -1,4 +1,5 @@
 import type { Page } from "@playwright/test";
+import { THEMES } from "../src/theme/themes";
 import {
   disposeServer,
   expect,
@@ -496,4 +497,36 @@ test("imports an FD snapshot from the shared template and opens it in Fixed/Gold
   await expect(fd.getByRole("button", { name: /Edit FD details|Record FD transaction/ })).toHaveCount(0);
   await expect(page.getByRole("heading", { name: "Balance snapshots (1)" })).toBeVisible();
   await expect(page.getByRole("button", { name: /Edit transaction/ })).toBeDisabled();
+});
+
+test("a foreign dividend's whole tax date shows in its field in every theme", async ({ page }) => {
+  test.setTimeout(120_000);
+  await openApp(page, "/holdings");
+  for (const { id } of THEMES) {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.evaluate((look) => localStorage.setItem("chavanni_look", look), id);
+    await page.reload();
+    await expect(page.locator("html")).toHaveAttribute("data-look", id);
+    await page.getByRole("button", { name: "Add transaction / asset" }).click();
+    const panel = page.getByRole("complementary", { name: "Add manual transaction or asset" });
+    await panel.getByLabel("Currency").selectOption("USD");
+    await panel.getByLabel("Event type").selectOption("DIVIDEND");
+    const date = panel.getByLabel("Tax date");
+    await date.fill("2026-06-15");
+    // The side panel stays narrow on a wide screen, so the columns that return there matter too.
+    for (const width of [360, 390, 640, 1280]) {
+      await page.setViewportSize({ width, height: 844 });
+      // A cut date field doesn't widen the page: compare it with the width its own content takes.
+      const short = await date.evaluate((el: HTMLInputElement) => {
+        const copy = el.cloneNode() as HTMLInputElement;
+        copy.value = el.value;
+        Object.assign(copy.style, { position: "absolute", width: "max-content", minWidth: "0" });
+        el.parentElement!.append(copy);
+        const needed = copy.getBoundingClientRect().width;
+        copy.remove();
+        return needed - el.getBoundingClientRect().width;
+      });
+      expect(short, `${id} at ${width}px`).toBeLessThanOrEqual(2);
+    }
+  }
 });

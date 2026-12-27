@@ -144,7 +144,6 @@ const CompanyShareControl: React.FC<{
   );
 };
 
-const MANUAL_PRICE_KINDS = new Set(["equity", "etf", "mutual_fund", "sgb"]);
 const MIN_PRICE_DATE = [1900, "01", "01"].join("-");
 
 const ManualPricePanel: React.FC<{
@@ -157,7 +156,11 @@ const ManualPricePanel: React.FC<{
   const currency = (holding.currency || "INR").toUpperCase();
   const isForeign = currency !== "INR";
   const isManualPrice = holding.price_source === "manual";
-  const canManualPrice = MANUAL_PRICE_KINDS.has(holding.kind);
+  const canManualPrice = holding.takes_manual_price;
+  // A typed price doesn't help while the exchange rate is what's missing.
+  const rateMissing = Boolean(holding.fx_missing_date);
+  const priceMissing =
+    canManualPrice && !rateMissing && holding.market_value === null && Number(holding.units) > 0;
   const defaultDate = isManualPrice && holding.price_date ? holding.price_date : todayIst();
   const defaultPrice = isManualPrice
     ? (isForeign ? holding.native_latest_price : holding.latest_price) || ""
@@ -184,7 +187,7 @@ const ManualPricePanel: React.FC<{
     }
   }, [openSignal, canManualPrice, defaultDate, defaultPrice]);
 
-  if (!isForeign && !editing && !isManualPrice) return null;
+  if (!isForeign && !editing && !isManualPrice && !priceMissing) return null;
 
   const sym = currencySymbol(currency);
   const sourceLabel = holding.price_source
@@ -331,7 +334,7 @@ const ManualPricePanel: React.FC<{
         </div>
       )}
 
-      {canManualPrice && !editing && (
+      {canManualPrice && !rateMissing && !editing && (
         <div className="flex flex-wrap items-center gap-2 pt-0.5">
           <Button
             size="sm"
