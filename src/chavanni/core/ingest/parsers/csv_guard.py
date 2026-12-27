@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import codecs
 import re
 from collections.abc import Collection, Iterable, Sequence
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 
 from chavanni.core.ingest.cell_text import looks_like_number
+from chavanni.core.ingest.file_guidance import decode_marked_utf8
 from chavanni.core.ingest.models import IngestionError
 from chavanni.core.ingest.parsers.status_columns import unicode_words
 from chavanni.core.ledger.disclosure_rows import valid_isin
@@ -44,11 +46,14 @@ def _utf16_without_bom_encoding(probe: bytes) -> str | None:
 def decode_statement_text(data: bytes, label: str) -> str:
     """Decode text statements strictly: UTF-16 (BOM or NUL-byte parity), UTF-8, or Windows-1252.
 
-    Checks UTF-16 before UTF-8 because ASCII UTF-16-LE/BE without a BOM contains legal UTF-8
-    NUL bytes and would otherwise decode as garbled NUL-interleaved UTF-8.
+    A file with the UTF-8 mark is only ever read as UTF-8. For the rest, checks UTF-16 before
+    UTF-8 because ASCII UTF-16-LE/BE without a BOM contains legal UTF-8 NUL bytes and would
+    otherwise decode as garbled NUL-interleaved UTF-8.
     """
     text: str | None = None
-    if data.startswith((b"\xff\xfe", b"\xfe\xff")):
+    if (marked := decode_marked_utf8(data)) is not None:
+        text = marked
+    elif data.startswith((b"\xff\xfe", b"\xfe\xff")):
         try:
             text = data.decode("utf-16", errors="strict")
         except UnicodeDecodeError as exc:
@@ -90,7 +95,10 @@ def decode_head_text(data: bytes, max_bytes: int = 32768) -> str:
     is still claimed by its parser and rejected with a clear encoding error during strict parsing.
     """
     chunk = data[:max_bytes]
-    if chunk.startswith((b"\xff\xfe", b"\xfe\xff")):
+    if chunk.startswith(codecs.BOM_UTF8):
+        # Windows-1252 would turn the mark into letters in front of the first heading.
+        text = chunk.decode("utf-8-sig", errors="replace")
+    elif chunk.startswith((b"\xff\xfe", b"\xfe\xff")):
         even_chunk = chunk[: len(chunk) - (len(chunk) % 2)]
         text = even_chunk.decode("utf-16", errors="replace")
     elif (utf16_enc := _utf16_without_bom_encoding(chunk[:400])) is not None:

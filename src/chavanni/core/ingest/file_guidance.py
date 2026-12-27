@@ -6,6 +6,7 @@ names stay private. At most the first 50 rows are read for this message.
 
 from __future__ import annotations
 
+import codecs
 import csv
 import io
 import re
@@ -284,9 +285,34 @@ def _pdf_inspect(raw_bytes: bytes, filename: str) -> FileInspection:
     return FileInspection(kind=kind, kind_label=label, brand=brand, report_marker=report_marker)
 
 
+def decode_marked_utf8(data: bytes) -> str | None:
+    """The text of a file that opens with the UTF-8 mark, or None when it has none.
+
+    A marked file is never read as another encoding: that garbles its good letters too.
+    """
+    if not data.startswith(codecs.BOM_UTF8):
+        return None
+    body = data[len(codecs.BOM_UTF8) :]
+    try:
+        return body.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        line = len(body[: exc.start + 1].splitlines())
+        raise IngestionError(
+            f"Line {line} has a damaged character. The file is marked as UTF-8 text, so "
+            "Chavanni won't guess at it. Download it again, or correct that line and save it "
+            "as UTF-8."
+        ) from exc
+
+
 def decode_csv_text(raw_bytes: bytes, max_bytes: int | None = None) -> str:
     """Decode CSV bytes safely: UTF-8, UTF-16 with or without a byte-order mark, or Latin-1."""
     data = raw_bytes if max_bytes is None else raw_bytes[:max_bytes]
+    if max_bytes is None:
+        if (marked := decode_marked_utf8(data)) is not None:
+            return marked
+    elif data.startswith(codecs.BOM_UTF8):
+        # A head is only for recognising the file, and may end inside a character.
+        return data.decode("utf-8-sig", errors="replace")
     if data.startswith((b"\xff\xfe", b"\xfe\xff")):
         try:
             return data.decode("utf-16", errors="strict")
