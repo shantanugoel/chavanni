@@ -1120,6 +1120,7 @@ def add_sample_examples(conn: sqlite3.Connection, config: Config) -> None:
         _add_waiting_statement,
         _add_bonus_proposal,
         more.add_corporate_action_notice,
+        more.add_expense_ratios,
         more.add_job_runs,
         # These read the finished ledger.
         _add_plugin_card,

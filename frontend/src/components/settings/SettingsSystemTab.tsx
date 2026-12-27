@@ -232,7 +232,8 @@ export const SettingsSystemTab: React.FC<{
                               )}
                               {job.last_data_date && (
                                 <div className="text-2xs text-ink-muted">
-                                  Data as of {formatDayMonth(job.last_data_date)}
+                                  {job.job_name === "sync-fund-costs" ? "Downloaded" : "Data as of"}{" "}
+                                  {formatDayMonth(job.last_data_date)}
                                 </div>
                               )}
                               {job.last_error && (

@@ -2087,3 +2087,178 @@ def test_plan_audit_says_all_direct_only_when_every_fund_is_known_direct(tmp_pat
     )
     assert lt.regular_plan_value == Decimal("0")
     conn.close()
+
+
+def _ratios(
+    conn: sqlite3.Connection,
+    code: str,
+    isin: str | None,
+    regular: str | None = "1.20",
+    direct: str | None = "0.60",
+    *,
+    on: str | None = "2026-12-10",
+    isin2: str | None = None,
+) -> None:
+    with write_tx(conn):
+        conn.execute(
+            "INSERT INTO fund_expense_ratios (scheme_code, isin, isin2, ter_regular, ter_direct, "
+            "ter_date, fetched_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (code, isin, isin2, regular, direct, on, TODAY.isoformat()),
+        )
+
+
+def _plan_rows(lt) -> dict[str, Any]:
+    return {p.isin: p for p in lt.plan_audit}
+
+
+def test_plan_audit_uses_published_ratios_for_the_yearly_extra_cost(tmp_path: Path) -> None:
+    _cfg, conn = _setup(tmp_path)
+    _pan(conn)
+    acc = _account(conn, kind="mf_folio")
+    _fund(conn, acc, "INF000A02011", "Sample Fund - Regular Plan", price="10000")
+    _fund(conn, acc, "INF000A02012", "Fine Fund - Regular Plan", price="10000")
+    _fund(conn, acc, "INF000A02013", "Level Fund - Regular Plan", price="10000")
+    _fund(conn, acc, "INF000A02014", "Sure Fund - Direct Plan", price="10000")
+    _ratios(conn, "1", "INF000A02011")
+    _ratios(conn, "2", "INF000A02012", "1.2345", "0.5", on="2026-10-31")  # exactly 45 days old
+    _ratios(conn, "3", "INF000A02013", "0.50", "0.50")
+    _ratios(conn, "4", "INF000A02014", "0.90", "0.40", on="2026-12-15")
+
+    lt = _report(conn)
+    rows = _plan_rows(lt)
+    assert {isin: (p.estimated_annual_drag, p.ter, p.cost_note) for isin, p in rows.items()} == {
+        "INF000A02011": (Decimal("600.00"), Decimal("1.20"), None),
+        "INF000A02012": (Decimal("734.50"), Decimal("1.2345"), None),
+        "INF000A02013": (Decimal("0.00"), Decimal("0.50"), None),
+        "INF000A02014": (None, Decimal("0.40"), "Already a Direct plan."),
+    }
+    assert lt.estimated_annual_commission_drag == Decimal("1334.50")
+    assert lt.all_direct is False
+    assert lt.plan_audit_notes == []
+
+    payload = lookthrough_payload(lt)
+    assert payload["expense_ratio_source"] == {
+        "name": "TigZig, from AMFI filings",
+        "url": "https://www.tigzig.com/apis/mf-nav",
+        "oldest_date": "2026-10-31",
+        "newest_date": "2026-12-15",
+    }
+    first = next(p for p in payload["plan_audit"] if p["isin"] == "INF000A02011")
+    assert (first["regular_ter"], first["direct_ter"], first["ter_date"], first["ter"]) == (
+        "1.20",
+        "0.60",
+        "2026-12-10",
+        "1.20",
+    )
+    conn.close()
+
+
+@pytest.mark.parametrize(
+    ("published", "shown", "note"),
+    [
+        ([], None, "No published expense ratio."),
+        ([("1.20", None, "2026-12-10")], "1.20", "Only the Regular ratio is published."),
+        ([(None, "0.60", "2026-12-10")], None, "Only the Direct ratio is published."),
+        ([(None, None, "2026-12-10")], None, "No published expense ratio."),
+        ([("1.20", "0.60", None)], None, "The published ratio has no date."),
+        (
+            [("1.20", "0.60", "2026-10-30")],
+            None,
+            "The published ratio is from 30 Oct 2026, over 45 days old.",
+        ),
+        (
+            [("1.20", "0.60", "2026-12-16")],
+            None,
+            "The published ratio is from 16 Dec 2026, after this report's date.",
+        ),
+        ([("0.60", "1.20", "2026-12-10")], "0.60", "The published Regular ratio is below the Direct ratio."),
+        (
+            [("1.20", "0.60", "2026-12-10"), ("1.30", "0.60", "2026-12-10")],
+            None,
+            "Published ratios for this ISIN disagree.",
+        ),
+        (
+            [("1.20", "0.60", "2026-12-10"), ("1.20", "0.60", "2026-12-09")],
+            None,
+            "Published ratios for this ISIN disagree.",
+        ),
+    ],
+)
+def test_plan_audit_says_why_a_yearly_extra_cost_is_unknown(
+    tmp_path: Path, published: list[tuple[str | None, ...]], shown: str | None, note: str
+) -> None:
+    _cfg, conn = _setup(tmp_path)
+    _pan(conn)
+    acc = _account(conn, kind="mf_folio")
+    _fund(conn, acc, "INF000A02011", "Sample Fund - Regular Plan")
+    for code, (regular, direct, on) in enumerate(published):
+        _ratios(conn, str(code), "INF000A02011", regular, direct, on=on)
+
+    lt = _report(conn)
+    row = lt.plan_audit[0]
+    assert (row.cost_note, row.estimated_annual_drag) == (note, None)
+    assert row.ter == (Decimal(shown) if shown else None)
+    assert lt.estimated_annual_commission_drag is None
+    conn.close()
+
+
+@pytest.mark.parametrize(
+    ("isin", "amfi_code", "published", "cost"),
+    [
+        # Every scheme listing the ISIN agrees; one without ratios says nothing.
+        (
+            "INF000A02011",
+            None,
+            [("1", "INF000A02011", None, "1.20"), ("2", None, "INF000A02011", "1.20"), ("3", "INF000A02011", None, None)],
+            Decimal("6.00"),
+        ),
+        ("INF000A02011", None, [("1", "INF000A09999", "INF000A02011", "1.20")], Decimal("6.00")),
+        (None, "100123", [("100123", "INF000A09999", None, "1.20")], Decimal("6.00")),
+        # A fund with an ISIN is never matched by its AMFI code.
+        ("INF000A02011", "100123", [("100123", "INF000A09999", None, "1.20")], None),
+    ],
+)
+def test_plan_audit_matches_published_ratios_by_isin_then_amfi_code(
+    tmp_path: Path,
+    isin: str | None,
+    amfi_code: str | None,
+    published: list[tuple[str, str | None, str | None, str | None]],
+    cost: Decimal | None,
+) -> None:
+    _cfg, conn = _setup(tmp_path)
+    _pan(conn)
+    acc = _account(conn, kind="mf_folio")
+    fund = _inst(
+        conn, kind="mutual_fund", isin=isin, amfi_code=amfi_code, name="Sample Fund - Regular Plan"
+    )
+    _event(conn, acc, fund, "10")
+    _price(conn, fund, "100")
+    for code, first, second, regular in published:
+        _ratios(conn, code, first, regular, "0.60" if regular else None, isin2=second)
+
+    assert _report(conn).plan_audit[0].estimated_annual_drag == cost
+    conn.close()
+
+
+def test_plan_audit_names_what_a_partial_total_leaves_out(tmp_path: Path) -> None:
+    _cfg, conn = _setup(tmp_path)
+    _pan(conn)
+    acc = _account(conn, kind="mf_folio")
+    _fund(conn, acc, "INF000A02011", "Sample Fund - Regular Plan", price="10000")
+    _fund(conn, acc, "INF000A02012", "Unlisted Fund - Regular Plan")
+    _fund(conn, acc, "INF000A02013", "Unpriced Fund - Regular Plan", price=None)
+    _ratios(conn, "1", "INF000A02011")
+    _ratios(conn, "3", "INF000A02013")
+
+    lt = _report(conn)
+    assert lt.estimated_annual_commission_drag == Decimal("600.00")
+    assert _plan_rows(lt)["INF000A02013"].cost_note == "No price."
+    assert lt.plan_audit_notes == [
+        "The yearly extra cost leaves out 2 Regular funds. The table says why.",
+        "The Regular total leaves out 1 fund with no price.",
+    ]
+    # A report for an earlier date can't use a ratio filed after it.
+    earlier = compute_look_through(load_ledger(conn, as_of=date(2026, 12, 9)), pan=PAN_A)
+    assert earlier.estimated_annual_commission_drag is None
+    assert earlier.expense_ratio_source is None
+    conn.close()

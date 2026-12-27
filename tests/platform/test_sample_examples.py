@@ -10,6 +10,7 @@ import pytest
 
 from chavanni.core import clock, seed_demo
 from chavanni.core.analytics.income import compute_income
+from chavanni.core.analytics.lookthrough import compute_look_through
 from chavanni.core.analytics.overview import compute_overview
 from chavanni.core.analytics.returns import family_gift_match
 from chavanni.core.data_mode import ensure_sample_database
@@ -120,6 +121,15 @@ def test_nothing_in_the_sample_is_dated_ahead_or_left_without_a_value(sample) ->
     overview = compute_overview(ledger, conn, cfg, pan=None, bucket="all", period="all", today=day)
     assert overview.twr_pct and overview.xirr_pct and overview.benchmark_twr_pct
     assert [r.status for r in compute_reconcile(ledger) if r.status != "match"] == ["mismatch"]
+
+
+def test_the_sample_shows_what_its_regular_plan_costs_without_a_download(sample) -> None:
+    _cfg, conn, _day = sample
+    lt = compute_look_through(load_ledger(conn))
+    regular = [p for p in lt.plan_audit if p.plan_type == "regular"]
+    assert regular and all(p.estimated_annual_drag > 0 for p in regular)
+    assert all(p.regular_ter and p.direct_ter for p in lt.plan_audit)
+    assert lt.plan_audit_notes == []
 
 
 def test_the_sample_shows_each_kind_of_realized_gain(sample) -> None:

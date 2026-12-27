@@ -8,6 +8,7 @@ from datetime import UTC, date, datetime
 from pathlib import Path
 from unittest.mock import patch
 
+import pytest
 from fastapi.testclient import TestClient
 
 from chavanni.core.config import Config
@@ -388,3 +389,59 @@ def test_sync_all_survives_mf_freshness_check_failure(tmp_path: Path) -> None:
     assert res.status == "ok"
     assert mf.called
     assert res.summary["sync_mf_portfolios"] == {"matched_schemes": 1}
+
+
+def _sync_all_with_fund_costs(cfg: Config) -> tuple[object, bool]:
+    with (
+        patch("chavanni.core.jobs.today_ist", return_value=date(2026, 12, 21)),
+        patch("chavanni.core.jobs.sync_amfi_nav", return_value={"prices_upserted": 1}),
+        patch("chavanni.core.jobs.sync_nse_bhavcopy", return_value={"prices_upserted": 1}),
+        patch("chavanni.core.jobs.sync_nifty_benchmark", return_value={"data_date": "2026-12-21"}),
+        patch("chavanni.core.jobs.sync_fund_costs", return_value={"data_date": "2026-12-21"}) as costs,
+    ):
+        return run_job(cfg, "sync-all"), costs.called
+
+
+@pytest.mark.parametrize(
+    ("last_download", "enabled", "downloads"),
+    [
+        (None, True, True),
+        ("2026-12-15", True, False),
+        ("2026-12-14", True, True),
+        (None, False, False),
+    ],
+)
+def test_sync_all_downloads_expense_ratios_weekly_without_looking_at_holdings(
+    tmp_path: Path, last_download: str | None, enabled: bool, downloads: bool
+) -> None:
+    cfg = _cfg(tmp_path)
+    conn = connect_rw(cfg.db_path)
+    if not enabled:
+        update_job_schedule(conn, "sync-fund-costs", enabled=False, cron="0 7 * * 0")
+    if last_download:
+        with write_tx(conn):
+            conn.execute(
+                "INSERT INTO job_runs (job_name, status, started_at, finished_at, summary) "
+                "VALUES ('sync-fund-costs', 'ok', ?, ?, ?)",
+                (last_download, last_download, f'{{"data_date": "{last_download}"}}'),
+            )
+    conn.close()
+
+    res, called = _sync_all_with_fund_costs(cfg)
+
+    assert called is downloads
+    assert ("sync_fund_costs" in res.summary) is downloads
+
+
+def test_expense_ratios_are_not_downloaded_while_sample_data_is_showing(tmp_path: Path) -> None:
+    cfg = _cfg(tmp_path)
+    write_active_mode(cfg, "sample")
+
+    res, called = _sync_all_with_fund_costs(cfg)
+    assert called is False
+    assert "sync_fund_costs" not in res.summary
+
+    with patch("chavanni.core.jobs.sync_fund_costs") as costs:
+        own = run_job(cfg, "sync-fund-costs")
+    assert costs.called is False
+    assert own.summary["skipped"] is True

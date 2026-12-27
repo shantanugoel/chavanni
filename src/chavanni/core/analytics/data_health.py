@@ -134,7 +134,11 @@ FEED_LABELS: dict[str, str] = {
     "sync-benchmark": "Nifty 50",
     "sync-fx-rates": "SBI Exchange Rates",
     "sync-us-prices": "US Share Prices",
+    "sync-fund-costs": "Fund expense ratios",
 }
+
+# Downloaded weekly; its age is counted from the last good download.
+_FUND_COSTS_STALE_DAYS = 10
 
 # Look-through coverage reasons shown on Data Health. `not_equity` is deliberately omitted: a
 # gold/debt fund or REIT not being a company share is normal, not a problem to fix.
@@ -470,6 +474,8 @@ def _feed_stale_limit(job_name: str, limits: Mapping[str, int]) -> int:
         from chavanni.core.fx import MAX_FX_LOOKBACK_DAYS
 
         return MAX_FX_LOOKBACK_DAYS
+    if job_name == "sync-fund-costs":
+        return _FUND_COSTS_STALE_DAYS
     return max(int(limits["amfi_nav"]), 5)
 
 
@@ -493,6 +499,7 @@ def _feed_facts(
     fx_sync_enabled = settings.get("sched_sync_fx_rates_enabled", "true") == "true"
     us_prices_needed = has_us_equity_holdings(conn, open_only=True, as_of=today)
     us_prices_enabled = us_price_feed_enabled(conn)
+    fund_costs_enabled = settings.get("sched_sync_fund_costs_enabled", "true") == "true"
     feeds: list[dict[str, Any]] = []
     items: list[dict[str, Any]] = []
     for job_name, label in FEED_LABELS.items():
@@ -508,6 +515,8 @@ def _feed_facts(
         elif job_name == "sync-fx-rates" and not fx_sync_enabled:
             stale = False
         elif job_name == "sync-us-prices" and not us_prices_enabled:
+            stale = False
+        elif job_name == "sync-fund-costs" and not fund_costs_enabled:
             stale = False
         else:
             stale = age is None or age > limit
@@ -562,6 +571,20 @@ def _feed_facts(
                 stale_explanation = (
                     "Exchange rates are missing or older than the 7-day carry-back window. "
                     "Run the SBI exchange-rate sync in Settings → Sync & Backups."
+                )
+            elif job_name == "sync-fund-costs":
+                stale_label = (
+                    "No expense ratios yet" if data_date is None else "Expense ratios not refreshed"
+                )
+                stale_explanation = (
+                    "The plan audit needs a recent download of published expense ratios. Run the "
+                    "sync in Settings → Sync & Backups."
+                )
+                detail = (
+                    f"Last good download was {data_date.isoformat()} ({age} days ago); "
+                    f"the limit is {limit} days."
+                    if data_date and age is not None
+                    else f"No good download is recorded; the limit is {limit} days."
                 )
             else:
                 stale_label = "No price data yet" if data_date is None else "Price data is old"

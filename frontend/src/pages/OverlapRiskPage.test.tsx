@@ -15,7 +15,11 @@ const fund = (instrument_id: number, plan_type: string, market_value: string | n
   plan_type,
   market_value,
   ter: null,
+  regular_ter: null,
+  direct_ter: null,
+  ter_date: null,
   estimated_annual_drag: null,
+  cost_note: null,
 });
 
 function lookThrough(plan: Partial<LookThroughResponse>): LookThroughResponse {
@@ -43,6 +47,7 @@ function lookThrough(plan: Partial<LookThroughResponse>): LookThroughResponse {
     estimated_annual_commission_drag: null,
     all_direct: false,
     plan_audit_notes: [],
+    expense_ratio_source: null,
     ...plan,
   };
 }
@@ -67,6 +72,44 @@ describe("OverlapRiskPage plan audit", () => {
     expect(screen.getByRole("row", { name: /Sample Fund 2/ }).textContent).toContain("Unknown");
   });
 
+  it("shows a partial yearly cost with each fund's ratios, date, reason and the source", () => {
+    page({
+      plan_audit: [
+        {
+          ...fund(1, "regular", "100000.00"),
+          ter: "1.2",
+          regular_ter: "1.2",
+          direct_ter: "0.6",
+          ter_date: "2000-12-24",
+          estimated_annual_drag: "600.00",
+        },
+        { ...fund(2, "regular", "5000.00"), cost_note: "No published expense ratio." },
+      ],
+      estimated_annual_commission_drag: "600.00",
+      plan_audit_notes: ["The yearly extra cost leaves out 1 Regular fund. The table says why."],
+      expense_ratio_source: {
+        name: "Sample source",
+        url: "https://example.com/ratios",
+        oldest_date: "2000-12-24",
+        newest_date: "2000-12-24",
+      },
+    });
+
+    const known = screen.getByRole("row", { name: /Sample Fund 1/ });
+    expect(known.textContent).toContain("1.2%");
+    expect(known.textContent).toContain("0.6%");
+    expect(known.textContent).toContain("24 Dec 2000");
+    expect(known.textContent).toContain("₹600");
+    const unknown = screen.getByRole("row", { name: /Sample Fund 2/ });
+    expect(unknown.textContent).toContain("—");
+    expect(unknown.textContent).toContain("No published expense ratio.");
+    expect(screen.getAllByText(/leaves out 1 Regular fund/)).toHaveLength(2);
+    const link = screen.getByRole("link", { name: "Sample source" });
+    expect(link.getAttribute("href")).toBe("https://example.com/ratios");
+    expect(link.getAttribute("rel")).toBe("noreferrer");
+    expect(screen.queryByText(/All Direct/)).toBeNull();
+  });
+
   it("says All Direct only when the figures say every fund is Direct", () => {
     page({
       plan_audit: [fund(1, "direct", "1000.00")],
@@ -75,6 +118,18 @@ describe("OverlapRiskPage plan audit", () => {
     });
 
     expect(screen.getByText(/All Direct/)).toBeTruthy();
+  });
+
+  it("shows a zero cost of equal ratios without calling the funds Direct", () => {
+    page({
+      plan_audit: [
+        { ...fund(1, "regular", "1000.00"), regular_ter: "0.5", direct_ter: "0.5", estimated_annual_drag: "0.00" },
+      ],
+      estimated_annual_commission_drag: "0.00",
+    });
+
+    expect(screen.getByRole("row", { name: /Sample Fund 1/ }).textContent).toContain("₹0");
+    expect(screen.queryByText(/All Direct/)).toBeNull();
   });
 
   it("has no plan table or All Direct claim without mutual funds", () => {

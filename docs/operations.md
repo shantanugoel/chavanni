@@ -61,6 +61,7 @@ Your ledger, statements, and PANs stay on your machine unless you connect someth
 | Protean CRA (`www.npscra.proteantech.in`) | **Off by default.** Only after enabling NPS NAV download: `sync-nav`/`sync-all` for held NPS schemes, `sync-nps-nav`, and immediate refresh after adding an unpriced NPS scheme | Public daily `NAV_File_DDMMYYYY.zip` (direct HTTPS; refuses redirects and ignores `HTTPS_PROXY`/`SSL_CERT_FILE`) | No |
 | GitHub | `sync-mf-portfolios`, `sync-historical-nav`; immediate refresh after adding an unpriced fund/ETF | Public `india-mutual-funds-info` and `historical-mf-data` archives | No |
 | **GitHub (`raw.githubusercontent.com`)** | `sync-fx-rates` (and `sync-all`), **on by default**, only when your ledger has a foreign-currency trade (including sold shares) | Full public `sahilgupta/sbi-fx-ratekeeper` USD CSV (SBI daily TT buying rates) | **Only that you have a foreign trade**, not which one |
+| TigZig (`api.tigzig.com`) | `sync-fund-costs`, weekly and **on by default**, and `sync-all` when the last good download is 7 days old or more. It runs whether or not you hold a mutual fund | One public file with the Regular and Direct expense ratio of every mutual fund scheme, matched on your machine | No |
 | GitHub Releases (`api.github.com`) | Check for a new version, about once a day while you use Chavanni, or when you click **Check for updates**. Off in sample mode. Turn it off with `CHAVANNI_NO_UPDATE_CHECK=1` (Docker: in `.env`) | `GET /repos/shantanugoel/chavanni/releases/latest` | No |
 | GitHub Releases (`github.com`) | Mac app: when you choose **Update and restart** | Downloads `appcast.xml` and the new version | No |
 | mfapi.in | `sync-benchmark` | Fixed Nifty 50 proxy scheme `120716` | No |
@@ -99,6 +100,7 @@ Job times and enablement live in **Settings → Sync & Backups** as IST cron exp
 - **Staleness uses the data date**, not run time: chips read `Prices as of 16 Dec · Last checked 23:30` (IST). A run that returns only old prices is shown as old.
 - **Only holdings and benchmarks keep daily prices.** Prices are stored for instruments with ledger events (including sold-out and rebought holdings), benchmarks, and calculation inputs. After a web import, manual add, edit, or undo leaves a holding unpriced, one background refresh fetches current price and history; network failure does not fail the action. `chavanni import --commit` runs the refresh in the foreground and reports failures without changing the exit code.
 - **NPS NAV feed** is off by default; see [NPS](nps.md).
+- **Fund expense ratios** (`sync-fund-costs`) download on Sundays at 07:00 IST. A broken or much shorter file is refused and the saved ratios are kept. The plan audit doesn't use a ratio dated more than 45 days before the report date, and Data Health flags the feed after 10 days without a good download.
 
 ## Backups and restore
 

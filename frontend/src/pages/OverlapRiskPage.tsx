@@ -313,6 +313,15 @@ export const OverlapRiskPage: React.FC<OverlapRiskPageProps> = ({
                 No plan commission drag
               </div>
             </>
+          ) : data.estimated_annual_commission_drag !== null ? (
+            <>
+              <div className="text-xl font-semibold">
+                <Money value={data.estimated_annual_commission_drag} privacy={privacy} />
+              </div>
+              <div className="text-xs text-ink-muted">
+                {data.plan_audit_notes[0] ?? "Over Direct, at published expense ratios"}
+              </div>
+            </>
           ) : (
             <>
               <div className="text-xl font-semibold text-ink-muted">—</div>

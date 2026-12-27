@@ -8,7 +8,11 @@ from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal, localcontext
 
-from chavanni.core.analytics.lookthrough import LookThroughReport, compute_look_through
+from chavanni.core.analytics.lookthrough import (
+    LookThroughReport,
+    compute_look_through,
+    expense_ratios_missing,
+)
 from chavanni.core.config import Config
 from chavanni.core.ledger.engine import compute_holdings, compute_reconcile, indian_fy, replay_lots
 from chavanni.core.ledger.models import HUNDRED, ZERO, HoldingSummary, Ledger, ReplayResult
@@ -218,11 +222,27 @@ def compute_risk_notes(
             plan_parts.append(f"{p.instrument_id}:{units:.4f}")
         count = len(regular_rows)
         unpriced = sum(1 for p in regular_rows if p.market_value is None)
+        total = lt.estimated_annual_commission_drag
         if unpriced == count:
             funds = "fund in a Regular plan" if count == 1 else "funds in Regular plans"
             held = f"{count} {funds}, with no price yet."
         else:
-            held = f"{_fmt_inr_compact(lt.regular_plan_value)} in Regular plans."
+            held = f"{_fmt_inr_compact(lt.regular_plan_value)} in Regular plans"
+            if total is None:
+                held += "."
+            else:
+                left_out = sum(1 for p in regular_rows if p.estimated_annual_drag is None)
+                part = (
+                    f" (leaves out {left_out} fund{'' if left_out == 1 else 's'})"
+                    if left_out
+                    else ""
+                )
+                cost = (
+                    f"about {_fmt_inr_compact(total)}/yr more than Direct"
+                    if total
+                    else "no extra cost over Direct at published ratios"
+                )
+                held += f"; {cost}{part}."
             if unpriced:
                 funds, them = (
                     ("Regular fund has", "it") if unpriced == 1 else ("Regular funds have", "them")
@@ -231,12 +251,18 @@ def compute_risk_notes(
         unknown = sum(1 for p in lt.plan_audit if p.plan_type == "unknown")
         if unknown:
             held += f" {unknown} more {'fund does' if unknown == 1 else 'funds do'}n't say which plan."
+        if total is None:
+            held += (
+                " Expense ratios are missing, so the extra cost over Direct isn't known."
+                if expense_ratios_missing(regular_rows)
+                else " The extra cost over Direct isn't known."
+            )
         notes.append(
             RiskNote(
                 note_key=f"plan:regular_drag:{len(plan_parts)}:{_fingerprint(plan_parts)}",
                 severity="warning",
                 title="Regular plans",
-                body=f"{held} Expense ratios are missing, so the extra cost over Direct isn't known.",
+                body=held,
                 link_path="/overlap",
                 link_label="See plan audit",
             )

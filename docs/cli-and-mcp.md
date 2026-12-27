@@ -19,7 +19,7 @@ Data commands default to real data and print `Data source: real data (...)`; pas
 | `chavanni mcp-token revoke <token_id>` | Permanently revoke a token. |
 | `chavanni pans` | List each PAN's label, opaque `pan_id`, and masked PAN. Read-only. |
 | `chavanni import <file> [--source ...] [--password ...] [--pan ...] [--include-conflicts] [--unmatched-depository add\|skip] [--ticker-match existing\|different] [--confirm-foreign-rupees] [--force-reparse] [--commit]` | Preview (default) or commit a CAS PDF, Zerodha, Groww, Kotak Neo, Kuvera, Upstox, Charles Schwab or E\*TRADE report, CDSL Easi file, CSV, `statement-v1` JSON, or Chavanni CSV. `--unmatched-depository` answers all depository questions; `--ticker-match` answers share/ETF ticker match questions (`existing` re-previews against the matched share, `different` saves a separate share); `--confirm-foreign-rupees` confirms reading non-Indian ISIN amounts as rupees; the preview names each row skipped as a possible duplicate; `--include-conflicts` adds them, with `--force-reparse` if the file is already imported; `--commit` prints the result and runs a foreground price refresh. |
-| `chavanni run <job>` | Run one job: `sync-nav`, `sync-nps-nav`, `sync-bhavcopy`, `sync-corporate-actions`, `sync-fx-rates`, `sync-us-prices`, `propose-corporate-actions`, `sync-historical-nav`, `sync-historical-equity`, `sync-equity-metadata`, `sync-mf-portfolios`, `sync-benchmark`, `sync-all`, `evaluate-alerts`, `deliver-alerts`, `run-plugins`, or `backup`. |
+| `chavanni run <job>` | Run one job: `sync-nav`, `sync-nps-nav`, `sync-bhavcopy`, `sync-corporate-actions`, `sync-fx-rates`, `sync-us-prices`, `propose-corporate-actions`, `sync-historical-nav`, `sync-historical-equity`, `sync-equity-metadata`, `sync-mf-portfolios`, `sync-benchmark`, `sync-fund-costs`, `sync-all`, `evaluate-alerts`, `deliver-alerts`, `run-plugins`, or `backup`. |
 | `chavanni backfill-corporate-actions --from YYYY-MM-DD --to YYYY-MM-DD [--delay 0.25]` | Owner-started historical backfill of NSE PR corporate-action archives (requires corporate-action data sync to be enabled; on by default; refuses `--sample`). |
 | `chavanni secret set <name>` / `chavanni secret list` | Store a secret from an interactive prompt (AES-256-GCM encrypted) or list secret names. `list` is read-only. |
 | `chavanni auth bootstrap` | Issue a 15-minute single-use token for registering a passkey. |
@@ -53,7 +53,7 @@ Chavanni exposes 15 strictly read-only tools backed by `connect_ro` (`?mode=ro` 
 | `get_job_status` | Recent feed/job status. PAN-limited tokens get each job's status and data date, without counts, tickers or error texts. |
 | `get_realized_gains` | Realized gains for a PAN and financial year. Foreign share sales add the currency figures, the rates used and the gain by the other common method |
 | `get_tax_harvesting` | Harvesting candidates and headroom |
-| `get_look_through` | Look-through company exposure and coverage |
+| `get_look_through` | Look-through company exposure and coverage, and the plan audit with published expense ratios |
 | `get_income_summary` | Dividends and interest for a PAN and financial year |
 | `get_foreign_tax_worksheets` | Schedule FA rows by calendar year and foreign tax by country, for one person and financial year. Asks for a `pan` when the token can see more than one. `null` means not known; `missing` says what to add |
 | `get_corporate_action_feed` | Stored NSE PR and conditional BSE bhavcopy corporate-action observations, coverage summary, and feed status (PAN-scoped) |

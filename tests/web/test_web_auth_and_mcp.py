@@ -11,6 +11,7 @@ import pytest
 from fastapi.testclient import TestClient
 from mcp.server.mcpserver.exceptions import ToolError
 
+from chavanni.core.clock import today_ist
 from chavanni.core.config import Config
 from chavanni.core.db.connect import connect_rw
 from chavanni.core.db.migrate import migrate
@@ -240,6 +241,62 @@ def test_plan_audit_sends_unknown_amounts_as_null_over_rest_and_mcp(tmp_path: Pa
         assert payload["estimated_annual_commission_drag"] is None
         assert payload["all_direct"] is False
         assert payload["plan_audit_notes"][1] == "The Regular total leaves out 1 fund with no price."
+
+
+def test_plan_audit_sends_published_ratios_over_rest_and_mcp(tmp_path: Path) -> None:
+    cfg = Config.load(data_dir=tmp_path / "data", config_dir=tmp_path / "cfg")
+    cfg.ensure_dirs()
+    migrate(cfg.db_path)
+    conn = connect_rw(cfg.db_path)
+    with conn:
+        conn.execute(
+            "INSERT INTO pans (pan, label, is_primary, created_at) "
+            "VALUES ('ABCDE1234F', 'Me', 1, '2026-01-01')"
+        )
+        acc = conn.execute(
+            "INSERT INTO accounts (kind, institution, external_id, owner_pan, created_at) "
+            "VALUES ('mf_folio', 'Sample AMC', 'F1', 'ABCDE1234F', '2026-01-01')"
+        ).lastrowid
+        fund = conn.execute(
+            "INSERT INTO instruments (kind, isin, name) VALUES "
+            "('mutual_fund', 'INF000A02011', 'Sample Fund - Regular Plan - Growth')"
+        ).lastrowid
+        conn.execute(
+            "INSERT INTO ledger_events (event_type, account_id, instrument_id, trade_date, quantity, "
+            "price, amount, fees, source_kind, dedup_key, created_at) "
+            "VALUES ('BUY', ?, ?, '2026-04-10', '10', '80', '800', '0', 'manual', 'u1', '2026-04-10')",
+            (acc, fund),
+        )
+        conn.execute(
+            "INSERT INTO prices (instrument_id, as_of, source, price, currency) "
+            "VALUES (?, ?, 'amfi_nav', '10000', 'INR')",
+            (fund, today_ist().isoformat()),
+        )
+        conn.execute(
+            "INSERT INTO fund_expense_ratios (scheme_code, isin, ter_regular, ter_direct, ter_date, "
+            "fetched_at) VALUES ('1', 'INF000A02011', '1.20', '0.60', ?, '2026-01-01')",
+            (today_ist().isoformat(),),
+        )
+    sess = create_session(conn, scope="full")
+    conn.close()
+
+    client = TestClient(create_app(cfg), base_url="https://localhost")
+    client.cookies.set(session_cookie_name(cfg), sess.session_id)
+    rest = client.get("/api/analytics/look-through")
+    assert rest.status_code == 200
+    mcp = _tool_payload(asyncio.run(create_mcp_server(cfg).call_tool("get_look_through", {})))
+    for payload in (rest.json(), mcp):
+        row = payload["plan_audit"][0]
+        assert (
+            row["regular_ter"],
+            row["direct_ter"],
+            row["ter"],
+            row["ter_date"],
+            row["estimated_annual_drag"],
+            row["cost_note"],
+        ) == ("1.20", "0.60", "1.20", today_ist().isoformat(), "600.00", None)
+        assert payload["estimated_annual_commission_drag"] == "600.00"
+        assert payload["expense_ratio_source"]["newest_date"] == today_ist().isoformat()
 
 
 def test_mcp_enhancements_pan_resolution_family_tax_and_filters(tmp_path: Path) -> None:

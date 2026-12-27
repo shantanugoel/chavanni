@@ -2619,10 +2619,23 @@ class PlanAuditRowDto(BaseModel):
     isin: str | None
     plan_type: str = Field(description="direct, regular or unknown.")
     market_value: str | None = Field(description="Market value, or null when the fund has no price.")
-    ter: str | None
-    estimated_annual_drag: str | None = Field(
-        description="Yearly extra cost of a Regular plan; null while it isn't known."
+    ter: str | None = Field(
+        description="Published yearly expense ratio of the fund's own plan, in percent; null when unknown."
     )
+    regular_ter: str | None = Field(description="Published ratio of the Regular plan, in percent.")
+    direct_ter: str | None = Field(description="Published ratio of the Direct plan, in percent.")
+    ter_date: str | None = Field(description="Date the published ratios took effect.")
+    estimated_annual_drag: str | None = Field(
+        description="Yearly extra cost of a Regular plan at the published ratios; null when it isn't shown, with the reason in cost_note."
+    )
+    cost_note: str | None = Field(description="Why no yearly extra cost is shown; show it as it is.")
+
+
+class ExpenseRatioSourceDto(BaseModel):
+    name: str
+    url: str
+    oldest_date: str
+    newest_date: str
 
 
 class LookThroughResponse(BaseModel):
@@ -2655,13 +2668,16 @@ class LookThroughResponse(BaseModel):
         description="Value of priced funds known to be in Regular plans; null when none of them has a price."
     )
     estimated_annual_commission_drag: str | None = Field(
-        description="Yearly extra cost of Regular plans: 0 only when every fund is known to be Direct, otherwise null while it isn't known."
+        description="Yearly extra cost of Regular plans at published ratios: the sum of the funds where it is known (plan_audit_notes says how many are left out), 0 when every fund is Direct, null when none is known. Use all_direct, not 0, to say All Direct."
     )
     all_direct: bool = Field(
         description="True when there is at least one mutual fund and every one is known to be Direct."
     )
     plan_audit_notes: list[str] = Field(
         description="Plain sentences on what the plan audit can't tell; show them as they are."
+    )
+    expense_ratio_source: ExpenseRatioSourceDto | None = Field(
+        description="Where the ratios shown in plan_audit come from, and their oldest and newest dates; null when none is shown."
     )
 
 

@@ -5438,6 +5438,17 @@ export interface components {
              */
             needed_for: string;
         };
+        /** ExpenseRatioSourceDto */
+        ExpenseRatioSourceDto: {
+            /** Name */
+            name: string;
+            /** Url */
+            url: string;
+            /** Oldest Date */
+            oldest_date: string;
+            /** Newest Date */
+            newest_date: string;
+        };
         /** ExtAppRunRequest */
         ExtAppRunRequest: {
             /**
@@ -7457,7 +7468,7 @@ export interface components {
             regular_plan_value: string | null;
             /**
              * Estimated Annual Commission Drag
-             * @description Yearly extra cost of Regular plans: 0 only when every fund is known to be Direct, otherwise null while it isn't known.
+             * @description Yearly extra cost of Regular plans at published ratios: the sum of the funds where it is known (plan_audit_notes says how many are left out), 0 when every fund is Direct, null when none is known. Use all_direct, not 0, to say All Direct.
              */
             estimated_annual_commission_drag: string | null;
             /**
@@ -7470,6 +7481,8 @@ export interface components {
              * @description Plain sentences on what the plan audit can't tell; show them as they are.
              */
             plan_audit_notes: string[];
+            /** @description Where the ratios shown in plan_audit come from, and their oldest and newest dates; null when none is shown. */
+            expense_ratio_source: components["schemas"]["ExpenseRatioSourceDto"] | null;
         };
         /** LostEditDto */
         LostEditDto: {
@@ -8806,13 +8819,36 @@ export interface components {
              * @description Market value, or null when the fund has no price.
              */
             market_value: string | null;
-            /** Ter */
+            /**
+             * Ter
+             * @description Published yearly expense ratio of the fund's own plan, in percent; null when unknown.
+             */
             ter: string | null;
             /**
+             * Regular Ter
+             * @description Published ratio of the Regular plan, in percent.
+             */
+            regular_ter: string | null;
+            /**
+             * Direct Ter
+             * @description Published ratio of the Direct plan, in percent.
+             */
+            direct_ter: string | null;
+            /**
+             * Ter Date
+             * @description Date the published ratios took effect.
+             */
+            ter_date: string | null;
+            /**
              * Estimated Annual Drag
-             * @description Yearly extra cost of a Regular plan; null while it isn't known.
+             * @description Yearly extra cost of a Regular plan at the published ratios; null when it isn't shown, with the reason in cost_note.
              */
             estimated_annual_drag: string | null;
+            /**
+             * Cost Note
+             * @description Why no yearly extra cost is shown; show it as it is.
+             */
+            cost_note: string | null;
         };
         /** PluginActionResponse */
         PluginActionResponse: {

@@ -1009,6 +1009,17 @@ class CashBalanceState:
         return self.row_balance + self.valuation_offset
 
 
+@dataclass(frozen=True, slots=True)
+class FundExpenseRatio:
+    """What is published for one fund's Regular and Direct plans, in percent a year."""
+
+    regular: Decimal | None
+    direct: Decimal | None
+    ter_date: date | None
+    # The schemes listed under this fund's ISIN don't publish the same figures.
+    disagree: bool = False
+
+
 @dataclass(slots=True)
 class Ledger:
     as_of: date
@@ -1023,6 +1034,7 @@ class Ledger:
     snapshots: list[StatementSnapshot]
     mf_holdings: dict[int, list[MfHoldingRow]]
     import_latest_dates: dict[str, date]
+    fund_expense_ratios: dict[int, FundExpenseRatio] = field(default_factory=dict)
     import_coverage: list[ImportCoverage] = field(default_factory=list)
     statement_account_lists: list[StatementAccountList] = field(default_factory=list)
     # Where each 31-Jan-2018 value came from (user entry, exchange list, feed); aligned with nav_2018.

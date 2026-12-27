@@ -121,7 +121,7 @@ If an entry, edit, or delete would leave a sale larger than the recorded holding
 ## Summary and look-through
 
 - **Summary:** net worth, invested capital, unrealized P&L, **Portfolio TWR** against **Nifty 50 TRI** (shown as percentage points), **XIRR · your money**, asset/market-cap mix, and freshness notes. Proactive notes flag look-through coverage, Regular-plan funds, tax-harvesting room, and lots approaching long-term treatment; snoozed notes reappear if the issue changes or grows.
-- **Look-through:** combines direct shares with ETF/mutual-fund disclosures to show company exposure by ISIN, effective stock count (`1 / Σw²`), top-10 concentration, SEBI Feb-2026 pairwise fund overlap (`Σ min(wA, wB)`, hedged equity excluded), sector/market-cap splits, and a direct-vs-regular fee audit.
+- **Look-through:** combines direct shares with ETF/mutual-fund disclosures to show company exposure by ISIN, effective stock count (`1 / Σw²`), top-10 concentration, SEBI Feb-2026 pairwise fund overlap (`Σ min(wA, wB)`, hedged equity excluded), sector/market-cap splits, and a Direct vs Regular plan audit: the yearly extra cost of each Regular plan from published expense ratios.
 - Coverage includes only what a disclosure actually lists: base is shares, ETFs, and funds at market value; SGB, EPF, PPF, bonds (also ones your broker lists as shares), and other assets are left out. Partial disclosure stays uncovered rather than being called cash or debt. Uncovered holdings are listed with a reason (`no_disclosure`, `disclosure_stale`, `not_equity`, `unknown_class`, `partial_disclosure`, `price_missing`, and so on).
 
 ## Tax
