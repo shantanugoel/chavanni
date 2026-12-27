@@ -17,6 +17,7 @@ Notable, user-readable changes for each Chavanni release, newest first. Each ver
 - **Splits that change the ISIN:** **Backfill history** now finds the split and the ISIN change together whichever day you start from, also when an earlier backfill missed one, and says when an NSE file couldn't be read. An Indian share sale with no matching purchase now says a split may be missing and where to look. Reported by [Rishi Chhabra](https://github.com/rishichhabra08) (#464).
 - **Prices:** filling a gap in a share's price history no longer replaces right prices with wrong ones when Yahoo Finance leaves out a consolidation (a reverse split). **Sync feeds** tries again next time, by [AjanRaj](https://github.com/ajanraj) (#467).
 - **Imports with a blank ISIN:** a file with the same symbol on rows with and without an ISIN no longer saves them as two shares. It's now refused before anything is saved, naming the symbol and ISIN to fill in. Reported by [pratts](https://github.com/pratts) (#479).
+- **US shares with an unrecorded split:** after you buy, sell or receive more, their value shows — until you record the split, instead of a figure several times too high, and the chart and returns no longer use it. Reported by [shikharvaish28](https://github.com/shikharvaish28) (#477).
 
 ## [0.7.0] - 2026-12-27
 

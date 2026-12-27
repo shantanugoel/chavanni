@@ -455,7 +455,11 @@ class _Builder:
     def _find_close(self, instrument_id: int, day: date) -> tuple[Decimal, date] | None:
         traded = last_us_trading_day(day)
         point, _ = latest_price_status(
-            self.native, instrument_id, day, max_step_back_days=_MAX_STEP_BACK_DAYS
+            self.native,
+            instrument_id,
+            day,
+            max_step_back_days=_MAX_STEP_BACK_DAYS,
+            pan=self.pan,
         )
         if (
             point is None

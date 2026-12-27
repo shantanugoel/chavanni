@@ -1262,6 +1262,9 @@ class HoldingSummary:
     fx_rate: Decimal | None = None
     fx_rate_date: date | None = None
     fx_missing_date: date | None = None
+    # When only some accounts have a price and the row shows none: (accounts without one, accounts
+    # in all, value of the others).
+    priced_part: tuple[int, int, Decimal] | None = None
 
     @property
     def xirr_note(self) -> str | None:

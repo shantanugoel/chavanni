@@ -952,13 +952,14 @@ class OverviewResponse(BaseModel):
         default=0,
         description=(
             "Instruments XIRR leaves out in this scope: those with an unknown cost or purchase date, "
-            "a sale with no known price, a transfer out with no value, a holding with no price, or a sale "
-            "with no matching earlier purchase. The reasons are in `returns_left_out`."
+            "a sale with no known price, a transfer out with no value, a holding with no price, a split "
+            "that isn't recorded, or a sale with no matching earlier purchase. The reasons are in "
+            "`returns_left_out`."
         ),
     )
     twr_excluded_count: int = Field(
         default=0,
-        description="Instruments TWR leaves out: those with a sale or transfer out that has no known price or value, a holding with no price, or a sale with no matching earlier purchase.",
+        description="Instruments TWR leaves out: those with a sale or transfer out that has no known price or value, a holding with no price, a sale with no matching earlier purchase, or no usable value in the period because a split isn't recorded.",
     )
     returns_left_out: list[ReturnsLeftOutDto] = Field(
         default_factory=list, description="Why instruments are left out of XIRR and TWR, with counts."

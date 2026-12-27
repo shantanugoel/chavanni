@@ -21,7 +21,7 @@ from chavanni.core.analytics.returns import (
     family_gift_match,
     gift_cashflow_outside,
     internal_return_event_ids,
-    merge_twr_fx_exclusions,
+    merge_twr_period_exclusions,
     own_moves_with_uncounted_money,
     portfolio_totals,
     returns_left_out,
@@ -475,6 +475,7 @@ def compute_overview(
         empty=is_empty_ov,
         old_price_ids=twr_res.old_price_ids,
         extra_fx_excluded_dates=twr_res.fx_missing_dates,
+        extra_split_excluded_ids=twr_res.split_excluded_ids,
     )
     provenance = provenance_dates(ledger, holdings_list, pan=pan or None)
 
@@ -616,6 +617,11 @@ def compute_overview(
         lead += (
             f" XIRR and TWR also leave out {n_fx_excluded} instrument"
             f"{'s' if n_fx_excluded != 1 else ''} with a missing exchange rate."
+        )
+    if n_split := len(twr_res.split_excluded_ids):
+        lead += (
+            f" TWR also leaves out {n_split} instrument{'s' if n_split != 1 else ''} "
+            "with a split that isn't recorded."
         )
     if n_provident > 0:
         lead += (
@@ -934,7 +940,7 @@ def compute_overview(
         ledger, holdings_list
     )
 
-    combined_twr_excluded_count, combined_left_out_counts = merge_twr_fx_exclusions(
+    combined_twr_excluded_count, combined_left_out_counts = merge_twr_period_exclusions(
         ov_left_out,
         totals.left_out_counts,
         twr_res,

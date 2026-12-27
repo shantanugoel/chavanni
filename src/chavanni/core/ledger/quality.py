@@ -326,6 +326,7 @@ RETURN_LEFT_OUT_LABELS = {
     SALE_PRICE_UNKNOWN: "a sale has no known price",
     DISPOSAL_VALUE_UNKNOWN: "a transfer out has no known value",
     PRICE_MISSING: "a holding has no known price",
+    UNRECORDED_US_SPLIT: "a split isn't recorded",
     FX_RATE_MISSING: "an exchange rate is missing",
     UNMATCHED_DISPOSAL: "a sale has no matching earlier purchase",
     CORPORATE_ACTION_SIDE: "a merger, demerger or ISIN change is counted on one side only",
@@ -342,6 +343,7 @@ TWR_LEFT_OUT_REASONS = frozenset(
         SALE_PRICE_UNKNOWN,
         DISPOSAL_VALUE_UNKNOWN,
         PRICE_MISSING,
+        UNRECORDED_US_SPLIT,
         FX_RATE_MISSING,
         UNMATCHED_DISPOSAL,
         CORPORATE_ACTION_SIDE,
@@ -3049,7 +3051,9 @@ def holding_quality(
     if price is None and market_value is None and (h.units > _ZERO or getattr(h, "pending_bonus_units", _ZERO) > _ZERO):
         if h_fx_missing is not None:
             reasons.append(fx_missing_reason(inst_ccy, h_fx_missing))
-        elif split_reason := _split_date_price_reason(ledger, h.instrument_id):
+        elif split_reason := _split_date_price_reason(
+            ledger, h.instrument_id, priced_part=getattr(h, "priced_part", None)
+        ):
             reasons.append(split_reason)
         elif can_enter_price and (inst_ccy != "INR" or not lookups_on):
             from chavanni.core.feeds.historical_equity import is_us_exchange
@@ -3195,18 +3199,38 @@ def holding_quality(
     )
 
 
-def _split_date_price_reason(ledger, instrument_id: int) -> QualityReason | None:
+def _split_date_price_reason(
+    ledger, instrument_id: int, *, priced_part: tuple[int, int, Decimal] | None = None
+) -> QualityReason | None:
     """A missing price that entering one or syncing again isn't the first answer to."""
-    from chavanni.core.ledger.engine import latest_close_withheld_for_split
+    from chavanni.core.ledger.engine import latest_close_withheld_for_split, unrecorded_splits
 
-    if not latest_close_withheld_for_split(ledger, instrument_id, ledger.as_of):
+    link_path = f"/holdings?instrument={instrument_id}"
+    if latest_close_withheld_for_split(ledger, instrument_id, ledger.as_of):
+        return make_reason(
+            PRICE_MISSING,
+            detail="No price can be used until the split date is checked.",
+            link_path=link_path,
+            link_label="Check split date",
+        )
+    days = [d.isoformat() for d in unrecorded_splits(ledger, instrument_id) if d <= ledger.as_of]
+    if not days:
         return None
-    return make_reason(
-        PRICE_MISSING,
-        detail="No price can be used until the split date is checked.",
-        link_path=f"/holdings?instrument={instrument_id}",
-        link_label="Check split date",
+    one = len(days) == 1
+    until = (
+        f"until the split{'' if one else 's'} on {', '.join(days)} "
+        f"{'is' if one else 'are'} recorded."
     )
+    if priced_part is None:
+        detail = f"No price fits these shares {until}"
+    else:
+        unpriced, accounts, value = priced_part
+        others = "The other is" if accounts - unpriced == 1 else "The others are"
+        detail = (
+            f"No price fits {unpriced} of {accounts} accounts {until} "
+            f"{others} worth {format_inr(value)}."
+        )
+    return make_reason(PRICE_MISSING, detail=detail, link_path=link_path, link_label="Record split")
 
 
 def _unquoted(reasons: Collection[QualityReason], detail: str | None) -> str | None:
@@ -3674,13 +3698,15 @@ def returns_quality(
     empty: bool = False,
     old_price_ids: Collection[int] = (),
     extra_fx_excluded_dates: Mapping[int, date] | None = None,
+    extra_split_excluded_ids: Collection[int] = (),
 ) -> Quality:
     """Quality of XIRR or TWR from the one `returns_left_out` rule (#17 decision 2).
 
     XIRR/TWR carry what `returns_left_out` gives for that figure, plus old prices and
     units_mismatch for what is counted, sold-out holdings included. Nothing tax-only or cost-only spreads here.
     `old_price_ids` are the instruments `TwrSeries` valued with a much older price.
-    `extra_fx_excluded_dates` are instruments TWR excluded because a required date lacked an FX rate.
+    `extra_fx_excluded_dates` are instruments TWR excluded because a required date lacked an FX rate,
+    `extra_split_excluded_ids` those with no price for that date's units after an unrecorded split.
     """
     if empty:
         return empty_quality("No holdings yet — there is nothing to judge.")
@@ -3694,6 +3720,9 @@ def returns_quality(
             existing_codes = tuple(mode_reasons.get(iid, ()))
             if FX_RATE_MISSING not in existing_codes:
                 mode_reasons[iid] = (*existing_codes, FX_RATE_MISSING)
+    if mode == "twr":
+        for iid in extra_split_excluded_ids:
+            mode_reasons[iid] = (*mode_reasons.get(iid, ()), UNRECORDED_US_SPLIT)
     excluded_ids = set(mode_reasons)
     holdings_by_id = {h.instrument_id: h for h in holdings}
     raw: list[QualityReason] = []

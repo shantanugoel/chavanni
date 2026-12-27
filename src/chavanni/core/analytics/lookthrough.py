@@ -774,8 +774,8 @@ def _analyze_base(
             else:
                 unpriced_reason = PRICE_MISSING
                 unpriced_detail = (
-                    "No price is stored for this holding, so its market value is unknown and it "
-                    "is not counted in the base total."
+                    "This holding has no price that can be used, so its market value is unknown "
+                    "and it is not counted in the base total."
                 )
             if h.kind in ("etf", "mutual_fund"):
                 asset_class, source, _detail = _fund_asset_class(ledger, h)

@@ -19,6 +19,7 @@ from chavanni.core.ledger.engine import (
     ACQUISITION_EVENTS,
     CASH_LEDGER_KINDS,
     HELD_UNITS_MIN,
+    accounts_straddling_splits,
     acquisition_date,
     event_facts,
     events_for_instrument,
@@ -29,9 +30,12 @@ from chavanni.core.ledger.engine import (
     price_after_status,
     price_on,
     price_on_status,
+    priced_per_account,
     replay_checkpoints,
     replay_lots,
     statement_balance_adds_nothing,
+    unrecorded_split_instruments,
+    unrecorded_splits,
 )
 from chavanni.core.ledger.models import (
     HUNDRED,
@@ -64,6 +68,7 @@ from chavanni.core.ledger.quality import (
     SALE_PRICE_UNKNOWN,
     TWR_LEFT_OUT_REASONS,
     UNMATCHED_DISPOSAL,
+    UNRECORDED_US_SPLIT,
 )
 from chavanni.core.ledger.settlement import event_source_natural_key, is_market_sale
 from chavanni.core.rsu import rsu_linked_vest_key
@@ -251,21 +256,33 @@ class TwrSeries:
     # a flow date, or the day before an inflow), paired with each instrument's earliest missing date.
     fx_excluded_ids: frozenset[int] = frozenset()
     fx_missing_dates: Mapping[int, date] = field(default_factory=dict)
+    # Instruments excluded from TWR because a required date has units no price fits, after a
+    # split that isn't recorded.
+    split_excluded_ids: frozenset[int] = frozenset()
 
 
-def merge_twr_fx_exclusions(
+def merge_twr_period_exclusions(
     left_out: ReturnsLeftOut,
     totals_left_out_counts: list[tuple[str, int]] | tuple[tuple[str, int], ...],
     twr_res: TwrSeries,
 ) -> tuple[int, list[tuple[str, int]]]:
-    """Combine TWR-only FX exclusions with portfolio return left-out counts."""
+    """Add what TWR left out for its period (FX rate, split) to the portfolio left-out counts."""
     from chavanni.core.ledger.quality import FX_RATE_MISSING
 
-    combined_twr_count = len(set(left_out.twr_ids) | set(twr_res.fx_excluded_ids))
+    combined_twr_count = len(
+        set(left_out.twr_ids) | twr_res.fx_excluded_ids | twr_res.split_excluded_ids
+    )
     extra_fx = set(twr_res.fx_excluded_ids) - set(left_out.twr_ids)
+    # One that XIRR leaves out for its split is counted already.
+    extra_split = {
+        i
+        for i in twr_res.split_excluded_ids
+        if UNRECORDED_US_SPLIT not in left_out.reasons.get(i, ())
+    }
     counts_map = dict(totals_left_out_counts)
-    if extra_fx:
-        counts_map[FX_RATE_MISSING] = counts_map.get(FX_RATE_MISSING, 0) + len(extra_fx)
+    for code, ids in ((FX_RATE_MISSING, extra_fx), (UNRECORDED_US_SPLIT, extra_split)):
+        if ids:
+            counts_map[code] = counts_map.get(code, 0) + len(ids)
     return combined_twr_count, list(counts_map.items())
 
 
@@ -710,13 +727,18 @@ class ReturnsLeftOut:
         return frozenset(self.twr_reasons)
 
     def counted_ids(self, held_ids: Collection[int]) -> frozenset[int]:
-        """The instruments to count and name: those still held, and any left out for a disposal.
+        """The instruments to count and name: those still held, and any left out for a disposal
+        or a split.
 
         An instrument no longer held that is left out only for an unknown cost or date was never
         counted, and still is not.
         """
         held = set(held_ids)
-        return frozenset(i for i in self.reasons if i in held or i in self.twr_ids)
+        return frozenset(
+            i
+            for i, codes in self.reasons.items()
+            if i in held or i in self.twr_ids or UNRECORDED_US_SPLIT in codes
+        )
 
     def reason_counts(self, ids: Collection[int]) -> tuple[tuple[str, int], ...]:
         """(reason code, instruments with it) for `ids`, in a fixed order; an instrument may have several."""
@@ -1043,7 +1065,8 @@ def _scope_return_reasons(
             continue
         base[ud.instrument_id].add(UNMATCHED_DISPOSAL)
     # Every held custom holding needs its own price: per account without an ISIN, per person
-    # with one. Other instruments keep one price per instrument.
+    # with one. So does each account of a share with an unrecorded split. Other instruments keep
+    # one price per instrument.
     held_price_scopes: dict[tuple[int, str, object], tuple[int, str | None, int | None]] = {}
     for lot in scoped.open_lots:
         if lot.remaining_units <= HELD_UNITS_MIN:
@@ -1056,14 +1079,13 @@ def _scope_return_reasons(
         if not instrument_ok(lot.instrument_id):
             continue
         acc = ledger.accounts.get(lot.account_id)
-        if inst.kind == "custom":
-            if inst.isin:
-                owner = lot.owner_pan or (acc.owner_pan if acc is not None else None)
-                skey = (lot.instrument_id, "pan", owner or f"account:{lot.account_id}")
-                pan_arg, aid_arg = owner, lot.account_id
-            else:
-                skey = (lot.instrument_id, "account", lot.account_id)
-                pan_arg, aid_arg = None, lot.account_id
+        if inst.kind == "custom" and inst.isin:
+            owner = lot.owner_pan or (acc.owner_pan if acc is not None else None)
+            skey = (lot.instrument_id, "pan", owner or f"account:{lot.account_id}")
+            pan_arg, aid_arg = owner, lot.account_id
+        elif priced_per_account(ledger, lot.instrument_id):
+            skey = (lot.instrument_id, "account", lot.account_id)
+            pan_arg, aid_arg = None, lot.account_id
         else:
             skey = (lot.instrument_id, "all", None)
             pan_arg, aid_arg = pan, None
@@ -1080,7 +1102,36 @@ def _scope_return_reasons(
             account_id=aid_arg,
         )
         if pt is None:
-            base[inst_id].add(FX_RATE_MISSING if fx_missing is not None else PRICE_MISSING)
+            if fx_missing is not None:
+                base[inst_id].add(FX_RATE_MISSING)
+            elif unrecorded_splits(ledger, inst_id):
+                base[inst_id].add(UNRECORDED_US_SPLIT)
+            else:
+                base[inst_id].add(PRICE_MISSING)
+    # Units mixed by a split stay a reason even when none are left to price.
+    for inst_id in unrecorded_split_instruments(ledger):
+        if not instrument_ok(inst_id):
+            continue
+        for aid in accounts_straddling_splits(ledger, inst_id, cutoff):
+            acc = ledger.accounts.get(aid)
+            if (
+                acc is not None
+                and acc.status != "superseded"
+                and acc.superseded_by is None
+                and (not pan or acc.owner_pan == pan)
+                and (inst_id, "account", aid) not in held_price_scopes
+            ):
+                base[inst_id].add(UNRECORDED_US_SPLIT)
+    if twr:
+        # TWR judges a share with an unrecorded split by the values its period needs
+        # (`twr_and_series`), not by the price of one row or of today. With no price even
+        # before the split, those values would be cost, so the reasons stand.
+        for inst_id in unrecorded_split_instruments(ledger):
+            if inst_id not in base:
+                continue
+            day_before = unrecorded_splits(ledger, inst_id)[0] - timedelta(days=1)
+            if price_on_status(ledger, inst_id, day_before, pan=pan)[0] is not None:
+                base[inst_id] -= {COST_UNKNOWN, PRICE_MISSING, UNRECORDED_US_SPLIT}
     # A provident fund (or fixed deposit) whose stated balance left money unplaced, or an open FD
     # that is past maturity or missing recent interest, has no reliable return.
     for (acc_id, inst_id), state in cash_balances:
@@ -1610,6 +1661,7 @@ def _portfolio_values_on_dates(
     next_day_price_on: Collection[date] = (),
     fx_missing_by_date: dict[int, set[int]] | None = None,
     split_unsafe: set[int] | None = None,
+    split_missing_by_date: dict[int, set[int]] | None = None,
 ) -> list[tuple[Decimal, Decimal]]:
     """Return (market_value, net_invested) for each sorted unique date using ONE replay pass.
 
@@ -1620,6 +1672,8 @@ def _portfolio_values_on_dates(
     When an instrument's FX rate is missing on a date, `fx_missing_by_date[i]` records that
     instrument and never falls back to a later price or to cost. Nor does it when a split-date
     conflict withholds the price: `split_unsafe` records those `i`, whose totals are incomplete.
+    Likewise where an unrecorded split leaves units that no price fits, even none counted any more:
+    `split_missing_by_date[i]` records the instrument.
     """
     require_rupee_ledger(ledger, "_portfolio_values_on_dates")
     if not dates:
@@ -1649,14 +1703,23 @@ def _portfolio_values_on_dates(
                 continue
             valued_units = units + pending_units
             if valued_units <= ZERO:
+                if acc_id in accounts_straddling_splits(ledger, inst_id, d):
+                    if split_missing_by_date is not None:
+                        split_missing_by_date.setdefault(i, set()).add(inst_id)
                 continue
             # "Invested" counts only lots whose cost is known; an unknown cost is not money in.
             total_cost += known_cost
             cache_key = (inst_id, acc_id)
             if cache_key not in px_cache:
-                pt, fx_missing = price_on_status(
-                    ledger, inst_id, d, pan=pan, account_id=acc_id
-                )
+                if d == ledger.as_of and unrecorded_splits(ledger, inst_id):
+                    # Today's value is the one Holdings shows, which takes no price from a trade.
+                    pt, fx_missing = latest_price_status(
+                        ledger, inst_id, d, max_step_back_days=None, pan=pan, account_id=acc_id
+                    )
+                else:
+                    pt, fx_missing = price_on_status(
+                        ledger, inst_id, d, pan=pan, account_id=acc_id
+                    )
                 if (
                     pt is None
                     and fx_missing is None
@@ -1678,6 +1741,12 @@ def _portfolio_values_on_dates(
                             pt = None
                         else:
                             pt = pt_after
+                            splits = unrecorded_splits(ledger, inst_id)
+                            if pt is None and splits and splits[0] <= d:
+                                # What was paid is no value for units that a split recounts.
+                                if split_missing_by_date is not None:
+                                    split_missing_by_date.setdefault(i, set()).add(inst_id)
+                                continue
                     if cache_key not in px_cache:
                         is_old = pt is None or abs((d - pt.as_of).days) > _OLD_PRICE_DAYS
                         # Before the next day's price stands in, which would make an old one look recent.
@@ -1841,7 +1910,6 @@ def twr_and_series(
         max_points=max_points,
         replay=replay,
         twr_left_out=twr_left_out,
-        _retry_fx=True,
     )
 
 
@@ -1855,8 +1923,8 @@ def _twr_and_series_impl(
     max_points: int | None = None,
     replay: ReplayResult | None = None,
     twr_left_out: frozenset[int] = frozenset(),
-    _retry_fx: bool = False,
     _fx_excluded_dates: Mapping[int, date] = (),
+    _split_excluded: frozenset[int] = frozenset(),
 ) -> TwrSeries:
     fx_excl_map: dict[int, date] = dict(_fx_excluded_dates) if _fx_excluded_dates else {}
     fx_excl_ids = frozenset(fx_excl_map)
@@ -2114,6 +2182,7 @@ def _twr_and_series_impl(
                 points=[],
                 fx_excluded_ids=fx_excl_ids,
                 fx_missing_dates=fx_excl_map,
+                split_excluded_ids=_split_excluded,
             )
         # Everything in scope is left out: no return, but the value and invested amounts still chart.
         first_event_date = first_any_date
@@ -2124,6 +2193,7 @@ def _twr_and_series_impl(
     if eff_start >= end:
         end_fx_missing: dict[int, set[int]] = {}
         end_split_unsafe: set[int] = set()
+        end_split_missing: dict[int, set[int]] = {}
         val, inv = _portfolio_values_on_dates(
             ledger,
             [end],
@@ -2131,7 +2201,9 @@ def _twr_and_series_impl(
             bucket=bucket,
             fx_missing_by_date=end_fx_missing,
             split_unsafe=end_split_unsafe,
+            split_missing_by_date=end_split_missing,
         )[0]
+        split_excluded = _split_excluded | end_split_missing.get(0, set())
         if end_fx_missing.get(0):
             for iid in end_fx_missing[0]:
                 fx_excl_map.setdefault(iid, end)
@@ -2142,8 +2214,9 @@ def _twr_and_series_impl(
                 points=[],
                 fx_excluded_ids=frozenset(fx_excl_map),
                 fx_missing_dates=fx_excl_map,
+                split_excluded_ids=split_excluded,
             )
-        if end_split_unsafe:
+        if end_split_unsafe or end_split_missing:
             return TwrSeries(
                 twr_pct=None,
                 annualised=False,
@@ -2151,6 +2224,7 @@ def _twr_and_series_impl(
                 points=[],
                 fx_excluded_ids=fx_excl_ids,
                 fx_missing_dates=fx_excl_map,
+                split_excluded_ids=split_excluded,
             )
         try:
             with localcontext() as ctx:
@@ -2172,6 +2246,7 @@ def _twr_and_series_impl(
                 points=[],
                 fx_excluded_ids=fx_excl_ids,
                 fx_missing_dates=fx_excl_map,
+                split_excluded_ids=split_excluded,
             )
         return TwrSeries(
             twr_pct=None,
@@ -2180,6 +2255,7 @@ def _twr_and_series_impl(
             points=[point],
             fx_excluded_ids=fx_excl_ids,
             fx_missing_dates=fx_excl_map,
+            split_excluded_ids=split_excluded,
         )
 
     # The day before new money arrives is valued too, so gains since the last sample are not
@@ -2226,6 +2302,7 @@ def _twr_and_series_impl(
             )
             chart_fx_missing: dict[int, set[int]] = {}
             chart_split_unsafe: set[int] = set()
+            chart_split_missing: dict[int, set[int]] = {}
             values = _portfolio_values_on_dates(
                 ledger,
                 dates,
@@ -2241,10 +2318,12 @@ def _twr_and_series_impl(
                 next_day_price_on=before_inflows,
                 fx_missing_by_date=chart_fx_missing,
                 split_unsafe=chart_split_unsafe,
+                split_missing_by_date=chart_split_missing,
             )
             if twr_left_out:
                 chain_fx_missing: dict[int, set[int]] = {}
                 chain_split_unsafe: set[int] = set()
+                chain_split_missing: dict[int, set[int]] = {}
                 chain_values = _portfolio_values_on_dates(
                     ledger,
                     dates,
@@ -2254,16 +2333,18 @@ def _twr_and_series_impl(
                     next_day_price_on=before_inflows,
                     fx_missing_by_date=chain_fx_missing,
                     split_unsafe=chain_split_unsafe,
+                    split_missing_by_date=chain_split_missing,
                 )
             else:
                 chain_fx_missing = chart_fx_missing
                 chain_split_unsafe = chart_split_unsafe
+                chain_split_missing = chart_split_missing
                 chain_values = values
 
-            # Exclude any instrument that lacks an FX rate on a required date (start, end, a flow
-            # date, or the day before an inflow). Record its missing date so callers (Summary TWR
-            # count and Quality) always report the exclusion rather than calling TWR exact.
-            # Non-flow monthly sample dates with a missing FX rate are simply skipped.
+            # Exclude any instrument that lacks an FX rate, or a price after a split, on a required
+            # date (start, end, a flow date, or the day before an inflow). Record it so callers
+            # (Summary TWR count and Quality) always report the exclusion rather than calling TWR
+            # exact. Non-flow monthly sample dates that lack either are simply skipped.
             newly_excluded_fx: dict[int, date] = {}
             for idx_d, missing_ids in chain_fx_missing.items():
                 day_d = dates[idx_d]
@@ -2271,7 +2352,14 @@ def _twr_and_series_impl(
                     for iid in missing_ids:
                         if iid not in newly_excluded_fx or day_d < newly_excluded_fx[iid]:
                             newly_excluded_fx[iid] = day_d
-            if _retry_fx and set(newly_excluded_fx) - set(twr_left_out):
+            newly_excluded_split = {
+                iid
+                for idx_d, missing_ids in chain_split_missing.items()
+                if dates[idx_d] in required_dates
+                for iid in missing_ids
+            }
+            # Leaving one out can move the period's start, so this repeats until none is new.
+            if (set(newly_excluded_fx) | newly_excluded_split) - set(twr_left_out):
                 merged_fx = dict(fx_excl_map)
                 for iid, day_d in newly_excluded_fx.items():
                     if iid not in merged_fx or day_d < merged_fx[iid]:
@@ -2284,9 +2372,9 @@ def _twr_and_series_impl(
                     bucket=bucket,
                     max_points=max_points,
                     replay=replay,
-                    twr_left_out=frozenset(set(twr_left_out) | set(newly_excluded_fx)),
-                    _retry_fx=False,
+                    twr_left_out=twr_left_out | set(newly_excluded_fx) | newly_excluded_split,
                     _fx_excluded_dates=merged_fx,
+                    _split_excluded=_split_excluded | newly_excluded_split,
                 )
 
             chain_seen_first = False
@@ -2296,7 +2384,7 @@ def _twr_and_series_impl(
                 if i in chain_split_unsafe:
                     # A step can pass over this day, but not where money moved.
                     invalid_twr = invalid_twr or d in required_dates
-                elif i not in chain_fx_missing:
+                elif i not in chain_fx_missing and i not in chain_split_missing:
                     if chain_seen_first:
                         if prev_val > ZERO:
                             linked = True
@@ -2328,7 +2416,7 @@ def _twr_and_series_impl(
                     prev_val = chain_val
                     chain_seen_first = True
 
-                if i in chart_fx_missing or i in chart_split_unsafe:
+                if i in chart_fx_missing or i in chart_split_unsafe or i in chart_split_missing:
                     # Omit chart points that cannot be valued rather than plotting cost.
                     continue
 
@@ -2370,6 +2458,7 @@ def _twr_and_series_impl(
                     ],
                     fx_excluded_ids=fx_excl_ids,
                     fx_missing_dates=fx_excl_map,
+                    split_excluded_ids=_split_excluded,
                 )
 
             span_days = (end - eff_start).days
@@ -2420,6 +2509,7 @@ def _twr_and_series_impl(
                 old_price_ids=frozenset(old_price_ids - set(twr_left_out)),
                 fx_excluded_ids=fx_excl_ids,
                 fx_missing_dates=fx_excl_map,
+                split_excluded_ids=_split_excluded,
             )
     except (DecimalException, OverflowError, ValueError):
         return TwrSeries(
@@ -2429,6 +2519,7 @@ def _twr_and_series_impl(
             points=[],
             fx_excluded_ids=fx_excl_ids,
             fx_missing_dates=fx_excl_map,
+            split_excluded_ids=_split_excluded,
         )
 
 

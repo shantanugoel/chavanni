@@ -22,6 +22,7 @@ from chavanni.core.ledger.engine import (
     fy_bounds,
     latest_price,
     open_lot_tax_context,
+    priced_per_account,
     provident_valuation_note,
     scheme_class_on,
 )
@@ -519,7 +520,7 @@ def _lot_figures(
     An unknown cost shows no cost or gain, an unknown date no purchase date or term: never a guess.
     """
     inst_lot = ledger.instruments.get(lot.instrument_id)
-    if inst_lot is not None and inst_lot.kind == "custom":
+    if priced_per_account(ledger, lot.instrument_id):
         pt = latest_price(
             ledger,
             lot.instrument_id,

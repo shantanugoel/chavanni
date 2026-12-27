@@ -28,7 +28,7 @@ from chavanni.core.analytics.income import compute_income
 from chavanni.core.analytics.lookthrough import compute_look_through, lookthrough_payload
 from chavanni.core.analytics.returns import (
     day_change_summary,
-    merge_twr_fx_exclusions,
+    merge_twr_period_exclusions,
     portfolio_totals,
     returns_left_out,
     twr_and_series,
@@ -1306,8 +1306,9 @@ def create_ext_read_service(
             empty=is_empty,
             old_price_ids=twr_res.old_price_ids,
             extra_fx_excluded_dates=twr_res.fx_missing_dates,
+            extra_split_excluded_ids=twr_res.split_excluded_ids,
         )
-        combined_twr_excluded_count, combined_left_out_counts = merge_twr_fx_exclusions(
+        combined_twr_excluded_count, combined_left_out_counts = merge_twr_period_exclusions(
             mcp_left_out,
             totals.left_out_counts,
             twr_res,

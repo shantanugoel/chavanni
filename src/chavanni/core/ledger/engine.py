@@ -20,6 +20,7 @@ from decimal import (
     localcontext,
 )
 from fractions import Fraction
+from operator import attrgetter
 from typing import Any, cast
 
 from chavanni.core.account_labels import account_label as format_account_label
@@ -9249,6 +9250,9 @@ def _replay(
 DAY_CHANGE_MAX_PREVIOUS_DAYS = 5
 
 
+_price_day = attrgetter("as_of")
+
+
 def _price_dates(ledger: Ledger, instrument_id: int, series: list[PricePoint]) -> list[date]:
     memo_key = ("price_dates", instrument_id)
     dates = ledger.memo.get(memo_key)
@@ -9697,20 +9701,15 @@ def latest_price_status(
         if raw_pt is None:
             return None, None
         return _convert_price_point(ledger, raw_pt, target)
+    window = _price_window(ledger, instrument_id, target, pan=pan, account_id=account_id)
     stored_pt: PricePoint | None = None
-    series = ledger.prices_by_inst.get(instrument_id)
-    if series:
-        dates = _price_dates(ledger, instrument_id, series)
-        idx = bisect_right(dates, target) - 1
-        if idx >= 0:
-            pt = series[idx]
-            if (
-                max_step_back_days is None
-                or target - pt.as_of <= timedelta(days=max_step_back_days)
-            ):
-                stored_pt = pt
+    pt = _last_fitting(ledger.prices_by_inst.get(instrument_id, []), target, window)
+    if pt is not None and (
+        max_step_back_days is None or target - pt.as_of <= timedelta(days=max_step_back_days)
+    ):
+        stored_pt = pt
     statement_pt: PricePoint | None = None
-    found_stmt = _statement_price_on(ledger, instrument_id, target)
+    found_stmt = _last_fitting(_statement_price_points(ledger, instrument_id), target, window)
     if found_stmt is not None and (
         max_step_back_days is None
         or target - found_stmt.as_of <= timedelta(days=max_step_back_days)
@@ -9832,6 +9831,179 @@ def latest_close_withheld_for_split(ledger: Ledger, instrument_id: int, on: date
     return idx >= 0 and withheld_for_split(ledger, series[idx])
 
 
+def _listed_unrecorded_splits(ledger: Ledger, instrument_id: int) -> tuple[date, ...]:
+    """The days, oldest first, of splits a price source lists that no recorded action explains.
+
+    One recorded on a nearby day (`split_date_conflicts`) is recorded, so it isn't here.
+    """
+    inst = ledger.instruments.get(instrument_id)
+    meta = inst.metadata if inst is not None and isinstance(inst.metadata, dict) else {}
+    listed = meta.get("yahoo_us_unrecorded_split_dates")
+    if not isinstance(listed, list) or not listed:
+        return ()
+    recorded = {
+        ca.ex_date
+        for ca in ledger.corporate_actions.get(instrument_id, [])
+        if ca.action_kind in ("SPLIT", "BONUS", "DEMERGER")
+    } | {c.listed_on for c in split_date_conflicts(ledger, instrument_id)}
+    days = set()
+    for text in listed:
+        try:
+            days.add(date.fromisoformat(str(text)))
+        except ValueError:
+            continue
+    return tuple(sorted(days - recorded))
+
+
+@dataclass(frozen=True, slots=True)
+class _SplitHolder:
+    """One account's units around one unrecorded split."""
+
+    held_before: bool = False  # had units the day before the split, counted as before it
+    # Its first purchase, sale or transfer from the split day on. Same-day ones count as after.
+    changed_on: date | None = None
+
+
+def _split_holders(ledger: Ledger) -> dict[int, dict[date, dict[int, _SplitHolder]]]:
+    """Per share with an unrecorded split, per split day, the accounts it matters to."""
+    cached = ledger.memo.get("split_holders")
+    if cached is not None and cached[0] is ledger.events:
+        return cached[1]
+    splits = {
+        inst_id: days
+        for inst_id in ledger.instruments
+        if (days := _listed_unrecorded_splits(ledger, inst_id))
+    }
+    out: dict[int, dict[date, dict[int, _SplitHolder]]] = {
+        inst_id: {day: {} for day in days} for inst_id, days in splits.items()
+    }
+    # One replay for every share and split: a replay each would grow with their number.
+    eves = sorted({day - timedelta(days=1) for days in splits.values() for day in days})
+    for (account_id, inst_id), series in replay_checkpoints(ledger, eves).items():
+        for day, holders in out.get(inst_id, {}).items():
+            point = series[bisect_left(eves, day - timedelta(days=1))]
+            if point[0] + point[4] > HELD_UNITS_MIN:
+                holders[account_id] = _SplitHolder(held_before=True)
+    for inst_id, by_split in out.items():
+        for ev in events_for_instrument(ledger, inst_id):
+            if ev.quantity == ZERO or ev.event_type not in ACQUISITION_EVENTS | DISPOSAL_EVENTS:
+                continue
+            for day, holders in by_split.items():
+                holder = holders.get(ev.account_id, _SplitHolder())
+                if ev.trade_date >= day and (
+                    holder.changed_on is None or ev.trade_date < holder.changed_on
+                ):
+                    holders[ev.account_id] = replace(holder, changed_on=ev.trade_date)
+    ledger.memo["split_holders"] = (ledger.events, out)
+    return out
+
+
+def unrecorded_splits(ledger: Ledger, instrument_id: int) -> tuple[date, ...]:
+    """The days, oldest first, of an instrument's splits that aren't recorded."""
+    return tuple(_split_holders(ledger).get(instrument_id, ()))
+
+
+def accounts_straddling_splits(ledger: Ledger, instrument_id: int, on: date) -> set[int]:
+    """Accounts whose units on `on` mix counts from before and after an unrecorded split.
+
+    They stay mixed even when the ledger says all were sold: it counts shares as they were before
+    the split, so selling that many leaves the new ones held.
+    """
+    return {
+        account_id
+        for holders in _split_holders(ledger).get(instrument_id, {}).values()
+        for account_id, holder in holders.items()
+        if holder.held_before and holder.changed_on is not None and holder.changed_on <= on
+    }
+
+
+def unrecorded_split_instruments(ledger: Ledger) -> Collection[int]:
+    """The shares with an unrecorded split."""
+    return _split_holders(ledger).keys()
+
+
+def priced_per_account(ledger: Ledger, instrument_id: int) -> bool:
+    """Whether each account's units need a price of their own, not one for the instrument."""
+    inst = ledger.instruments.get(instrument_id)
+    return inst is not None and (
+        inst.kind == "custom" or bool(unrecorded_splits(ledger, instrument_id))
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class _PriceWindow:
+    """The price days that count shares as the units do: from `start`, and before `end`.
+
+    A price entered by hand is kept after `end` too, in case the listed split never happened.
+    """
+
+    start: date = date.min
+    end: date = date.max
+
+    def admits(self, day: date, source: str) -> bool:
+        return day >= self.start and (day < self.end or source == "manual")
+
+
+def _price_window(
+    ledger: Ledger,
+    instrument_id: int,
+    target: date,
+    *,
+    pan: str | None,
+    account_id: int | None,
+) -> _PriceWindow:
+    """Which prices fit the units held on `target`, after unrecorded splits.
+
+    Units held before a split and untouched since take a price from before it. Units that all
+    arrived from the split day on take one from then. A mix takes neither. Without `account_id`
+    the price must fit every account in scope.
+    """
+    start, end = date.min, date.max
+    for day, holders in _split_holders(ledger).get(instrument_id, {}).items():
+        if day > target:
+            end = min(end, day)
+            continue
+        for held_by, holder in holders.items():
+            if account_id is not None:
+                if held_by != account_id:
+                    continue
+            else:
+                acc = ledger.accounts.get(held_by)
+                if acc is None or acc.status == "superseded" or (pan and acc.owner_pan != pan):
+                    continue
+            if holder.held_before:
+                end = min(end, day)
+            if holder.changed_on is not None and holder.changed_on <= target:
+                start = max(start, day)
+    return _PriceWindow(start, end)
+
+
+def _last_fitting(
+    points: Sequence[PricePoint], target: date, window: _PriceWindow
+) -> PricePoint | None:
+    """The newest of `points` (oldest first) by `target` that fits the window."""
+    for i in range(bisect_right(points, target, key=_price_day) - 1, -1, -1):
+        if points[i].as_of < window.start:
+            break
+        if window.admits(points[i].as_of, points[i].source):
+            return points[i]
+    return None
+
+
+def _first_fitting(
+    points: Sequence[PricePoint], after: date, window: _PriceWindow
+) -> PricePoint | None:
+    """The oldest of `points` (oldest first) after `after` that fits the window."""
+    first = max(
+        bisect_right(points, after, key=_price_day),
+        bisect_left(points, window.start, key=_price_day),
+    )
+    for i in range(first, len(points)):
+        if window.admits(points[i].as_of, points[i].source):
+            return points[i]
+    return None
+
+
 def per_unit_factor(ledger: Ledger, instrument_id: int, start: date, target: date) -> Decimal:
     """Turns a price per unit on `start` into one per unit on `target`, after splits and bonuses.
 
@@ -9913,20 +10085,6 @@ def _statement_price_points(ledger: Ledger, instrument_id: int) -> list[PricePoi
     return points
 
 
-def _statement_price_on(ledger: Ledger, instrument_id: int, target: date) -> PricePoint | None:
-    points = _statement_price_points(ledger, instrument_id)
-    dates = [p.as_of for p in points]
-    idx = bisect_right(dates, target) - 1
-    return points[idx] if idx >= 0 else None
-
-
-def _statement_price_after(ledger: Ledger, instrument_id: int, target: date) -> PricePoint | None:
-    points = _statement_price_points(ledger, instrument_id)
-    dates = [p.as_of for p in points]
-    idx = bisect_right(dates, target)
-    return points[idx] if idx < len(points) else None
-
-
 def _trade_price_pairs(
     ledger: Ledger, instrument_id: int, pan: str | None
 ) -> list[tuple[date, Decimal, str]]:
@@ -9970,7 +10128,7 @@ def _trade_price_pairs(
 
 
 def _trade_price_on(
-    ledger: Ledger, instrument_id: int, target: date, pan: str | None
+    ledger: Ledger, instrument_id: int, target: date, pan: str | None, window: _PriceWindow
 ) -> tuple[date, Decimal, str] | None:
     """Latest trade price on or before target, from live accounts in scope.
 
@@ -9979,18 +10137,18 @@ def _trade_price_on(
     """
     pairs = _trade_price_pairs(ledger, instrument_id, pan)
     days = [p[0] for p in pairs]
-    idx = bisect_right(days, target) - 1
-    return pairs[idx] if idx >= 0 else None
+    idx = min(bisect_right(days, target), bisect_left(days, window.end)) - 1
+    return pairs[idx] if idx >= 0 and days[idx] >= window.start else None
 
 
 def _trade_price_after(
-    ledger: Ledger, instrument_id: int, target: date, pan: str | None
+    ledger: Ledger, instrument_id: int, target: date, pan: str | None, window: _PriceWindow
 ) -> tuple[date, Decimal, str] | None:
     """Earliest trade price strictly after target, from live accounts in scope."""
     pairs = _trade_price_pairs(ledger, instrument_id, pan)
     days = [p[0] for p in pairs]
-    idx = bisect_right(days, target)
-    return pairs[idx] if idx < len(pairs) else None
+    idx = max(bisect_right(days, target), bisect_left(days, window.start))
+    return pairs[idx] if idx < len(pairs) and days[idx] < window.end else None
 
 
 def price_on_status(
@@ -10009,15 +10167,10 @@ def price_on_status(
         if raw_pt is None:
             return None, None
         return _convert_price_point(ledger, raw_pt, target)
-    series = ledger.prices_by_inst.get(instrument_id) or []
-    stored: PricePoint | None = None
-    if series:
-        dates = _price_dates(ledger, instrument_id, series)
-        idx = bisect_right(dates, target) - 1
-        if idx >= 0:
-            stored = series[idx]
-    trade = _trade_price_on(ledger, instrument_id, target, pan)
-    statement = _statement_price_on(ledger, instrument_id, target)
+    window = _price_window(ledger, instrument_id, target, pan=pan, account_id=account_id)
+    stored = _last_fitting(ledger.prices_by_inst.get(instrument_id, []), target, window)
+    trade = _trade_price_on(ledger, instrument_id, target, pan, window)
+    statement = _last_fitting(_statement_price_points(ledger, instrument_id), target, window)
     candidates: list[tuple[date, int, PricePoint, bool]] = []
     if stored is not None:
         candidates.append((stored.as_of, 3, stored, False))
@@ -10089,15 +10242,10 @@ def price_after_status(
         if raw_pt is None:
             return None, None
         return _convert_price_point(ledger, raw_pt, raw_pt.as_of, adjust_per_unit=False)
-    series = ledger.prices_by_inst.get(instrument_id) or []
-    stored: PricePoint | None = None
-    if series:
-        dates = _price_dates(ledger, instrument_id, series)
-        idx = bisect_right(dates, on_date)
-        if idx < len(dates):
-            stored = series[idx]
-    trade = _trade_price_after(ledger, instrument_id, on_date, pan)
-    statement = _statement_price_after(ledger, instrument_id, on_date)
+    window = _price_window(ledger, instrument_id, on_date, pan=pan, account_id=account_id)
+    stored = _first_fitting(ledger.prices_by_inst.get(instrument_id, []), on_date, window)
+    trade = _trade_price_after(ledger, instrument_id, on_date, pan, window)
+    statement = _first_fitting(_statement_price_points(ledger, instrument_id), on_date, window)
     candidates: list[tuple[date, int, PricePoint]] = []
     if stored is not None:
         candidates.append((stored.as_of, 3, stored))
@@ -10661,31 +10809,34 @@ def compute_holdings(
             else "INR"
         )
         market_val: Decimal | None
-        if inst.kind == "custom":
-            # Price every holding in its own scope: per account without an ISIN, per person with
-            # one. A family value is the sum of those holdings' values and never one person's
-            # price applied to another person's units.
+        priced_part: tuple[int, int, Decimal] | None = None
+        if priced_per_account(ledger, inst_id):
+            # Price every holding in its own scope: per account, or per person for a custom asset
+            # with an ISIN. A family value is the sum of those holdings' values and never one
+            # person's price applied to another person's units.
+            by_person = inst.kind == "custom" and bool(inst.isin)
             scopes: dict[tuple[str, object], list[object]] = defaultdict(list)
             for lot in inst_lots:
                 aid = lot.account_id
                 acc = ledger.accounts.get(aid)
-                if inst.isin:
+                if by_person:
                     owner = lot.owner_pan or (acc.owner_pan if acc is not None else None)
                     skey: tuple[str, object] = ("pan", owner or f"account:{aid}")
                 else:
                     skey = ("account", aid)
-                scopes[skey].append((lot.remaining_units, aid, owner if inst.isin else None))
+                scopes[skey].append((lot.remaining_units, aid, owner if by_person else None))
             for e in pending_effects:
                 aid = e.account_id
                 acc = ledger.accounts.get(aid)
-                if inst.isin:
+                if by_person:
                     owner = acc.owner_pan if acc is not None else None
                     skey = ("pan", owner or f"account:{aid}")
                 else:
                     skey = ("account", aid)
-                scopes[skey].append((e.credited_units, aid, owner if inst.isin else None))
+                scopes[skey].append((e.credited_units, aid, owner if by_person else None))
             scope_pts: list[PricePoint] = []
-            total_market: Decimal | None = ZERO
+            total_market = ZERO
+            unpriced = 0
             for (_skind, _sval), entries in scopes.items():
                 scope_units = sum((u for u, _aid, _owner in entries), ZERO)
                 if scope_units <= ZERO:
@@ -10701,13 +10852,20 @@ def compute_holdings(
                     account_id=first_aid,
                 )
                 if pt_scope is None:
-                    total_market = None
+                    unpriced += 1
                     if scope_fx_missing is not None:
                         fx_missing_date = scope_fx_missing
-                    break
+                    if inst.kind == "custom":
+                        break
+                    continue
                 scope_pts.append(pt_scope)
                 total_market += scope_units * pt_scope.price
-            market_val = total_market
+            market_val = None if unpriced else total_market
+            if unpriced and inst.kind != "custom":
+                # No price, date or gain for the row: they would be those of part of it.
+                if scope_pts:
+                    priced_part = (unpriced, unpriced + len(scope_pts), total_market)
+                    scope_pts = []
             if scope_pts:
                 oldest_pt = min(scope_pts, key=lambda p: p.as_of)
                 price_display_date = oldest_pt.as_of
@@ -10900,6 +11058,7 @@ def compute_holdings(
                 fx_rate=fx_rate_val,
                 fx_rate_date=fx_rate_date,
                 fx_missing_date=fx_missing_date,
+                priced_part=priced_part,
             )
         )
 
