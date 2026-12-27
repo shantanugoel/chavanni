@@ -2646,6 +2646,8 @@ def test_twr_leaves_out_the_demerged_company_with_its_misdated_split_parent(
     assert (overview.twr_pct, overview.twr_excluded_count) == ("20.0", 2)
     assert overview.twr_split_date_shares == [(inst_id, "NVIDIA Corp"), (spun_id, "Spun")]
     assert f"{_DATE_NOTE}NVIDIA Corp, Spun." in overview.twr_quality.note
+    # Only the parent has a split date to check, whichever was added first.
+    assert overview.twr_quality.link_path == f"/holdings?instrument={inst_id}"
     conn.close()
 
 

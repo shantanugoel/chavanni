@@ -530,3 +530,62 @@ test("a foreign dividend's whole tax date shows in its field in every theme", as
     }
   }
 });
+
+test("a long share name left out of TWR wraps in its own column in every theme", async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 800 });
+  await page.route("**/api/overview*", async (route) => {
+    const response = await route.fetch();
+    const body = await response.json();
+    body.twr_split_date_shares = [
+      { instrument_id: 1, name: "International Business Machines Corporation" },
+    ];
+    await route.fulfill({ response, json: body });
+  });
+  await openApp(page, "/");
+  for (const { id } of THEMES) {
+    await page.evaluate((look) => localStorage.setItem("chavanni_look", look), id);
+    await page.reload();
+    const share = page.getByRole("button", { name: "International Business Machines Corporation" });
+    await expect(share).toBeVisible();
+    const spill = await share.evaluate((button) => {
+      const text = document.createRange();
+      text.selectNodeContents(button);
+      const note = button.parentElement!.getBoundingClientRect();
+      return text.getBoundingClientRect().right - note.right;
+    });
+    expect(spill, id).toBeLessThanOrEqual(1);
+  }
+});
+
+test("the exchange rate link in a transaction row is never cut off", async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 800 });
+  await page.route(/\/api\/holdings\/\d+(\?|$)/, async (route) => {
+    const response = await route.fetch();
+    const body = await response.json();
+    const event = body.events[0];
+    event.quality_reasons = ["fx_rate_missing"];
+    event.quality.reasons = [
+      {
+        code: "fx_rate_missing",
+        label: "Exchange rate missing",
+        link_path: "/settings?tab=system&fx_date=2024-06-14",
+        link_label: "Enter exchange rate",
+      },
+    ];
+    await route.fulfill({ response, json: body });
+  });
+  await openApp(page, "/holdings?instrument=1");
+  for (const { id } of THEMES) {
+    await page.evaluate((look) => localStorage.setItem("chavanni_look", look), id);
+    await page.goto(`${server.url}/holdings?instrument=1`);
+    const link = page.getByRole("button", { name: "Enter exchange rate" });
+    await link.scrollIntoViewIfNeeded();
+    const cut = await link.evaluate((button) =>
+      [button, ...button.querySelectorAll("*")].some((el) => {
+        const style = getComputedStyle(el);
+        return style.overflowX !== "visible" && el.scrollWidth > el.clientWidth;
+      })
+    );
+    expect(cut, id).toBe(false);
+  }
+});

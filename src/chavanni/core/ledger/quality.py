@@ -3951,7 +3951,15 @@ def returns_quality(
             if UNRECORDED_US_SPLIT not in existing_codes:
                 mode_reasons[iid] = (*existing_codes, UNRECORDED_US_SPLIT)
     split_date = set(extra_split_date_ids) if mode == "twr" else set()
-    date_note = split_date_left_out_note(ledger, split_date) if split_date else None
+    date_note = date_link = None
+    if split_date:
+        from chavanni.core.ledger.engine import split_date_conflicts
+
+        date_note = split_date_left_out_note(ledger, split_date)
+        # A merger or demerger partner is left out too, but has no split date to check.
+        to_check = [i for i in sorted(split_date) if split_date_conflicts(ledger, i)]
+        if to_check:
+            date_link = f"/holdings?instrument={to_check[0]}"
     for iid in split_date:
         existing_codes = mode_reasons.get(iid, ())
         if PRICE_MISSING not in existing_codes:
@@ -3968,8 +3976,8 @@ def returns_quality(
                     make_reason(
                         code,
                         detail=date_note,
-                        link_path=f"/holdings?instrument={inst_id}",
-                        link_label="Check split date",
+                        link_path=date_link,
+                        link_label="Check split date" if date_link else None,
                     )
                 )
                 continue

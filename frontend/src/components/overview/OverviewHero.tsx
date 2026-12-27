@@ -206,7 +206,8 @@ export const OverviewHero: React.FC<{
                     size="sm"
                     onClick={() => onNavigate("holdings", { instrumentId: share.instrument_id })}
                   >
-                    {share.name}
+                    {/* Some themes cut plain button text to one line; a long name must wrap. */}
+                    <span className="whitespace-normal text-left">{share.name}</span>
                   </Button>
                 </React.Fragment>
               ))}

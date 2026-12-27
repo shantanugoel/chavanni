@@ -16,11 +16,12 @@ export const EnterRateButton: React.FC<{
     <Button
       variant={variant}
       size="sm"
-      // Wraps, so a narrow table column isn't pushed into breaking the badge beside it mid-word.
-      className={variant === "link" ? "max-w-24 whitespace-normal text-right leading-tight" : undefined}
+      className={variant === "link" ? "max-w-24 text-right leading-tight" : undefined}
       onClick={() => ui.navigate?.(link.path)}
     >
-      {link.label}
+      {/* Wraps, so a narrow table column isn't pushed into breaking the badge beside it mid-word.
+          In its own element, as some themes cut plain button text to one line. */}
+      <span className={variant === "link" ? "whitespace-normal" : undefined}>{link.label}</span>
     </Button>
   );
 };
