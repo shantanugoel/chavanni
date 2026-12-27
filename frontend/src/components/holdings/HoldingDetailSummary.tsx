@@ -157,7 +157,7 @@ const ManualPricePanel: React.FC<{
   const isForeign = currency !== "INR";
   const isManualPrice = holding.price_source === "manual";
   const canManualPrice = holding.takes_manual_price;
-  // A typed price doesn't help while the exchange rate is what's missing.
+  // The price is saved; only the rate to turn it into rupees is missing.
   const rateMissing = Boolean(holding.fx_missing_date);
   const priceMissing =
     canManualPrice && !rateMissing && holding.market_value === null && Number(holding.units) > 0;
@@ -334,7 +334,11 @@ const ManualPricePanel: React.FC<{
         </div>
       )}
 
-      {canManualPrice && !rateMissing && !editing && (
+      {!isForeign && priceMissing && !editing && (
+        <div className="text-xs text-ink-muted">No price stored</div>
+      )}
+
+      {canManualPrice && !editing && (
         <div className="flex flex-wrap items-center gap-2 pt-0.5">
           <Button
             size="sm"
@@ -344,7 +348,7 @@ const ManualPricePanel: React.FC<{
               setEditing(true);
             }}
           >
-            {holding.price_date ? "Enter price by hand" : "Set price"}
+            {holding.price_date || rateMissing ? "Enter price by hand" : "Set price"}
           </Button>
           {holding.price_source === "manual" && holding.price_date && (
             <Button size="sm" variant="ghost" disabled={busy} onClick={() => void deleteManual()}>

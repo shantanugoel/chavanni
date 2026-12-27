@@ -29,7 +29,6 @@ Notable, user-readable changes for each Chavanni release, newest first. Each ver
 - **Set price** now shows for a share, ETF, mutual fund or gold bond held in rupees that has no price (#452).
 - **Foreign dividends:** the **Tax date** you're adding is no longer cut off, on a phone or in the side panel on a wider screen (#452).
 
-
 ## [0.7.0] - 2026-12-27
 
 ### Added

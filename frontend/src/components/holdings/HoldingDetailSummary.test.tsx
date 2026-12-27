@@ -256,7 +256,7 @@ describe("HoldingDetailSummary", () => {
     expect((screen.getByLabelText("Closing price ($)") as HTMLInputElement).value).toBe("");
   });
 
-  it("offers Set price for a held holding with no price, unless a typed price can't help", () => {
+  it("offers Set price for a held holding with no price of a kind that takes one", () => {
     const panel = (holding: Record<string, unknown>) => (
       <HoldingDetailSummary
         detail={
@@ -287,12 +287,15 @@ describe("HoldingDetailSummary", () => {
     const setPrice = () => screen.queryByRole("button", { name: "Set price" });
 
     const { rerender } = render(panel({ currency: "INR" }));
+    expect(screen.getByText("No price stored")).toBeTruthy();
     fireEvent.click(setPrice()!);
     expect(screen.getByLabelText("Closing price (₹)")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
 
+    // With only the exchange rate missing there is a price, which can still be corrected.
     rerender(panel({ instrument_id: 2, currency: "USD", fx_missing_date: "2025-01-10" }));
     expect(setPrice()).toBeNull();
+    expect(screen.getByRole("button", { name: "Enter price by hand" })).toBeTruthy();
     rerender(panel({ instrument_id: 3, currency: "USD" }));
     expect(setPrice()).toBeTruthy();
     rerender(panel({ instrument_id: 4, currency: "INR", takes_manual_price: false }));
