@@ -353,9 +353,13 @@ test("matches the columns of an unknown CSV by keyboard and imports it", async (
   const firstPanLabel = (await optionNames(panSelect))[1] ?? "";
   expect(firstPanLabel.length).toBeGreaterThan(0);
   await panSelect.focus();
+  await page.keyboard.press("Enter");
+  const firstPan = page.getByRole("listbox").getByRole("option", { name: firstPanLabel });
+  await expect(firstPan).toBeVisible();
   await page.keyboard.type(firstPanLabel.slice(0, 6));
-  // An empty value is "Select PAN…".
-  await expect(panSelect).toHaveValue(/^p\d{12}$/);
+  await expect(firstPan).toHaveAttribute("data-highlighted");
+  await page.keyboard.press("Enter");
+  await expect(panSelect).toHaveText(firstPanLabel);
   await expect(page.getByText("Before you can commit:")).toHaveCount(0);
 
   const commit = page.getByRole("button", { name: /Commit 2 transactions/ });
