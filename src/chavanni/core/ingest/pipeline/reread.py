@@ -167,6 +167,7 @@ def _fingerprint_rows(conn: sqlite3.Connection, table: str) -> list[tuple[object
                 parsed = None
             if isinstance(parsed, dict):
                 parsed.pop("amfi_name", None)
+                parsed.pop("amfi_plan", None)
                 meta = json.dumps(parsed, sort_keys=True, separators=(",", ":"), default=str)
             name = None if row["kind"] in ("equity", "etf", "sgb") and row["isin"] else row["name"]
             out.append((row["id"], row["kind"], row["isin"], row["exchange"], name, row["currency"], meta))

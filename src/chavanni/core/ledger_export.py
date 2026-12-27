@@ -2218,7 +2218,7 @@ def build_export_preview(
     )
 
 
-_FEED_METADATA_KEYS = frozenset({"amfi_name"})
+_FEED_METADATA_KEYS = frozenset({"amfi_name", "amfi_plan"})
 
 
 def _is_empty_database(conn: sqlite3.Connection) -> bool:
@@ -2249,7 +2249,7 @@ def _is_empty_database(conn: sqlite3.Connection) -> bool:
     for table, where in checks:
         if conn.execute(f"SELECT 1 FROM {table} {where} LIMIT 1").fetchone() is not None:
             return False
-    # `sync-nav` saves AMFI's name on every fund in its list. Any other detail was entered.
+    # `sync-nav` saves AMFI's name and plan on funds in its list. Any other detail was entered.
     for (raw,) in conn.execute(
         "SELECT DISTINCT metadata FROM instruments WHERE metadata NOT IN ('{}', '', 'null')"
     ):

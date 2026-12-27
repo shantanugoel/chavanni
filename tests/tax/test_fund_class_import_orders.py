@@ -327,6 +327,64 @@ def test_amfi_plan_replaces_only_a_guessed_plan(tmp_path: Path) -> None:
     conn.close()
 
 
+def test_amfi_sync_keeps_the_plan_amfi_states_for_the_fund_itself(tmp_path: Path) -> None:
+    _cfg, conn = _fresh(tmp_path)
+    with write_tx(conn):
+        conn.executemany(
+            "INSERT INTO instruments (kind, isin, amfi_code, name, plan_type) "
+            "VALUES ('mutual_fund', ?, ?, ?, 'direct')",
+            [
+                ("INF179K01608", "101762", "Held by ISIN"),
+                # The saved AMFI code is another plan's.
+                ("INF789FC1HE1", "134026", "Held by another ISIN's code"),
+                (None, "148242", "Held by code alone"),
+            ],
+        )
+
+    def _sync(plan: str) -> dict[str, str | None]:
+        sync_amfi_nav(
+            conn,
+            raw_text=(
+                "Open Ended Schemes(Equity Scheme - Flexi Cap Fund)\n\nTest Mutual Fund\n"
+                f"101762;INF179K01608;-;HDFC Flexi Cap Fund;{plan};Growth;20.0000;17-Dec-2026\n"
+                f"134026;INF789FC1HC5;-;UTI Banking & PSU Debt Fund;{plan};Growth;13.0000;17-Dec-2026\n"
+                f"148242;INF789F1ARF0;-;UTI Credit Risk Fund;{plan};Growth;1.0000;17-Dec-2026\n"
+                f"122639;INF879O01027;-;Parag Parikh Flexi Cap Fund;{plan};Growth;85.0000;17-Dec-2026\n"
+            ),
+        )
+        return dict(
+            conn.execute(
+                "SELECT name, json_extract(metadata, '$.amfi_plan.plan') FROM instruments "
+                "WHERE name LIKE 'Held%'"
+            ).fetchall()
+        )
+
+    assert _sync("Regular Plan") == {
+        "Held by ISIN": "regular",
+        "Held by another ISIN's code": None,
+        "Held by code alone": "regular",
+    }
+    # A fund first added from AMFI's list has its plan at once.
+    assert conn.execute(
+        "SELECT json_extract(metadata, '$.amfi_plan.plan') FROM instruments WHERE isin = 'INF879O01027'"
+    ).fetchone()[0] == "regular"
+    # A row that no longer states a plan takes the saved one away.
+    assert set(_sync("").values()) == {None}
+    # The older layout has no Plan column, so its names prove nothing.
+    _sync("Regular Plan")
+    sync_amfi_nav(
+        conn,
+        raw_text=(
+            "Open Ended Schemes(Equity Scheme - Flexi Cap Fund)\n\nTest Mutual Fund\n"
+            "101762;INF179K01608;-;HDFC Regular Savings Fund;20.0000;18-Dec-2026\n"
+        ),
+    )
+    assert conn.execute(
+        "SELECT json_extract(metadata, '$.amfi_plan') FROM instruments WHERE isin = 'INF179K01608'"
+    ).fetchone()[0] is None
+    conn.close()
+
+
 def test_dual_isin_scheme_updates_every_matching_instrument(tmp_path: Path) -> None:
     cfg, conn = _fresh(tmp_path)
     isin_a, isin_b = "INF666M01IY7", "INF666M01IZ4"

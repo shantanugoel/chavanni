@@ -2617,10 +2617,12 @@ class PlanAuditRowDto(BaseModel):
     instrument_id: int
     scheme_name: str
     isin: str | None
-    plan_type: str
-    market_value: str
+    plan_type: str = Field(description="direct, regular or unknown.")
+    market_value: str | None = Field(description="Market value, or null when the fund has no price.")
     ter: str | None
-    estimated_annual_drag: str | None
+    estimated_annual_drag: str | None = Field(
+        description="Yearly extra cost of a Regular plan; null while it isn't known."
+    )
 
 
 class LookThroughResponse(BaseModel):
@@ -2649,8 +2651,18 @@ class LookThroughResponse(BaseModel):
     sector_allocation: list[BreakdownSliceDto]
     market_cap_allocation: list[BreakdownSliceDto]
     plan_audit: list[PlanAuditRowDto]
-    regular_plan_value: str
-    estimated_annual_commission_drag: str
+    regular_plan_value: str | None = Field(
+        description="Value of priced funds known to be in Regular plans; null when none of them has a price."
+    )
+    estimated_annual_commission_drag: str | None = Field(
+        description="Yearly extra cost of Regular plans: 0 only when every fund is known to be Direct, otherwise null while it isn't known."
+    )
+    all_direct: bool = Field(
+        description="True when there is at least one mutual fund and every one is known to be Direct."
+    )
+    plan_audit_notes: list[str] = Field(
+        description="Plain sentences on what the plan audit can't tell; show them as they are."
+    )
 
 
 class UnconfirmedAccountDto(BaseModel):

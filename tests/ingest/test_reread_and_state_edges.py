@@ -309,7 +309,8 @@ def test_state_fingerprint_ignores_price_and_nav_refresh_writes(tmp_path: Path) 
             "UPDATE instruments SET name = 'HDFC BANK LTD', amfi_code = '999999', ticker = 'HDFCBANK', amc = 'AMC', "
             "category = 'Equity Scheme', sub_category = 'Large Cap', plan_type = 'direct', "
             "option_type = 'growth', sector = 'Financials', market_cap = 'Large Cap', "
-            "metadata = json_set(metadata, '$.amfi_name', 'Official Name') WHERE isin = ?",
+            "metadata = json_set(metadata, '$.amfi_name', 'Official Name', '$.amfi_plan', 'direct') "
+            "WHERE isin = ?",
             (ig.HDFC,),
         )
         conn.execute(

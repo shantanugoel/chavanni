@@ -202,6 +202,46 @@ def test_mcp_readonly_tools(tmp_path: Path) -> None:
     assert isinstance(ov, dict) and ov["scope"] == "Family" and ov["priced_holdings_count"] > 0
 
 
+def test_plan_audit_sends_unknown_amounts_as_null_over_rest_and_mcp(tmp_path: Path) -> None:
+    cfg = Config.load(data_dir=tmp_path / "data", config_dir=tmp_path / "cfg")
+    cfg.ensure_dirs()
+    migrate(cfg.db_path)
+    conn = connect_rw(cfg.db_path)
+    with conn:
+        conn.execute(
+            "INSERT INTO pans (pan, label, is_primary, created_at) "
+            "VALUES ('ABCDE1234F', 'Me', 1, '2026-01-01')"
+        )
+        acc = conn.execute(
+            "INSERT INTO accounts (kind, institution, external_id, owner_pan, created_at) "
+            "VALUES ('mf_folio', 'Sample AMC', 'F1', 'ABCDE1234F', '2026-01-01')"
+        ).lastrowid
+        fund = conn.execute(
+            "INSERT INTO instruments (kind, isin, name, plan_type) VALUES "
+            "('mutual_fund', 'INF000A02011', 'Unpriced Fund - Regular Plan - Growth', 'regular')"
+        ).lastrowid
+        conn.execute(
+            "INSERT INTO ledger_events (event_type, account_id, instrument_id, trade_date, quantity, "
+            "price, amount, fees, source_kind, dedup_key, created_at) "
+            "VALUES ('BUY', ?, ?, '2026-04-10', '10', '80', '800', '0', 'manual', 'u1', '2026-04-10')",
+            (acc, fund),
+        )
+    sess = create_session(conn, scope="full")
+    conn.close()
+
+    client = TestClient(create_app(cfg), base_url="https://localhost")
+    client.cookies.set(session_cookie_name(cfg), sess.session_id)
+    rest = client.get("/api/analytics/look-through")
+    assert rest.status_code == 200
+    mcp = _tool_payload(asyncio.run(create_mcp_server(cfg).call_tool("get_look_through", {})))
+    for payload in (rest.json(), mcp):
+        assert [(p["plan_type"], p["market_value"]) for p in payload["plan_audit"]] == [("regular", None)]
+        assert payload["regular_plan_value"] is None
+        assert payload["estimated_annual_commission_drag"] is None
+        assert payload["all_direct"] is False
+        assert payload["plan_audit_notes"][1] == "The Regular total leaves out 1 fund with no price."
+
+
 def test_mcp_enhancements_pan_resolution_family_tax_and_filters(tmp_path: Path) -> None:
     cfg = Config.load(data_dir=tmp_path / "data", config_dir=tmp_path / "cfg")
     cfg.ensure_dirs()
@@ -261,6 +301,10 @@ def test_mcp_enhancements_pan_resolution_family_tax_and_filters(tmp_path: Path) 
     assert len(lt["sector_allocation"]) >= 1
     assert len(lt["market_cap_allocation"]) >= 1
     assert len(lt["plan_audit"]) >= 5
+    assert {p["plan_type"] for p in lt["plan_audit"]} == {"regular", "direct"}
+    assert all(p["estimated_annual_drag"] is None for p in lt["plan_audit"])
+    assert lt["estimated_annual_commission_drag"] is None and lt["all_direct"] is False
+    assert lt["plan_audit_notes"] == ["Expense ratios are missing, so the yearly extra cost isn't known."]
     assert len(lt["high_overlap_pairs"]) >= 1
     assert "sector" in lt["underlying_stocks"][0] and "via_names" in lt["underlying_stocks"][0]
     assert lt["total_value"] is not None and lt["covered_value"] is not None

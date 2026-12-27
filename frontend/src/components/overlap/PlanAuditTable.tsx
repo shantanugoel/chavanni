@@ -8,19 +8,16 @@ type LookThroughResponse = components["schemas"]["LookThroughResponse"];
 
 /** Regular vs Direct Plan Audit. */
 export const PlanAuditTable: React.FC<{ data: LookThroughResponse; privacy: boolean }> = ({ data, privacy }) => {
-  const feeDragNum = Number(data.estimated_annual_commission_drag || 0);
+  if (data.plan_audit.length === 0) return null;
 
   return (
     <section className="space-y-2">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <h2 className="text-lg font-semibold">Direct vs Regular Plan Audit</h2>
-        {feeDragNum > 0 && (
-          <span className="text-sm text-warning font-semibold">
-            Estimated 10-yr compounded drag: ~
-            <Money value={Math.round(feeDragNum * 14)} privacy={privacy} />
-          </span>
-        )}
-      </div>
+      <h2 className="text-lg font-semibold">Direct vs Regular Plan Audit</h2>
+      {data.plan_audit_notes.map((note) => (
+        <p key={note} className="text-sm text-ink-muted">
+          {note}
+        </p>
+      ))}
       <Card className="overflow-x-auto" tabIndex={0}>
         <table className="cv-ledger-table">
           <thead>
@@ -29,7 +26,7 @@ export const PlanAuditTable: React.FC<{ data: LookThroughResponse; privacy: bool
               <th>Mutual Fund Scheme</th>
               <th className="num">Market Value</th>
               <th className="num">TER %</th>
-              <th className="num">Est. Annual Drag</th>
+              <th className="num">Extra cost / yr</th>
             </tr>
           </thead>
           <tbody>
@@ -41,11 +38,13 @@ export const PlanAuditTable: React.FC<{ data: LookThroughResponse; privacy: bool
                       <AlertTriangle />
                       Regular
                     </Badge>
-                  ) : (
+                  ) : p.plan_type === "direct" ? (
                     <Badge tone="gain">
                       <CheckCircle2 />
                       Direct
                     </Badge>
+                  ) : (
+                    <Badge>Unknown</Badge>
                   )}
                 </td>
                 <td className="font-semibold">{p.scheme_name}</td>

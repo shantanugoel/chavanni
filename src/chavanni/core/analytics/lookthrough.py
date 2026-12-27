@@ -89,6 +89,15 @@ _BASE_KINDS = frozenset({"equity", "etf", "mutual_fund"})
 _REIT_RE = re.compile(r"\b(?:reits?|real\s+estate\s+investment\s+trust)\b", re.IGNORECASE)
 _INVIT_RE = re.compile(r"\b(?:invits?|infrastructure\s+investment\s+trust)\b", re.IGNORECASE)
 _BOND_RE = re.compile(r"\b(?:bonds?|debentures?|ncds?)\b", re.IGNORECASE)
+# "Regular" that says how income is paid, or is part of a fund's name, not which plan is held.
+_REGULAR_NOT_PLAN_RE = re.compile(
+    r"\b(?:regular|reg)\s+(?=(?:idcw|payout|dividend|income|savings?\s+fund)\b)", re.IGNORECASE
+)
+_PLAN_WORD_RES = {
+    "direct": re.compile(r"\b(?:direct|dir)\b", re.IGNORECASE),
+    "regular": re.compile(r"\b(?:regular|reg)\b", re.IGNORECASE),
+}
+_PLAN_ORDER = {"regular": 0, "unknown": 1, "direct": 2}
 _DEBT_WORDS = (
     "debt",
     "gilt",
@@ -195,8 +204,8 @@ class PlanAuditRow:
     instrument_id: int
     scheme_name: str
     isin: str | None
-    plan_type: str
-    market_value: Decimal
+    plan_type: str  # direct | regular | unknown
+    market_value: Decimal | None
     ter: Decimal | None
     estimated_annual_drag: Decimal | None
 
@@ -222,8 +231,10 @@ class LookThroughReport:
     sector_allocation: list[BreakdownSlice]
     market_cap_allocation: list[BreakdownSlice]
     plan_audit: list[PlanAuditRow]
-    regular_plan_value: Decimal
-    estimated_annual_commission_drag: Decimal
+    regular_plan_value: Decimal | None
+    estimated_annual_commission_drag: Decimal | None
+    all_direct: bool
+    plan_audit_notes: list[str]
 
 
 @dataclass(slots=True)
@@ -1275,6 +1286,38 @@ def _coverage_quality(base: _BaseAnalysis) -> Quality:
     )
 
 
+def _plan_type(name: str, isin: str | None, metadata: Mapping[str, object]) -> str:
+    """direct | regular | unknown, from the holding's name and the plan AMFI lists for its ISIN.
+
+    The saved `plan_type` is not used: it can be the statement parser's guess, or come from a row
+    AMFI lists under another ISIN.
+    """
+    words = _REGULAR_NOT_PLAN_RE.sub("", name)
+    says = {plan for plan, regex in _PLAN_WORD_RES.items() if regex.search(words)}
+    amfi = metadata.get("amfi_plan")
+    if isinstance(amfi, dict) and amfi.get("isin") == isin:
+        says.add(str(amfi.get("plan")))
+    plan = says.pop() if len(says) == 1 else None
+    return plan if plan in ("direct", "regular") else "unknown"
+
+
+def _plan_audit_notes(rows: list[PlanAuditRow]) -> list[str]:
+    notes: list[str] = []
+    regular = [p for p in rows if p.plan_type == "regular"]
+    if regular:
+        notes.append("Expense ratios are missing, so the yearly extra cost isn't known.")
+    unpriced = sum(1 for p in regular if p.market_value is None)
+    if unpriced:
+        notes.append(
+            f"The Regular total leaves out {unpriced} fund{'' if unpriced == 1 else 's'} with no price."
+        )
+    unknown = sum(1 for p in rows if p.plan_type == "unknown")
+    if unknown:
+        says = "fund doesn't say whether it is" if unknown == 1 else "funds don't say whether they are"
+        notes.append(f"{unknown} {says} Regular or Direct, so the Regular total may be incomplete.")
+    return notes
+
+
 def compute_look_through(
     ledger: Ledger,
     *,
@@ -1445,39 +1488,29 @@ def _compute_look_through(
         for k, v in sorted(cap_totals.items(), key=lambda x: x[1], reverse=True)
     ]
 
-    # 3. Plan audit (all mutual funds, including debt/regular plans).
+    # 3. Plan audit (all mutual funds, including debt/regular plans and unpriced ones).
     plan_audit: list[PlanAuditRow] = []
-    regular_val = ZERO
-    total_drag = ZERO
     for h in holdings_list:
         if h.kind != "mutual_fund":
             continue
-        val = h.market_value or ZERO
-        if val <= ZERO:
-            continue
-        name_low = h.name.lower()
-        # "Direct" first: "Direct Plan - Regular IDCW" is a Direct plan with a regular payout.
-        named_regular = "regular" in name_low and "direct" not in name_low
-        plan_t = (h.plan_type or ("regular" if named_regular else "direct")).lower()
-        drag: Decimal | None = None
-        if plan_t == "regular":
-            regular_val += val
-            spread = Decimal("0.0075")
-            if h.ter is not None and h.ter > ZERO:
-                spread = min(spread, h.ter / HUNDRED)
-            drag = _money(val * spread)
-            total_drag += drag
         plan_audit.append(
             PlanAuditRow(
                 instrument_id=h.instrument_id,
                 scheme_name=h.name,
                 isin=h.isin,
-                plan_type=plan_t,
-                market_value=_money(val),
+                plan_type=_plan_type(
+                    h.name, h.isin, ledger.instruments[h.instrument_id].metadata
+                ),
+                market_value=_money(h.market_value) if h.market_value is not None else None,
                 ter=h.ter,
-                estimated_annual_drag=drag,
+                # No feed gives the gap between a fund's two plans, so it is never assumed.
+                estimated_annual_drag=None,
             )
         )
+    regular = [p for p in plan_audit if p.plan_type == "regular"]
+    regular_priced = [p.market_value for p in regular if p.market_value is not None]
+    regular_val = sum(regular_priced, ZERO) if regular_priced or not regular else None
+    all_direct = bool(plan_audit) and all(p.plan_type == "direct" for p in plan_audit)
 
     # 4. Pairwise MF overlap matrix (opened mutual funds with listed company shares).
     covered_mf = [
@@ -1535,10 +1568,16 @@ def _compute_look_through(
         market_cap_allocation=cap_allocation,
         plan_audit=sorted(
             plan_audit,
-            key=lambda p: (0 if p.plan_type == "regular" else 1, -p.market_value),
+            key=lambda p: (
+                _PLAN_ORDER[p.plan_type],
+                p.market_value is None,
+                -(p.market_value or ZERO),
+            ),
         ),
         regular_plan_value=regular_val,
-        estimated_annual_commission_drag=total_drag,
+        estimated_annual_commission_drag=ZERO if all_direct else None,
+        all_direct=all_direct,
+        plan_audit_notes=_plan_audit_notes(plan_audit),
     )
 
 
@@ -1653,12 +1692,14 @@ def lookthrough_payload(lt: LookThroughReport) -> dict[str, object]:
                 "scheme_name": p.scheme_name,
                 "isin": p.isin,
                 "plan_type": p.plan_type,
-                "market_value": f"{to_paisa(p.market_value):.2f}",
+                "market_value": _money_text(p.market_value),
                 "ter": str(p.ter) if p.ter is not None else None,
                 "estimated_annual_drag": _money_text(p.estimated_annual_drag),
             }
             for p in lt.plan_audit
         ],
-        "regular_plan_value": f"{to_paisa(lt.regular_plan_value):.2f}",
-        "estimated_annual_commission_drag": f"{to_paisa(lt.estimated_annual_commission_drag):.2f}",
+        "regular_plan_value": _money_text(lt.regular_plan_value),
+        "estimated_annual_commission_drag": _money_text(lt.estimated_annual_commission_drag),
+        "all_direct": lt.all_direct,
+        "plan_audit_notes": lt.plan_audit_notes,
     }
