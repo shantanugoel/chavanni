@@ -54,6 +54,28 @@ def plain_decimal(value: Decimal) -> str:
     return text if text not in ("-0", "") else "0"
 
 
+def unit_change_texts(before: Decimal, after: Decimal) -> tuple[str, str, str]:
+    """Units before, after and the difference as plain digits, never hiding that they differ.
+
+    A figure with at most the 8 places a person can enter is exact. A split or merger can leave an
+    endless fraction, which is cut to 4 places, or to as many as it takes to show the change.
+    """
+
+    def text(value: Decimal, places: int) -> str:
+        full = plain_decimal(value)
+        if len(full.partition(".")[2]) <= 8:
+            return full
+        step = Decimal(1).scaleb(-places)
+        return plain_decimal(value.quantize(step, rounding=ROUND_HALF_UP, context=_CONTEXT))
+
+    delta = after - before
+    for places in (4, 8):
+        shown = (text(before, places), text(after, places), text(delta, places))
+        if before == after or (shown[0] != shown[1] and shown[2] != "0"):
+            return shown
+    return plain_decimal(before), plain_decimal(after), plain_decimal(delta)
+
+
 def normalized_decimal(value: Decimal) -> str:
     """Plain digits after rounding to the context's 28 digits. Saved dedup keys depend on this text."""
     text = format(value.normalize(), "f")

@@ -300,7 +300,7 @@ export const InboxHistoryTab: React.FC<{
                         className="sticky left-3 list-disc pl-5 space-y-1 max-w-[min(48rem,calc(100vw-60px))] wrap-anywhere"
                       >
                         {notAdded.map((text, idx) => (
-                          <li key={idx}>{maskPanText(text)}</li>
+                          <li key={idx}>{screenText(text, privacy)}</li>
                         ))}
                       </ul>
                     </td>

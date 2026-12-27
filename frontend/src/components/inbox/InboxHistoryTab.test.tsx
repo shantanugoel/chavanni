@@ -115,6 +115,20 @@ describe("InboxHistoryTab", () => {
     expect(document.body.textContent).not.toMatch(/₹\s*[\d,]/);
   });
 
+  it("masks amounts in the rows a file didn't add in privacy mode", () => {
+    render(
+      <InboxHistoryTab
+        s={state()}
+        imports={[{ ...imports[0], rows_not_added: ["Credit Interest of $123.45 was not added."] }]}
+        privacy
+        onEditsLostByReverse={noLostEdits}
+        onReverseImport={vi.fn()}
+      />
+    );
+    fireEvent.click(screen.getByRole("button", { name: "1 row not added" }));
+    expect(screen.getByText("Credit Interest of $•••• was not added.")).toBeTruthy();
+  });
+
   it("does not offer to confirm a reverse that would be refused", async () => {
     render(
       <Harness onEditsLostByReverse={() => Promise.reject(new Error("Undo the later import first."))} />
