@@ -96,6 +96,8 @@ const AMOUNT_FIELDS = new Set([
   "employer_amount",
   "voluntary_amount",
   "taxable_corpus",
+  "salary_tax_withheld",
+  "employer_tax_inr_per_share",
 ]);
 /** A stored value of a proposed edit or deletion, exact, or masked in privacy mode. */
 function rowValue(

@@ -412,6 +412,8 @@ describe("InboxReviewTab", () => {
                 linked_event_ids: [],
                 current_values: null,
                 field_diffs: [
+                  { field: "salary_tax_withheld", before: "938", after: "941.13", derived: false },
+                  { field: "employer_tax_inr_per_share", before: "5621.3", after: "5732.75", derived: false },
                   { field: "fees", before: "0", after: "25", derived: false },
                   { field: "price", before: "1500", after: "1502.5", derived: true },
                 ],
@@ -473,10 +475,12 @@ describe("InboxReviewTab", () => {
     // Privacy mode hides the stored and proposed amounts of each row, but not the units.
     await screen.findByText("Proposed edits (2)");
     expect(container.textContent).toContain("Qty: 2");
-    expect(container.textContent).not.toMatch(/1,?50[02]|3,?000/);
+    expect(container.textContent).not.toMatch(/1,?50[02]|3,?000|938|941|5,?621|5,?732/);
     rerender(<InboxReviewTab pans={PANS} privacy={false} />);
     expect(container.textContent).toContain("Amount: 3,000");
     expect(container.textContent).toContain("1,502.5");
+    expect(container.textContent).toContain("941.13");
+    expect(container.textContent).toContain("5,732.75");
 
     expect(screen.getByText("Proposed deletions (1)")).toBeTruthy();
     expect(screen.getByText("(derived)")).toBeTruthy();
