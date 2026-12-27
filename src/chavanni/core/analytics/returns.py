@@ -21,6 +21,7 @@ from chavanni.core.ledger.engine import (
     HELD_UNITS_MIN,
     accounts_straddling_splits,
     acquisition_date,
+    connected_shares,
     event_facts,
     events_for_instrument,
     latest_close_withheld_for_split,
@@ -1022,6 +1023,16 @@ def _scope_return_reasons(
     if not twr:
         for iid in nps_partial_instruments:
             base[iid].add(NPS_SCHEME_CHANGE)
+    # TWR judges a share with an unrecorded split by the values its period needs
+    # (`twr_and_series`), not by the price of one row or of today. With no price even before the
+    # split, those values would be cost, so the reasons stand.
+    split_judged_later: dict[int, date] = {}
+    if twr:
+        for inst_id in unrecorded_split_instruments(ledger):
+            split_day = unrecorded_splits(ledger, inst_id)[0]
+            day_before = split_day - timedelta(days=1)
+            if price_on_status(ledger, inst_id, day_before, pan=pan)[0] is not None:
+                split_judged_later[inst_id] = split_day
     for ev in rows:
         if (
             ev.id in own_event_ids
@@ -1034,6 +1045,8 @@ def _scope_return_reasons(
         codes = _event_scope_reason_codes(
             ledger, ev, cutoff=cutoff, pan=pan, instrument_ok=instrument_ok, twr=twr
         )
+        if ev.trade_date >= split_judged_later.get(ev.instrument_id, date.max):
+            codes -= {COST_UNKNOWN, PRICE_MISSING}
         if codes:
             base[ev.instrument_id].update(codes)
     if not twr:
@@ -1122,16 +1135,9 @@ def _scope_return_reasons(
                 and (inst_id, "account", aid) not in held_price_scopes
             ):
                 base[inst_id].add(UNRECORDED_US_SPLIT)
-    if twr:
-        # TWR judges a share with an unrecorded split by the values its period needs
-        # (`twr_and_series`), not by the price of one row or of today. With no price even
-        # before the split, those values would be cost, so the reasons stand.
-        for inst_id in unrecorded_split_instruments(ledger):
-            if inst_id not in base:
-                continue
-            day_before = unrecorded_splits(ledger, inst_id)[0] - timedelta(days=1)
-            if price_on_status(ledger, inst_id, day_before, pan=pan)[0] is not None:
-                base[inst_id] -= {COST_UNKNOWN, PRICE_MISSING, UNRECORDED_US_SPLIT}
+    for inst_id in split_judged_later:
+        if inst_id in base:
+            base[inst_id].discard(UNRECORDED_US_SPLIT)
     # A provident fund (or fixed deposit) whose stated balance left money unplaced, or an open FD
     # that is past maturity or missing recent interest, has no reliable return.
     for (acc_id, inst_id), state in cash_balances:
@@ -2358,6 +2364,16 @@ def _twr_and_series_impl(
                 if dates[idx_d] in required_dates
                 for iid in missing_ids
             }
+            if newly_excluded_split:
+                # Its merger or demerger partner goes too: alone, that one's units would look
+                # like a gain.
+                newly_excluded_split |= connected_shares(ledger, newly_excluded_split) & {
+                    iid
+                    for effect in twr_rep.share_action_effects
+                    if effect.units_after > ZERO
+                    and (not pan or ledger.accounts[effect.account_id].owner_pan == pan)
+                    for iid in (effect.source_instrument_id, effect.new_instrument_id)
+                }
             # Leaving one out can move the period's start, so this repeats until none is new.
             if (set(newly_excluded_fx) | newly_excluded_split) - set(twr_left_out):
                 merged_fx = dict(fx_excl_map)

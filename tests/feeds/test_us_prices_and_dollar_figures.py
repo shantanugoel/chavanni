@@ -48,6 +48,7 @@ from chavanni.core.ledger.engine import (
     replay_lots,
 )
 from chavanni.core.ledger.quality import (
+    COST_UNKNOWN,
     PRICE_MISSING,
     PRICE_STALE,
     UNRECORDED_US_SPLIT,
@@ -2210,4 +2211,94 @@ def test_twr_leaves_out_a_split_share_only_for_a_period_that_needs_its_value(
         load_ledger(conn, as_of=_SPLIT_END), date(2024, 12, 1), _SPLIT_END
     )
     assert (december.twr_pct, december.split_excluded_ids) == (Decimal("0.4"), frozenset())
+    conn.close()
+
+
+def _add_company(conn, name: str) -> int:
+    with write_tx(conn):
+        return conn.execute(
+            "INSERT INTO instruments (kind, isin, ticker, exchange, name, currency, metadata) "
+            "VALUES ('equity', 'US0000000002', ?, 'NASDAQ', ?, 'USD', '{}')",
+            (name.upper(), name),
+        ).lastrowid
+
+
+def test_twr_leaves_out_the_demerged_company_with_its_split_parent(tmp_path: Path) -> None:
+    _cfg, conn, inst_id = _split_env(tmp_path, [_BUY_BEFORE_SPLIT, _BUY_AFTER_SPLIT])
+    with write_tx(conn):
+        _, flat_id = _add_us_holding(
+            conn, trades=[("BUY", "2024-01-16", "100", "180.00", "18000.00")]
+        )
+    spun_id = _add_company(conn, "Spun")
+    for priced_id, price in ((flat_id, "180"), (spun_id, "400")):
+        _add_price(conn, priced_id, "2024-03-15", price)
+        _add_price(conn, priced_id, "2024-12-20", price)
+    _add_price(conn, flat_id, "2024-01-16", "180")
+    create_action(
+        conn,
+        parse_draft(
+            instrument_id=inst_id,
+            action_kind="DEMERGER",
+            ex_date="2024-03-15",
+            ratio_num="1",
+            ratio_den="1",
+            retained_cost_pct="80",
+            new_cost_pct="20",
+            new_instrument_id=spun_id,
+        ),
+    )
+    _sync_split(conn, inst_id)
+
+    series = twr_and_series(load_ledger(conn, as_of=_SPLIT_END), _YEAR_START, _SPLIT_END)
+
+    # Only the flat share is left: the dollar from 82.55 to 85.
+    assert (series.twr_pct, series.split_excluded_ids) == (Decimal("3.0"), {inst_id, spun_id})
+    conn.close()
+
+
+def test_an_unrecorded_split_keeps_other_twr_reasons_from_before_it(tmp_path: Path) -> None:
+    # Its cost is unknown and no price reaches back to 10 January.
+    _cfg, conn, inst_id = _split_env(tmp_path, [("TRANSFER_IN", "2024-01-10", "10", "0", "0")])
+    with write_tx(conn):
+        _, other_id = _add_us_holding(conn, trades=[("BUY", "2024-01-16", "1", "180.00", "180.00")])
+    _add_price(conn, other_id, "2024-01-16", "180")
+    _sync_split(conn, inst_id)
+    ledger = load_ledger(conn, as_of=_SPLIT_END)
+
+    assert COST_UNKNOWN in returns_left_out(ledger).twr_reasons[inst_id]
+    assert twr_and_series(ledger, _YEAR_START, date(2024, 5, 31)).twr_pct == Decimal("3.0")
+    conn.close()
+
+
+def test_shares_a_merger_credits_after_an_unrecorded_split_leave_the_value_unknown(
+    tmp_path: Path,
+) -> None:
+    _cfg, conn, inst_id = _split_env(tmp_path)
+    old_id = _add_company(conn, "Absorbed")
+    with write_tx(conn):
+        conn.execute(
+            "INSERT INTO ledger_events (event_type, account_id, instrument_id, trade_date, "
+            "settle_date, quantity, price, amount, fees, currency, source_kind, dedup_key, "
+            "occurrence_index, detail, created_at) SELECT 'BUY', account_id, ?, '2024-01-16', "
+            "'2024-01-16', '20', '100', '2000', '0', 'USD', 'manual', 'absorbed-1', 0, '{}', "
+            "'2026-01-01' FROM ledger_events WHERE instrument_id = ?",
+            (old_id, inst_id),
+        )
+    create_action(
+        conn,
+        parse_draft(
+            instrument_id=old_id,
+            action_kind="MERGER",
+            ex_date="2024-09-16",
+            ratio_num="5",
+            ratio_den="1",
+            new_instrument_id=inst_id,
+        ),
+    )
+    _sync_split(conn, inst_id)
+
+    _ledger, holding = _holding_at(conn, inst_id)
+
+    assert (holding.units, holding.market_value) == (110, None)
+    assert _reasons(conn, inst_id)[PRICE_MISSING].detail == _SPLIT_UNRECORDED
     conn.close()

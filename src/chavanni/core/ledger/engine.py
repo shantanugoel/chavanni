@@ -9860,7 +9860,8 @@ class _SplitHolder:
     """One account's units around one unrecorded split."""
 
     held_before: bool = False  # had units the day before the split, counted as before it
-    # Its first purchase, sale or transfer from the split day on. Same-day ones count as after.
+    # Its first purchase, sale, transfer or merger credit from the split day on. Same-day ones
+    # count as after.
     changed_on: date | None = None
 
 
@@ -9877,23 +9878,37 @@ def _split_holders(ledger: Ledger) -> dict[int, dict[date, dict[int, _SplitHolde
     out: dict[int, dict[date, dict[int, _SplitHolder]]] = {
         inst_id: {day: {} for day in days} for inst_id, days in splits.items()
     }
+    if not out:
+        ledger.memo["split_holders"] = (ledger.events, out)
+        return out
     # One replay for every share and split: a replay each would grow with their number.
-    eves = sorted({day - timedelta(days=1) for days in splits.values() for day in days})
-    for (account_id, inst_id), series in replay_checkpoints(ledger, eves).items():
+    days_wanted = {day - timedelta(days=1) for days in splits.values() for day in days}
+    checkpoints = sorted(days_wanted | {ledger.as_of})
+    replay, held = _replay(ledger, checkpoints[-1], checkpoints)
+    for (account_id, inst_id), series in held.items():
         for day, holders in out.get(inst_id, {}).items():
-            point = series[bisect_left(eves, day - timedelta(days=1))]
+            point = series[bisect_left(checkpoints, day - timedelta(days=1))]
             if point[0] + point[4] > HELD_UNITS_MIN:
                 holders[account_id] = _SplitHolder(held_before=True)
     for inst_id, by_split in out.items():
-        for ev in events_for_instrument(ledger, inst_id):
-            if ev.quantity == ZERO or ev.event_type not in ACQUISITION_EVENTS | DISPOSAL_EVENTS:
-                continue
+        changes = [
+            (ev.account_id, ev.trade_date)
+            for ev in events_for_instrument(ledger, inst_id)
+            if ev.quantity != ZERO and ev.event_type in ACQUISITION_EVENTS | DISPOSAL_EVENTS
+        ]
+        # Shares a recorded merger or demerger credits have no row of their own.
+        changes += [
+            (effect.account_id, effect.ex_date)
+            for effect in replay.share_action_effects
+            if effect.new_instrument_id == inst_id and effect.units_after > ZERO
+        ]
+        for account_id, changed_on in changes:
             for day, holders in by_split.items():
-                holder = holders.get(ev.account_id, _SplitHolder())
-                if ev.trade_date >= day and (
-                    holder.changed_on is None or ev.trade_date < holder.changed_on
+                holder = holders.get(account_id, _SplitHolder())
+                if changed_on >= day and (
+                    holder.changed_on is None or changed_on < holder.changed_on
                 ):
-                    holders[ev.account_id] = replace(holder, changed_on=ev.trade_date)
+                    holders[account_id] = replace(holder, changed_on=changed_on)
     ledger.memo["split_holders"] = (ledger.events, out)
     return out
 
