@@ -621,6 +621,7 @@ def build_parsed_statement(
                     )
                 fd_references_by_mode[(acc_key, name.casefold(), fd_summary)].add(reference)
         if inst_key in instruments:
+            instruments[inst_key] = instruments[inst_key].also_listed_as(ticker)
             existing_ccy = instruments[inst_key].currency
             if existing_ccy != row_currency:
                 if isin:
