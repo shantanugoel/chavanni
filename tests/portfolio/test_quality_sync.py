@@ -15,7 +15,14 @@ from chavanni.core.config import Config
 from chavanni.core.data_mode import write_active_mode
 from chavanni.core.db.connect import connect_rw, write_tx
 from chavanni.core.feeds.mf_portfolios import last_mf_sync_finished, mf_portfolios_need_sync
-from chavanni.core.jobs import clear_interrupted_job_runs, latest_feed_run, run_job
+from chavanni.core.jobs import (
+    US_PRICE_HISTORY_JOB,
+    clear_interrupted_job_runs,
+    latest_feed_run,
+    run_job,
+    run_us_price_history_job,
+    running_jobs,
+)
 from chavanni.core.scheduler import (
     IST,
     SCHEDULED_JOBS,
@@ -308,16 +315,25 @@ def test_stale_running_job_rows_are_cleared_only_when_unlocked(tmp_path: Path) -
             "INSERT INTO job_runs (job_name, status, started_at) VALUES ('sync-bhavcopy', 'running', ?)",
             (now,),
         )
+        conn.execute(
+            "INSERT INTO job_runs (job_name, status, started_at) VALUES (?, 'running', ?)",
+            (US_PRICE_HISTORY_JOB, now),
+        )
     lock_fh = open_private_lock_file(cfg.locks_dir / "sync-bhavcopy.lock", "w")
     try:
         fcntl.flock(lock_fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-        assert clear_interrupted_job_runs(conn, cfg) == 1
+        history_fh = open_private_lock_file(cfg.locks_dir / f"{US_PRICE_HISTORY_JOB}.lock", "w")
+        with history_fh:
+            fcntl.flock(history_fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            assert running_jobs(cfg) == ["sync-bhavcopy", US_PRICE_HISTORY_JOB]
+        assert clear_interrupted_job_runs(conn, cfg) == 2
         rows = {
             r["job_name"]: r
             for r in conn.execute(
-                "SELECT job_name, status, error FROM job_runs WHERE job_name IN ('sync-nav', 'sync-bhavcopy')"
+                "SELECT job_name, status, error FROM job_runs"
             )
         }
+        assert rows[US_PRICE_HISTORY_JOB]["status"] == "failed"
         assert rows["sync-nav"]["status"] == "failed"
         assert "Interrupted" in rows["sync-nav"]["error"]
         assert rows["sync-bhavcopy"]["status"] == "running"
@@ -325,6 +341,16 @@ def test_stale_running_job_rows_are_cleared_only_when_unlocked(tmp_path: Path) -
         fcntl.flock(lock_fh.fileno(), fcntl.LOCK_UN)
         lock_fh.close()
     assert clear_interrupted_job_runs(conn, cfg) == 1
+
+    # The next run also clears a row that was left behind.
+    with write_tx(conn):
+        stale = conn.execute(
+            "INSERT INTO job_runs (job_name, status, started_at) VALUES (?, 'running', ?)",
+            (US_PRICE_HISTORY_JOB, now),
+        ).lastrowid
+    run_us_price_history_job(cfg, [])
+    row = conn.execute("SELECT status, error FROM job_runs WHERE id = ?", (stale,)).fetchone()
+    assert tuple(row) == ("failed", "Interrupted before this run")
     conn.close()
 
 

@@ -6,6 +6,7 @@ import json
 import math
 import re
 import sqlite3
+from collections import defaultdict
 from collections.abc import Collection, Mapping
 from datetime import UTC, date, datetime, time, timedelta, tzinfo
 from decimal import Decimal
@@ -35,6 +36,11 @@ HEADERS = {
 HISTORY_GAP_DAYS = 15
 # How far Yahoo's date for a split may be from the real one, as in the ledger's `split_date_conflicts`.
 SPLIT_DATE_SLACK_DAYS = 7
+# `instruments.metadata`: the edited or removed splits and bonuses whose effect on saved closes is
+# settled. The instrument id is kept with them, as an ISIN change copies metadata to the new share.
+CHECKED_CORRECTIONS_KEY = "yahoo_split_corrections_checked"
+# How far rounding to paise can move a saved or downloaded close.
+_PAISE_ROUNDING = Decimal("0.005")
 US_PRICE_SOURCE = "yahoo_us"
 DEFAULT_US_TIMEZONE = ZoneInfo("America/New_York")
 # Blocklist known non-US venues so free-text US spellings (NasdaqGS, XNAS, XNYS, ARCX, NYSE ARCA,
@@ -370,6 +376,12 @@ def _parse_yahoo_chart(
     return sorted(out_by_date.items()), dict(sorted(listed.items()))
 
 
+def _units_factor(action: sqlite3.Row) -> float:
+    """Units after a split or bonus for one unit before."""
+    ratio = float(action["ratio_num"]) / float(action["ratio_den"])
+    return ratio if action["action_kind"] == "SPLIT" else 1 + ratio
+
+
 def _recorded_splits(conn: sqlite3.Connection, ids: Collection[int]) -> dict[date, float]:
     """The recorded splits and bonuses of a share: ex-date -> units after for one unit before."""
     factors: dict[date, float] = {}
@@ -381,11 +393,63 @@ def _recorded_splits(conn: sqlite3.Connection, ids: Collection[int]) -> dict[dat
     ):
         try:
             day = date.fromisoformat(str(r["ex_date"])[:10])
-            ratio = float(r["ratio_num"]) / float(r["ratio_den"])
+            factor = _units_factor(r)
         except (ValueError, ZeroDivisionError):
             continue
-        factors[day] = factors.get(day, 1.0) * (ratio if r["action_kind"] == "SPLIT" else 1 + ratio)
+        factors[day] = factors.get(day, 1.0) * factor
     return factors
+
+
+def _retired_splits(
+    conn: sqlite3.Connection, ids: Collection[int]
+) -> dict[date, list[tuple[int, float]]]:
+    """The edited or removed splits and bonuses of a share: ex-date -> (action id, units factor).
+
+    The factor is the whole day's just before the action was retired.
+    """
+    actions = conn.execute(
+        "SELECT id, action_kind, ex_date, ratio_num, ratio_den, created_at, retired_at "
+        "FROM corporate_actions WHERE action_kind IN ('SPLIT', 'BONUS') "
+        f"AND instrument_id IN ({','.join('?' for _ in ids)})",
+        tuple(ids),
+    ).fetchall()
+    retired: dict[date, list[tuple[int, float]]] = defaultdict(list)
+    for action in actions:
+        until = action["retired_at"]
+        if until is None:
+            continue
+        try:
+            day = date.fromisoformat(str(action["ex_date"])[:10])
+            factor = math.prod(
+                _units_factor(other)
+                for other in actions
+                if other["ex_date"] == action["ex_date"]
+                and (
+                    other["id"] == action["id"]
+                    or other["created_at"] < until
+                    and (other["retired_at"] is None or other["retired_at"] >= until)
+                )
+            )
+        except (ValueError, ZeroDivisionError):
+            continue
+        retired[day].append((int(action["id"]), factor))
+    return retired
+
+
+def _metadata(raw: object) -> dict:
+    try:
+        meta = json.loads(str(raw or "{}"))
+    except ValueError:
+        return {}
+    return meta if isinstance(meta, dict) else {}
+
+
+def _checked_corrections(meta: Mapping[str, object], instrument_id: int) -> set[int]:
+    checked = meta.get(CHECKED_CORRECTIONS_KEY)
+    if not isinstance(checked, dict) or checked.get("instrument_id") != instrument_id:
+        return set()
+    ids = checked.get("action_ids")
+    return {i for i in ids if isinstance(i, int)} if isinstance(ids, list) else set()
 
 
 def _recorded_demerger_dates(conn: sqlite3.Connection, ids: Collection[int]) -> set[date]:
@@ -594,6 +658,94 @@ def _would_fill_a_gap_too_high(
     return False
 
 
+def _lowered_after_correction(
+    pending: Mapping[date, Collection[float]],
+    recorded: Mapping[date, float],
+    listed: Mapping[date, float],
+    split_days: Collection[date],
+    parsed: Mapping[date, Decimal],
+    yahoo: Mapping[date, Decimal],
+    saved: Mapping[date, Decimal],
+    since: date,
+) -> tuple[dict[date, Decimal], set[date]]:
+    """The saved Yahoo closes that a since-corrected split or bonus left too high, as they should be.
+
+    `pending` has, per split day, its units factors before it was edited or removed; `recorded` the
+    factors now and `listed` those of this answer, whose closes are `parsed` (from `since` on).
+    `yahoo` has this share's saved closes on days without an exchange's, `saved` any saved close.
+    Also returns the days of `pending` to check again later.
+
+    A close only goes down, and only by exactly what the retired factors explain: closes asked for
+    under one show a jump of that size across its day.
+    """
+    contributing: dict[date, Decimal] = {}  # split day -> how much too high it made earlier closes
+    waiting: set[date] = set()
+
+    def too_high(day: date) -> Decimal:
+        return math.prod((f for ex, f in contributing.items() if ex > day), start=Decimal(1))
+
+    def about(ratio: Decimal, expected: Decimal, *prices: Decimal) -> bool:
+        rounding = sum(_PAISE_ROUNDING / price for price in prices)
+        return abs(ratio / expected - 1) <= Decimal("0.01") + rounding
+
+    compared = sorted(saved.keys() & parsed.keys())
+    # Newest first: a later correction also changes the closes around an earlier split.
+    for ex in sorted(pending, reverse=True):
+        now = Decimal(str(recorded.get(ex, 1)))
+        versions = [v for v in (Decimal(str(f)) for f in pending[ex]) if v > now]
+        ours = [d for d in yahoo if d < ex]
+        if not versions or not ours:
+            continue
+        asked_for = {d for d in ours if d >= since}
+        if asked_for and not asked_for & parsed.keys():
+            waiting.add(ex)
+            continue
+        before = max((d for d in compared if d < ex), default=None)
+        if before is None:
+            continue
+        after = min((d for d in compared if d >= ex), default=None)
+        days = (before,) if after is None else (before, after)
+        prices = [price for d in days for price in (saved[d], parsed[d])]
+        ratios = [saved[d] / parsed[d] / (too_high(d) if d in yahoo else 1) for d in days]
+        jump = ratios[0] / ratios[1] if after is not None else ratios[0]
+        if about(jump, Decimal(1), *prices):
+            continue
+        if ex not in listed:
+            # Yahoo may list it again.
+            if any(about(jump, e, *prices) for v in versions for e in (v, v / now)):
+                waiting.add(ex)
+            continue
+        if after is None or max((ex - before).days, (after - ex).days) > HISTORY_GAP_DAYS:
+            continue
+        if any(before < d < ex or ex < d <= after for d in split_days):
+            continue
+        from_ex = saved[after]
+        later = too_high(after)
+        if after in yahoo and later > 1 and about(from_ex / parsed[after], later, from_ex, parsed[after]):
+            from_ex = parsed[after]
+        factor = Decimal(str(listed[ex]))
+        # An answer that misses another split doesn't fit across this one.
+        if parsed[before] * Decimal("1.2") < from_ex * max(factor, now):
+            continue
+        matches = [
+            e
+            for v in versions
+            if (e := max(factor, v) / max(factor, now)) > 1 and about(jump, e, *prices)
+        ]
+        if matches:
+            contributing[ex] = min(matches, key=lambda e: abs(jump - e))
+
+    lowered = {
+        day: parsed[day]
+        for day, close in yahoo.items()
+        if day in parsed
+        and parsed[day] < close
+        and (factor := too_high(day)) > 1
+        and about(close / parsed[day], factor, close, parsed[day])
+    }
+    return lowered, waiting
+
+
 def sync_historical_equity_prices(
     conn: sqlite3.Connection,
     http: httpx.Client | None = None,
@@ -609,7 +761,8 @@ def sync_historical_equity_prices(
     prices already cover the time since its first trade, unless a recorded split or bonus shows that
     they are too low. Then only prices from before it change, and they only go up. They stay as they
     are while Yahoo's answer misses a later consolidation. A gap isn't filled while it seems to miss
-    one either.
+    one either. A share is also asked about after a split or bonus is edited or removed, and a saved
+    close goes down only where that action had made it too high.
 
     Raises `HistoryUnavailableError` when every request failed, so the job isn't shown as done.
     """
@@ -636,10 +789,7 @@ def sync_historical_equity_prices(
         if iid not in matter or (allowed is not None and iid not in allowed):
             continue
         if str(r["kind"]) != "sgb":
-            try:
-                meta = json.loads(r["metadata"] or "{}")
-            except (TypeError, ValueError):
-                meta = {}
+            meta = _metadata(r["metadata"])
             eff_kind = effective_instrument_kind(
                 kind=str(r["kind"]),
                 isin=r["isin"],
@@ -647,13 +797,13 @@ def sync_historical_equity_prices(
                 name=str(r["name"] or ""),
                 category=r["category"],
                 sub_category=r["sub_category"],
-                metadata=meta if isinstance(meta, dict) else {},
+                metadata=meta,
             )
             if (
                 listing_status(
                     r["kind"],
                     r["isin"],
-                    metadata=meta if isinstance(meta, dict) else {},
+                    metadata=meta,
                     effective_kind=eff_kind,
                     amfi_code=r["amfi_code"],
                     currency=r["currency"],
@@ -738,10 +888,23 @@ def sync_historical_equity_prices(
             except ValueError:
                 first_trade = start_d = today - timedelta(days=365 * 5)
             recorded_splits = _recorded_splits(conn, group)
+            meta = _metadata(r["metadata"])
+            # Without a gap only saved closes that are wrong change; a gap replaces them all.
+            repairing = only_gaps and not _has_history_gap(first_trade, price_days)
             too_low_before: date | None = None
-            if only_gaps and not _has_history_gap(first_trade, price_days):
+            retired: dict[date, list[tuple[int, float]]] = {}
+            checked: set[int] = set()
+            pending: dict[date, list[float]] = {}
+            if repairing:
                 too_low_before = _too_low_before(yahoo, closes, recorded_splits, today)
-                if too_low_before is None:
+                retired = _retired_splits(conn, group)
+                checked = _checked_corrections(meta, inst_id)
+                pending = {
+                    day: [factor for _id, factor in versions]
+                    for day, versions in retired.items()
+                    if any(action_id not in checked for action_id, _factor in versions)
+                }
+                if too_low_before is None and not pending:
                     continue
             asked += 1
             period1 = int(datetime.combine(start_d, datetime.min.time(), tzinfo=UTC).timestamp())
@@ -789,13 +952,31 @@ def sync_historical_equity_prices(
                 _own_prices(conn, group),
                 isin_current_on=isin_current_on,
             )
-            if too_low_before is not None:
+            lowered: dict[date, Decimal] = {}
+            waiting: set[date] = set()
+            if pending:
+                listed_before = meta.get(YAHOO_LISTED_SPLITS_KEY) or {}
+                lowered, waiting = _lowered_after_correction(
+                    pending,
+                    recorded_splits,
+                    splits,
+                    {*recorded_splits, *retired, *splits, *map(date.fromisoformat, listed_before)},
+                    {d: px for d, px in parsed if px > 0},
+                    {d: px for d, px in yahoo.items() if d not in exchange and px > 0},
+                    {d: px for d, px in {**closes, **yahoo, **exchange}.items() if px > 0},
+                    start_d,
+                )
+            if repairing:
                 # A smaller difference is the other exchange's close, not a missed split or bonus.
                 believable = [
                     (d, px)
                     for d, px in believable
-                    if d not in price_days
-                    or (d < too_low_before and d in yahoo and px > yahoo[d] * Decimal("1.05"))
+                    if d in lowered
+                    or too_low_before is not None
+                    and (
+                        d not in price_days
+                        or (d < too_low_before and d in yahoo and px > yahoo[d] * Decimal("1.05"))
+                    )
                 ]
             batch = [
                 (inst_id, d.isoformat(), str(px))
@@ -804,9 +985,7 @@ def sync_historical_equity_prices(
             ]
             kept = {d for d, _px in believable}
             left_out = [
-                (inst_id, d.isoformat())
-                for d, _px in parsed
-                if d not in kept and too_low_before is None
+                (inst_id, d.isoformat()) for d, _px in parsed if d not in kept and not repairing
             ]
             # The ledger needs the ratios, for splits nobody has recorded.
             listed = {
@@ -814,15 +993,27 @@ def sync_historical_equity_prices(
                 for day, ratio in splits.items()
                 if believable
             }
-            if batch or left_out or listed:
+            # Merged in: a later answer that leaves a split out doesn't undo it.
+            patch: dict[str, object] = {YAHOO_LISTED_SPLITS_KEY: listed} if listed else {}
+            settled = {
+                action_id
+                for day in pending
+                if day not in waiting
+                for action_id, _factor in retired[day]
+            }
+            if settled - checked:
+                patch[CHECKED_CORRECTIONS_KEY] = {
+                    "instrument_id": inst_id,
+                    "action_ids": sorted(checked | settled),
+                }
+            if batch or left_out or patch:
                 with write_tx(conn):
-                    if listed:
-                        # Merged in: a later answer that leaves a split out doesn't undo it.
+                    if patch:
                         conn.execute(
                             "UPDATE instruments SET metadata = json_patch(CASE WHEN "
                             "json_valid(coalesce(metadata, '')) THEN metadata ELSE '{}' END, ?) "
                             "WHERE id = ?",
-                            (json.dumps({YAHOO_LISTED_SPLITS_KEY: listed}), inst_id),
+                            (json.dumps(patch), inst_id),
                         )
                     # A price stored before the split was known is wrong too.
                     conn.executemany(

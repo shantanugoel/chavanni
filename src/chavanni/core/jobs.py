@@ -731,6 +731,10 @@ JOBS: dict[str, Callable[[sqlite3.Connection, Config], dict]] = {
 }
 
 
+# "Get missing prices" runs outside JOBS, under its own lock and `job_runs` name.
+US_PRICE_HISTORY_JOB = "us-price-history"
+
+
 # Feed jobs whose results also come from `sync-all`, with the key of their part of its summary.
 FEED_JOBS: dict[str, str] = {
     "sync-nav": "sync_nav",
@@ -914,7 +918,7 @@ def running_jobs(config: Config) -> list[str]:
     if not config.locks_dir.is_dir():
         return []
     active: list[str] = []
-    for job_name in sorted(JOBS):
+    for job_name in sorted((*JOBS, US_PRICE_HISTORY_JOB)):
         lock_path = config.locks_dir / f"{job_name}.lock"
         if not lock_path.exists() or lock_path.is_symlink():
             continue
@@ -945,7 +949,7 @@ def clear_interrupted_job_runs(conn: sqlite3.Connection, config: Config) -> int:
     cleared = 0
     for row in rows:
         job_name = str(row["job_name"])
-        if job_name not in JOBS:
+        if job_name not in JOBS and job_name != US_PRICE_HISTORY_JOB:
             continue
         fh = open_private_lock_file(config.locks_dir / f"{job_name}.lock", "w")
         try:
@@ -1101,10 +1105,11 @@ def run_us_price_history_job(config: Config, instrument_ids: Collection[int]) ->
 
     return _execute_locked_job(
         config,
-        "us-price-history",
+        US_PRICE_HISTORY_JOB,
         lambda conn: sync_us_equity_prices(
             conn, instrument_ids=set(instrument_ids), refetch_history=True
         ),
+        clear_stale_running=True,
     )
 
 
