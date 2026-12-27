@@ -10,6 +10,7 @@ Notable, user-readable changes for each Chavanni release, newest first. Each ver
 - **Missed splits:** after you import a share sale with no matching purchase, Chavanni looks through NSE's files for a split that changed the share's ISIN and puts it in your **Inbox** to approve. It stops looking if you turn off corporate-action sync (#464).
 
 ### Fixed
+- **Look-through:** ETFs imported before the first **Sync feeds** are now matched by their AMFI name instead of showing **No portfolio disclosure**. Takes effect at the next sync. Reported by [Prateek Sharma](https://github.com/pratts) (#492).
 - **Column matching by keyboard:** a key typed as soon as a dropdown gets focus is no longer ignored when matching a file's columns. These dropdowns now open as your browser's own list (#466).
 - **Damaged UTF-8 files:** a CSV marked as UTF-8 that has a damaged character is now refused, naming the line, instead of being read with other names garbled (#454).
 - **NPS withdrawal fees:** `/api/gains` and the tax pack's `sales_left_out.csv` now show the fee you recorded instead of 0.00, or say it's unknown when none is recorded (#460).
