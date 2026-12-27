@@ -10,6 +10,7 @@ import {
   needsCostOrDate,
   showsEventAmount,
 } from "../../lib/holdingsPanel";
+import { EnterRateButton } from "../common/EnterRateButton";
 import { QualityBadge } from "../common/QualityBadge";
 import { ShortfallNotice } from "../common/ShortfallNotice";
 import { Money } from "../money/Money";
@@ -189,7 +190,12 @@ export const HoldingDetailTransactions: React.FC<{
                           </span>
                         </td>
                         <td className="num">
-                          <span className="inline-flex flex-col items-end gap-0.5">
+                          <span
+                            className={`inline-flex flex-col items-end gap-0.5 ${
+                              // Room for the badge's longest word beside the rate link.
+                              ev.quality_reasons?.includes("fx_rate_missing") ? "min-w-20" : ""
+                            }`}
+                          >
                             {showsEventAmount(ev) ? (
                               <Money
                                 value={ev.amount}
@@ -222,6 +228,9 @@ export const HoldingDetailTransactions: React.FC<{
                               >
                                 Enter cost
                               </Button>
+                            )}
+                            {ev.quality_reasons?.includes("fx_rate_missing") && (
+                              <EnterRateButton quality={ev.quality} />
                             )}
                             <IconButton
                               size="sm"

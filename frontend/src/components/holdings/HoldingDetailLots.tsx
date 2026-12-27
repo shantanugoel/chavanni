@@ -1,10 +1,12 @@
 import React from "react";
 import type { components } from "../../api/schema";
+import { EnterRateButton } from "../common/EnterRateButton";
 import { QualityBadge } from "../common/QualityBadge";
 import { Money } from "../money/Money";
 import { accountNameWithOwner } from "../../lib/pan";
 import { Badge, Button } from "../ui";
 import { formatUnits } from "../../lib/units";
+import { needsCostOrDate } from "../../lib/holdingsPanel";
 
 type HoldingDetailResponse = components["schemas"]["HoldingDetailResponse"];
 
@@ -70,7 +72,9 @@ export const HoldingDetailLots: React.FC<{
                         {l.event_id !== null &&
                           !schemeChangeEventIds.has(String(l.event_id)) &&
                           !l.cost_unknown_from_charge &&
-                          (!l.cost_known || !l.acquired_known) && (
+                          needsCostOrDate({
+                            quality_reasons: (l.quality.reasons ?? []).map((r) => r.code),
+                          }) && (
                           <div className="mt-0.5 text-right">
                             <Button
                               variant="link"
@@ -81,6 +85,11 @@ export const HoldingDetailLots: React.FC<{
                             >
                               Enter cost &amp; date
                             </Button>
+                          </div>
+                        )}
+                        {!l.cost_known && (
+                          <div className="mt-0.5 text-right">
+                            <EnterRateButton quality={l.quality} />
                           </div>
                         )}
                       </td>

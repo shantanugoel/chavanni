@@ -68,6 +68,13 @@ describe("quality and data health helpers", () => {
     expect(unpricedHoldingsLabel(1)).toBe(
       "1 holding has no price and is not counted in this percentage."
     );
+    expect(unpricedHoldingsLabel(1, 1)).toBe(
+      "1 holding has no exchange rate and is not counted in this percentage."
+    );
+    expect(unpricedHoldingsLabel(3, 1)).toBe(
+      "2 holdings have no price and are not counted in this percentage. " +
+        "1 holding has no exchange rate and is not counted in this percentage."
+    );
     expect(completeHoldingsLabel(1, 3)).toBe("1 of 3 priced holdings has complete data.");
     expect(completeHoldingsLabel(3, 3)).toBe("All 3 priced holdings have complete data.");
     expect(completeHoldingsLabel(1, 1)).toBe("The 1 priced holding has complete data.");

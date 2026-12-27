@@ -140,3 +140,26 @@ describe("OverlapRiskPage plan audit", () => {
     expect(screen.queryByText("Direct vs Regular Plan Audit")).toBeNull();
   });
 });
+
+describe("OverlapRiskPage holdings without a value", () => {
+  it("counts a missing price apart from a missing exchange rate", () => {
+    const uncovered = (instrument_id: number, reason_code: string) =>
+      ({
+        instrument_id,
+        name: `Sample Share ${instrument_id}`,
+        kind: "equity",
+        value: null,
+        reason_code,
+      }) as unknown as LookThroughResponse["uncovered_holdings"][number];
+    const { container } = page({
+      uncovered_holdings: [
+        uncovered(1, "price_missing"),
+        uncovered(2, "price_missing"),
+        uncovered(3, "fx_rate_missing"),
+      ],
+    });
+
+    expect(container.textContent).toContain("+ 2 with no price (value unknown)");
+    expect(container.textContent).toContain("+ 1 with no exchange rate (value unknown)");
+  });
+});

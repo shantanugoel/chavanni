@@ -38,6 +38,7 @@ from chavanni.core.ledger.quality import (
     price_is_stale,
     quality_payload,
     realized_row_quality,
+    reason_spec,
     worst_state,
 )
 from chavanni.core.pans import pan_ids
@@ -690,3 +691,34 @@ def test_split_shares_not_verified_rule_maps_to_holding_period_unverified(tmp_pa
         assert mcp_g["rows"][0]["quality"] == row["quality"]
         assert mcp_g["tax_quality"] == gains["tax_quality"]
     conn.close()
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        "price_missing",
+        "price_stale",
+        "unrecorded_us_split",
+        "fx_rate_missing",
+        "fd_balance_estimated",
+        "unmatched_disposal",
+        "demat_link_unverified",
+        "possible_double_count",
+        "provident_invested_unknown",
+        "custom_asset_tax_unsupported",
+    ],
+)
+def test_an_items_own_instruction_replaces_the_general_one(code: str) -> None:
+    general = reason_spec(code).explanation
+    own, other = "Do the first thing.", "Do the second thing."
+    one = make_reason(code, detail=own)
+
+    (reason,) = quality_payload(build_quality([one]))["reasons"]
+    assert reason["note"] == f"{own} 1 item affected; affected value not known."
+    top = quality_payload(build_quality([one]))["note"]
+    assert own in top and general not in top
+
+    # Items needing different instructions fall back to the general one, never to both.
+    for second in (make_reason(code, detail=other), make_reason(code)):
+        (merged,) = quality_payload(build_quality([one, second]))["reasons"]
+        assert merged["note"].startswith(f"{general} 2 items affected")

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useEffect, useContext, useMemo, useRef, useState } from "react";
 import type { components } from "../../api/schema";
 import type { Shortfall } from "../../lib/api";
 import { eventFormValues, type EventEditPayload, type EventFormValues } from "../../lib/eventEdit";
@@ -116,6 +116,7 @@ export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
     () => new Map(accounts.map((a) => [a.id, a.owner_pan])),
     [accounts]
   );
+  const appQualityUi = useContext(QualityUiContext);
   const [editingEvId, setEditingEvId] = useState<number | null>(null);
   const [evDraft, setEvDraft] = useState<EventFormValues>({
     event_type: "BUY",
@@ -215,8 +216,12 @@ export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
     (d.holding.quality.reasons ?? []).some((r) => r.code === "fmv_2018_missing") ||
     d.lots.some((l) => (l.quality.reasons ?? []).some((r) => r.code === "fmv_2018_missing"));
 
+  // Exchange rates are entered in Settings, so the app's own navigation takes that link.
+  const opensRateSettings = (q: QualityLike): boolean =>
+    (q.link_path ?? "").startsWith("/settings?tab=system&fx_date=");
   const canHandlePanelFix = (q: QualityLike): boolean => {
     if (!detail) return false;
+    if (opensRateSettings(q)) return true;
     const codes = new Set((q.reasons ?? []).map((r) => r.code));
     if (codes.has("cost_unknown") || codes.has("purchase_date_unknown")) {
       return entryMissingCost(detail) !== null;
@@ -245,7 +250,7 @@ export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
     return false;
   };
   const handlePanelFix = (q: QualityLike): boolean => {
-    if (!detail) return false;
+    if (!detail || opensRateSettings(q)) return false;
     const codes = new Set((q.reasons ?? []).map((r) => r.code));
     if (codes.has("cost_unknown") || codes.has("purchase_date_unknown")) {
       const entry = entryMissingCost(detail);
@@ -311,6 +316,7 @@ export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
   };
   const panelQualityUi = {
     privacy,
+    navigate: appQualityUi.navigate,
     fix: (q: QualityLike, _path: string) => handlePanelFix(q),
     hideLink: (q: QualityLike) => !canHandlePanelFix(q),
   };

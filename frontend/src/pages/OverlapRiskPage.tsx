@@ -113,7 +113,9 @@ export const OverlapRiskPage: React.FC<OverlapRiskPageProps> = ({
   const top10Num =
     data.top_10_concentration_pct !== null ? Number(data.top_10_concentration_pct) : null;
   const coverageKnown = data.total_value !== null && data.coverage_pct !== null;
-  const unpricedUncovered = data.uncovered_holdings.filter((u) => u.value === null).length;
+  const unvalued = data.uncovered_holdings.filter((u) => u.value === null);
+  const noRateUncovered = unvalued.filter((u) => u.reason_code === "fx_rate_missing").length;
+  const unpricedUncovered = unvalued.length - noRateUncovered;
   const mfNoDisclosure = data.uncovered_holdings.filter(
     (u) => u.kind === "mutual_fund" && u.reason_code === "no_disclosure"
   );
@@ -234,6 +236,11 @@ export const OverlapRiskPage: React.FC<OverlapRiskPageProps> = ({
               {unpricedUncovered > 0 && (
                 <span className="text-ink-muted">
                   {" "}+ {unpricedUncovered} with no price (value unknown)
+                </span>
+              )}
+              {noRateUncovered > 0 && (
+                <span className="text-ink-muted">
+                  {" "}+ {noRateUncovered} with no exchange rate (value unknown)
                 </span>
               )}
             </div>

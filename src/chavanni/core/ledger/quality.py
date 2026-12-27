@@ -642,6 +642,11 @@ class ReasonSpec:
     state: str
     link_path: str | None
     link_label: str | None
+    # A detail of this code is a whole message with its own instruction, so it is shown instead of
+    # the explanation, never after it.
+    detail_complete: bool = False
+    # What stands above such details where reasons are listed under one heading.
+    statement: str | None = None
 
 
 # Display/order of reason codes: worst states first, then the established #13/#14/#15 order.
@@ -655,6 +660,7 @@ _REASON_SPECS: dict[str, ReasonSpec] = {
         UNKNOWN,
         "/holdings?fix=cost",
         "Enter cost & date",
+        statement="The cost is not known.",
     ),
     PURCHASE_DATE_UNKNOWN: ReasonSpec(
         PURCHASE_DATE_UNKNOWN,
@@ -671,6 +677,7 @@ _REASON_SPECS: dict[str, ReasonSpec] = {
         UNKNOWN,
         "/inbox",
         "Import tradebook",
+        statement="No sale price is recorded.",
     ),
     DISPOSAL_VALUE_UNKNOWN: ReasonSpec(
         DISPOSAL_VALUE_UNKNOWN,
@@ -687,6 +694,8 @@ _REASON_SPECS: dict[str, ReasonSpec] = {
         UNKNOWN,
         "/inbox?tab=jobs",
         "Open Sync & Backups",
+        detail_complete=True,
+        statement="No price can be used for these units.",
     ),
     UNRECORDED_US_SPLIT: ReasonSpec(
         UNRECORDED_US_SPLIT,
@@ -695,6 +704,8 @@ _REASON_SPECS: dict[str, ReasonSpec] = {
         UNKNOWN,
         "/holdings",
         "Check split",
+        detail_complete=True,
+        statement="A price source lists a split or bonus that no recorded action matches.",
     ),
     FX_RATE_MISSING: ReasonSpec(
         FX_RATE_MISSING,
@@ -703,6 +714,8 @@ _REASON_SPECS: dict[str, ReasonSpec] = {
         UNKNOWN,
         "/settings?tab=system",
         "Enter exchange rate",
+        detail_complete=True,
+        statement="No exchange rate is available for this date.",
     ),
     NPS_TAX_UNSUPPORTED: ReasonSpec(
         NPS_TAX_UNSUPPORTED,
@@ -719,6 +732,8 @@ _REASON_SPECS: dict[str, ReasonSpec] = {
         UNKNOWN,
         None,
         None,
+        detail_complete=True,
+        statement="No checked tax rule applies to this sale.",
     ),
     FOREIGN_INCOME_AMOUNT_NEEDED: ReasonSpec(
         FOREIGN_INCOME_AMOUNT_NEEDED,
@@ -799,6 +814,8 @@ _REASON_SPECS: dict[str, ReasonSpec] = {
         ESTIMATED,
         "/holdings",
         "Open fixed deposit",
+        detail_complete=True,
+        statement="This fixed deposit's balance may be outdated.",
     ),
     NPS_SCHEME_CHANGE: ReasonSpec(
         NPS_SCHEME_CHANGE,
@@ -815,6 +832,7 @@ _REASON_SPECS: dict[str, ReasonSpec] = {
         INCOMPLETE,
         "/holdings",
         "Add earlier purchase",
+        detail_complete=True,
     ),
     CORPORATE_ACTION_SIDE: ReasonSpec(
         CORPORATE_ACTION_SIDE,
@@ -839,6 +857,8 @@ _REASON_SPECS: dict[str, ReasonSpec] = {
         INCOMPLETE,
         None,
         None,
+        detail_complete=True,
+        statement="Broker and folio records may be counted twice.",
     ),
     UNITS_MISMATCH: ReasonSpec(
         UNITS_MISMATCH,
@@ -855,6 +875,8 @@ _REASON_SPECS: dict[str, ReasonSpec] = {
         ESTIMATED,
         "/inbox?tab=jobs",
         "Open Sync & Backups",
+        detail_complete=True,
+        statement="Price is older than the limit.",
     ),
     PRICE_HISTORY_MISSING: ReasonSpec(
         PRICE_HISTORY_MISSING,
@@ -897,6 +919,8 @@ _REASON_SPECS: dict[str, ReasonSpec] = {
         ESTIMATED,
         "/settings?tab=family",
         "Choose the demat",
+        detail_complete=True,
+        statement="Broker's demat is not known.",
     ),
     SGB_MATURITY_UNKNOWN: ReasonSpec(
         SGB_MATURITY_UNKNOWN,
@@ -989,6 +1013,8 @@ _REASON_SPECS: dict[str, ReasonSpec] = {
         UNKNOWN,
         "/holdings",
         "Open holding",
+        detail_complete=True,
+        statement="What was paid in cannot be split.",
     ),
     GIFT_MATCH_AMBIGUOUS: ReasonSpec(
         GIFT_MATCH_AMBIGUOUS,
@@ -1257,6 +1283,9 @@ class QualityReason:
     # the code's link in _REASON_SPECS when absent.
     link_path: str | None = None
     link_label: str | None = None
+    # This detail is a whole message although its code's details usually only add to the
+    # explanation (see `ReasonSpec.detail_complete`).
+    complete: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -1344,6 +1373,7 @@ def make_reason(
     detail: str | None = None,
     link_path: str | None = None,
     link_label: str | None = None,
+    complete: bool = False,
 ) -> QualityReason:
     if code not in _REASON_SPECS:
         raise ValueError(f"Unknown quality reason code: {code!r}")
@@ -1354,7 +1384,30 @@ def make_reason(
         detail=detail,
         link_path=link_path,
         link_label=link_label,
+        complete=complete,
     )
+
+
+def _shared_detail(code: str, reasons: Sequence[QualityReason]) -> tuple[str | None, bool]:
+    """The detail that fits every one of these reasons, and whether it stands alone.
+
+    A detail that replaces the explanation must be every reason's own, or the others lose their
+    instruction.
+    """
+    details = {(r.detail or "").strip() for r in reasons}
+    if not (_REASON_SPECS[code].detail_complete or any(r.complete for r in reasons)):
+        details.discard("")
+    detail = next(iter(details)) if len(details) == 1 else ""
+    return detail or None, bool(detail) and all(r.complete for r in reasons)
+
+
+def _reason_text(r: QualityReason) -> str:
+    """One reason in words, giving one instruction: the one for this item where it has its own."""
+    spec = _REASON_SPECS[r.code]
+    detail = (r.detail or "").strip()
+    if detail and (spec.detail_complete or r.complete):
+        return detail
+    return f"{spec.explanation} {detail}".rstrip()
 
 
 # Their link opens a form in one holding's panel, so it needs that holding (`_with_holding_links`).
@@ -1389,8 +1442,7 @@ def merge_reasons(reasons: Collection[QualityReason]) -> tuple[QualityReason, ..
     for code, rs in grouped.items():
         values = [r.value for r in rs]
         value = None if any(v is None for v in values) else sum(values, _ZERO)  # type: ignore[arg-type]
-        details = {r.detail.strip() for r in rs if r.detail and r.detail.strip()}
-        detail = next(iter(details)) if len(details) == 1 else None
+        detail, complete = _shared_detail(code, rs)
         if code == RESIDENCY_NOT_KNOWN:
             # Each person and year has its own answer, so a total names all of them.
             detail = " ".join(dict.fromkeys(r.detail for r in rs if r.detail)) or None
@@ -1407,6 +1459,7 @@ def merge_reasons(reasons: Collection[QualityReason]) -> tuple[QualityReason, ..
                 detail=detail,
                 link_path=link_path,
                 link_label=link_label,
+                complete=complete,
             )
         )
     out.sort(key=lambda r: _reason_sort(r.code))
@@ -1454,11 +1507,9 @@ def _fmt_value(value: Decimal | None) -> str:
 
 
 def _reason_sentence(r: QualityReason) -> str:
-    spec = _REASON_SPECS[r.code]
-    detail = f" {r.detail.strip()}" if r.detail and r.detail.strip() else ""
     return (
-        f"{spec.label}: {r.count} {'item' if r.count == 1 else 'items'}, "
-        f"{_fmt_value(r.value)}. {spec.explanation}{detail}"
+        f"{_REASON_SPECS[r.code].label}: {r.count} {'item' if r.count == 1 else 'items'}, "
+        f"{_fmt_value(r.value)}. {_reason_text(r)}"
     )
 
 
@@ -1714,13 +1765,10 @@ def figure_quality(
 
 
 def _reason_note(r: QualityReason) -> str:
-    spec = _REASON_SPECS[r.code]
-    detail = f" {r.detail.strip()}" if r.detail and r.detail.strip() else ""
-    amount = _fmt_value(r.value)
-    if detail and r.code == UNMATCHED_DISPOSAL:
-        # It says what is missing. The purchase may be recorded with a wrong date or count.
-        return f"{detail.strip()} {r.count} {'item' if r.count == 1 else 'items'} affected; {amount}."
-    return f"{spec.explanation}{detail} {r.count} {'item' if r.count == 1 else 'items'} affected; {amount}."
+    return (
+        f"{_reason_text(r)} {r.count} {'item' if r.count == 1 else 'items'} affected; "
+        f"{_fmt_value(r.value)}."
+    )
 
 
 def quality_payload(q: Quality) -> dict[str, object]:
@@ -2246,6 +2294,7 @@ def event_quality(ledger, ev, *, replay=None) -> Quality:
                         "This withdrawal is more than the balance on its date, so invested "
                         "and gain are unknown. Enter the missing interest or correct the balance."
                     ),
+                    complete=True,
                     link_path=f"/holdings?instrument={ev.instrument_id}&edit_event={ev.id}",
                     link_label="Edit withdrawal",
                 )
@@ -2380,8 +2429,8 @@ def lot_quality(
     detail = lot.quality_note
     inst_lot = ledger.instruments.get(lot.instrument_id)
     inst_ccy = (getattr(inst_lot, "currency", "INR") or "INR").strip().upper() if inst_lot is not None else "INR"
+    fx_val_missing = None
     if price is None:
-        fx_val_missing = None
         if inst_ccy != "INR":
             from chavanni.core.ledger.engine import latest_price_status
 
@@ -2393,14 +2442,17 @@ def lot_quality(
                 pan=getattr(lot, "owner_pan", None),
                 account_id=getattr(lot, "account_id", None),
             )
-        if fx_val_missing is not None:
-            reasons.append(fx_missing_reason(inst_ccy, fx_val_missing))
-        else:
+        if fx_val_missing is None:
             reasons.append(
                 _split_date_price_reason(
                     ledger, lot.instrument_id, account_id=getattr(lot, "account_id", None)
                 )
-                or make_reason(PRICE_MISSING)
+                or _price_missing_reason(
+                    ledger,
+                    lot.instrument_id,
+                    getattr(inst_lot, "effective_kind", None),
+                    inst_ccy,
+                )
             )
     else:
         if kind == "custom" and price_date is not None and price_date < ledger.as_of:
@@ -2420,6 +2472,9 @@ def lot_quality(
             reasons.append(fx_missing_reason(inst_ccy, lot_fx_missing, value=value))
         else:
             reasons.append(make_reason(COST_UNKNOWN, value=value, detail=detail))
+    if fx_val_missing is not None:
+        # After the cost's rate, so a lot waiting on both links to the purchase date's.
+        reasons.append(fx_missing_reason(inst_ccy, fx_val_missing))
     if not lot.acquired_known:
         reasons.append(make_reason(PURCHASE_DATE_UNKNOWN, value=value, detail=detail))
     if lot.acquired_known and fmv_2018_missing(
@@ -2618,6 +2673,7 @@ def event_reason_breakdowns(
                 count=max(1, len(sale_ids.get(inst_id, ()))),
                 value=None,
                 detail=merger_fraction_notes.get(inst_id),
+                complete=inst_id in merger_fraction_notes,
             )
         if DISPOSAL_VALUE_UNKNOWN in code_set:
             item[DISPOSAL_VALUE_UNKNOWN] = make_reason(
@@ -2937,7 +2993,14 @@ def holding_quality(
                 if kind in ("epf", "ppf")
                 else COST_UNKNOWN
             )
-            reasons.append(make_reason(cost_code, value=cost_value, detail=h.quality_note))
+            reasons.append(
+                make_reason(
+                    cost_code,
+                    value=cost_value,
+                    detail=h.quality_note,
+                    complete=kind == FIXED_DEPOSIT_KIND,
+                )
+            )
         if not h.acquired_known:
             reasons.append(
                 make_reason(PURCHASE_DATE_UNKNOWN, value=market_value, detail=h.quality_note)
@@ -3052,7 +3115,7 @@ def holding_quality(
         reasons.extend(_listed_split_reasons(ledger, h.instrument_id, pan=pan, value=market_value))
 
     lookups_on = getattr(ledger, "per_holding_lookups_enabled", True)
-    can_enter_price = kind in ("equity", "etf", "mutual_fund", "sgb")
+    can_enter_price = kind in _PRICE_BY_HAND_KINDS
     h_fx_missing = getattr(h, "fx_missing_date", None)
     if price is None and market_value is None and (h.units > _ZERO or getattr(h, "pending_bonus_units", _ZERO) > _ZERO):
         if h_fx_missing is not None:
@@ -3061,47 +3124,8 @@ def holding_quality(
             ledger, h.instrument_id, pan=pan, priced_part=getattr(h, "priced_part", None)
         ):
             reasons.append(split_reason)
-        elif can_enter_price and (inst_ccy != "INR" or not lookups_on):
-            from chavanni.core.feeds.historical_equity import is_us_exchange
-
-            mismatch_ticker = inst_meta.get("yahoo_us_exchange_mismatch")
-            has_ticker = bool(
-                inst_obj is not None and str(inst_obj.ticker or "").strip()
-            )
-            inst_exch = inst_obj.exchange if inst_obj is not None else None
-            if not lookups_on:
-                detail = (
-                    "No price stored. Enter a price by hand, or turn on Per-holding price "
-                    "lookups in Settings."
-                )
-            elif mismatch_ticker:
-                detail = (
-                    f"Yahoo Finance returned a different price for {mismatch_ticker} than your "
-                    "trade, so it wasn't saved. Enter the closing price by hand."
-                )
-            elif inst_ccy != "INR" and not has_ticker:
-                detail = (
-                    "No price stored. Enter a closing price by hand (this holding has no ticker "
-                    "for automatic US price sync)."
-                )
-            elif inst_ccy != "INR" and not is_us_exchange(inst_exch):
-                exch_label = str(inst_exch or "").strip()
-                detail = (
-                    f"No price stored. Automatic US price sync skips {exch_label} listings; "
-                    "enter the closing price by hand."
-                )
-            else:
-                detail = "No price stored. Run the US price sync, or enter a price by hand."
-            reasons.append(
-                make_reason(
-                    PRICE_MISSING,
-                    detail=detail,
-                    link_path=f"/holdings?instrument={h.instrument_id}&fix=price",
-                    link_label="Enter price",
-                )
-            )
         else:
-            reasons.append(make_reason(PRICE_MISSING))
+            reasons.append(_price_missing_reason(ledger, h.instrument_id, kind, inst_ccy))
     else:
         if kind == "custom" and price_date is not None and price_date < ledger.as_of:
             reasons.append(make_reason(CUSTOM_PRICE_OLD, value=market_value))
@@ -3202,6 +3226,53 @@ def holding_quality(
     return build_quality(
         reasons,
         instrument_id=h.instrument_id,
+    )
+
+
+_PRICE_BY_HAND_KINDS = ("equity", "etf", "mutual_fund", "sgb")
+
+
+def _price_missing_reason(
+    ledger, instrument_id: int, kind: str | None, currency: str
+) -> QualityReason:
+    """Why a holding or lot has no price, and what to do where a price can be typed in."""
+    lookups_on = getattr(ledger, "per_holding_lookups_enabled", True)
+    if kind not in _PRICE_BY_HAND_KINDS or (currency == "INR" and lookups_on):
+        return make_reason(PRICE_MISSING)
+    from chavanni.core.feeds.historical_equity import is_us_exchange
+
+    inst = ledger.instruments.get(instrument_id)
+    metadata = inst.metadata if inst is not None and isinstance(inst.metadata, dict) else {}
+    mismatch_ticker = metadata.get("yahoo_us_exchange_mismatch")
+    has_ticker = bool(inst is not None and str(inst.ticker or "").strip())
+    exchange = inst.exchange if inst is not None else None
+    if not lookups_on:
+        detail = (
+            "No price stored. Enter a price by hand, or turn on Per-holding price "
+            "lookups in Settings."
+        )
+    elif mismatch_ticker:
+        detail = (
+            f"Yahoo Finance returned a different price for {mismatch_ticker} than your "
+            "trade, so it wasn't saved. Enter the closing price by hand."
+        )
+    elif not has_ticker:
+        detail = (
+            "No price stored. Enter a closing price by hand (this holding has no ticker "
+            "for automatic US price sync)."
+        )
+    elif not is_us_exchange(exchange):
+        detail = (
+            f"No price stored. Automatic US price sync skips {str(exchange or '').strip()} "
+            "listings; enter the closing price by hand."
+        )
+    else:
+        detail = "No price stored. Run the US price sync, or enter a price by hand."
+    return make_reason(
+        PRICE_MISSING,
+        detail=detail,
+        link_path=f"/holdings?instrument={instrument_id}&fix=price",
+        link_label="Enter price",
     )
 
 
@@ -3426,6 +3497,7 @@ def incomplete_row_quality(
                 code,
                 value=row.sale_consideration,
                 detail=row.employer_value_request,
+                complete=True,
                 link_path=f"/tax?fy={indian_fy(row.sell_date)}",
                 link_label="Enter employer value on the Tax page",
             )
@@ -3443,6 +3515,7 @@ def incomplete_row_quality(
                     if i == 0
                     else None
                 ),
+                complete=code == SALE_PRICE_UNKNOWN and i == 0 and sale_price_note is not None,
             )
         )
         for i, code in enumerate(row.reasons)
@@ -3499,13 +3572,11 @@ def _sale_reason_rollup(
     items: list[tuple[bool, object, Decimal | None, list[str]]] = []
 
     def add(
-        code: str,
+        r: QualityReason,
         sale_id: int,
         value: Decimal | None,
-        detail: str | None,
-        link_path: str | None = None,
-        link_label: str | None = None,
     ) -> None:
+        code, link_path, link_label = r.code, r.link_path, r.link_label
         if code not in allowed:
             return
         slot = grouped.setdefault(
@@ -3514,7 +3585,7 @@ def _sale_reason_rollup(
                 "sales": set(),
                 "value": _ZERO,
                 "unknown": False,
-                "details": set(),
+                "reasons": [],
                 "links": [],
             },
         )
@@ -3527,9 +3598,7 @@ def _sale_reason_rollup(
             slot["unknown"] = True
         else:
             slot["value"] = Decimal(slot["value"]) + value  # type: ignore[arg-type]
-        if detail and detail.strip():
-            details: set[str] = slot["details"]  # type: ignore[assignment]
-            details.add(detail.strip())
+        slot["reasons"].append(r)  # type: ignore[attr-defined]
 
     for row in report.rows:
         qrow = realized_row_quality(ledger, row)
@@ -3538,14 +3607,7 @@ def _sale_reason_rollup(
             (False, sale_id, row.sale_consideration, [r.code for r in qrow.reasons if r.code in allowed])
         )
         for r in qrow.reasons:
-            add(
-                r.code,
-                sale_id,
-                row.sale_consideration,
-                r.detail,
-                r.link_path,
-                r.link_label,
-            )
+            add(r, sale_id, row.sale_consideration)
     for ir in report.incomplete_rows:
         qir = incomplete_row_quality(ir, pan_id=pan_id, pan=report.pan)
         sale_id = int(getattr(ir, "sell_event_id", id(ir)))
@@ -3554,19 +3616,12 @@ def _sale_reason_rollup(
                 (True, sale_id, ir.sale_consideration, [r.code for r in qir.reasons if r.code in allowed])
             )
         for r in qir.reasons:
-            add(
-                r.code,
-                sale_id,
-                ir.sale_consideration,
-                r.detail,
-                r.link_path,
-                r.link_label,
-            )
+            add(r, sale_id, ir.sale_consideration)
 
     out: list[QualityReason] = []
     for code, slot in grouped.items():
         sales = slot["sales"]
-        details = slot["details"]
+        detail, complete = _shared_detail(code, slot["reasons"])  # type: ignore[arg-type]
         links = slot["links"]  # type: ignore[assignment]
         link_path, link_label = links[0] if links else (None, None)
         out.append(
@@ -3574,9 +3629,10 @@ def _sale_reason_rollup(
                 code=code,
                 count=max(1, len(sales)),  # type: ignore[arg-type]
                 value=None if slot["unknown"] else Decimal(slot["value"]),  # type: ignore[arg-type]
-                detail=next(iter(details)) if len(details) == 1 else None,  # type: ignore[arg-type]
+                detail=detail,
                 link_path=link_path,
                 link_label=link_label,
+                complete=complete,
             )
         )
     return out, group_items(items)

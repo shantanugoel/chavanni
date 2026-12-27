@@ -345,3 +345,40 @@ describe("HoldingDetailSummary", () => {
     }
   });
 });
+
+describe("HoldingDetailSummary with a price but no exchange rate", () => {
+  it("shows the saved price and says which rate is missing", () => {
+    const base = detail(null);
+    render(
+      <HoldingDetailSummary
+        detail={{
+          ...base,
+          holding: {
+            ...base.holding,
+            kind: "equity",
+            currency: "USD",
+            price_date: null,
+            market_value: null,
+            native_latest_price: "80.00",
+            fx_missing_date: "2019-07-01",
+          },
+        }}
+        privacy={false}
+        isSoldOut={false}
+        unmatchedSales={[]}
+        fmvMissingDetail={false}
+        taxClassRef={{ current: null }}
+        fmvRef={{ current: null }}
+        fmvEditSignal={0}
+        onSgbDetailsChanged={vi.fn(async () => {})}
+        onTaxClassChanged={vi.fn(async () => {})}
+        onFmvChanged={vi.fn(async () => {})}
+        onQuickAddTransaction={vi.fn()}
+      />
+    );
+    const panel = screen.getByTestId("foreign-price-summary");
+    expect(panel.textContent).toContain("$80.00");
+    expect(panel.textContent).toContain("No USD exchange rate for 2019-07-01");
+    expect(panel.textContent).not.toContain("No price stored");
+  });
+});

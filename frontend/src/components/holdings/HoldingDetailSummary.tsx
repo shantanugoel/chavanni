@@ -264,8 +264,15 @@ const ManualPricePanel: React.FC<{
                   Price date: <span className="font-mono-code">{holding.price_date}</span>
                   {sourceLabel ? ` · ${sourceLabel}` : ""}
                 </div>
-              ) : (
+              ) : rateMissing ? null : (
                 <div>No price stored</div>
+              )}
+              {rateMissing && (
+                <div>
+                  No {currency} exchange rate for{" "}
+                  <span className="font-mono-code">{holding.fx_missing_date}</span>, so there is no
+                  rupee value.
+                </div>
               )}
               {holding.fx_rate_date && (
                 <div>

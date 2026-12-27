@@ -1,5 +1,6 @@
 import React, { useContext } from "react";
 import type { components } from "../../api/schema";
+import { EnterRateButton } from "../common/EnterRateButton";
 import { CostEntryForm } from "../holdings/CostEntryForm";
 import { LongText } from "../common/LongText";
 import { QualityBadge, QualityUiContext } from "../common/QualityBadge";
@@ -10,6 +11,7 @@ import { RuleDetails } from "./RuleDetails";
 import type { EventEditPayload } from "../../lib/eventEdit";
 import { formatUnits } from "../../lib/units";
 import { maskQualityText } from "../../lib/quality";
+import { needsCostOrDate, rateLink } from "../../lib/holdingsPanel";
 
 type IncompleteGainRowDto = components["schemas"]["IncompleteGainRowDto"];
 
@@ -46,7 +48,10 @@ export const TaxIncompleteSection: React.FC<{
                 (r.status === "needs_cost" ||
                 r.status === "needs_purchase_date" ||
                 r.status === "needs_cost_and_purchase_date" ||
-                r.status === "needs_sgb_details_and_cost");
+                r.status === "needs_sgb_details_and_cost" ||
+                // A sale waiting on a rate can also lack its cost or date.
+                (r.status === "needs_fx_rate" && needsCostOrDate(r)));
+              const rate = r.status === "needs_fx_rate" ? rateLink(r.quality) : null;
               return (
                 <li key={key} className="p-3 space-y-2">
                   <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
@@ -126,6 +131,7 @@ export const TaxIncompleteSection: React.FC<{
                             Enter SGB details
                           </Button>
                         )}
+                        {rate && <EnterRateButton quality={r.quality} variant="secondary" />}
                         {needsCost && r.lot_event && (
                           <Button
                             variant="secondary"
@@ -146,7 +152,7 @@ export const TaxIncompleteSection: React.FC<{
                             Enter employer value
                           </Button>
                         )}
-                        {!sgbProblem && !needsCost && !r.needs_employer_value && r.status !== "work_this_out_by_hand" && r.lot_event && (
+                        {!sgbProblem && !rate && !needsCost && !r.needs_employer_value && r.status !== "work_this_out_by_hand" && r.lot_event && (
                           <span className="text-sm text-ink-muted">Check this row</span>
                         )}
                         {!sgbProblem &&

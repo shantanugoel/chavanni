@@ -16,6 +16,7 @@ from chavanni.core.analytics.lookthrough import (
 from chavanni.core.config import Config
 from chavanni.core.ledger.engine import compute_holdings, compute_reconcile, indian_fy, replay_lots
 from chavanni.core.ledger.models import HUNDRED, ZERO, HoldingSummary, Ledger, ReplayResult
+from chavanni.core.ledger.quality import FX_RATE_MISSING
 from chavanni.core.ledger.settlement import find_possible_double_counts
 from chavanni.core.log_redaction import redact_text
 from chavanni.core.number_format import format_inr
@@ -60,6 +61,13 @@ def _fmt_inr_compact(val: Decimal) -> str:
         if val >= Decimal("100000"):
             return f"₹{(val / Decimal('100000')):.2f} L"
         return f"₹{val:,.0f}"
+
+
+def _unvalued_codes(uncovered_rows: list) -> set[str | None]:
+    """Why the uncovered holdings that have no value have none."""
+    return {
+        getattr(u, "reason_code", None) for u in uncovered_rows if getattr(u, "value", None) is None
+    }
 
 
 def compute_risk_notes(
@@ -168,13 +176,24 @@ def compute_risk_notes(
                 f"{format_inr(covered_val, 2)} of {format_inr(total_val, 2)} covered "
                 f"({display_pct:.1f}%)."
             )
-            if any(getattr(u, "value", None) is None for u in uncovered_rows):
+            unvalued = _unvalued_codes(uncovered_rows)
+            if unvalued - {FX_RATE_MISSING}:
                 body = body[:-1] + " Some unpriced."
+            if FX_RATE_MISSING in unvalued:
+                body += " Some have no exchange rate."
         else:
             n_unc = len(uncovered_rows)
+            unvalued = _unvalued_codes(uncovered_rows)
+            missing = (
+                "price"
+                if FX_RATE_MISSING not in unvalued
+                else "exchange rate"
+                if unvalued == {FX_RATE_MISSING}
+                else "value"
+            )
             body = (
                 f"No priced shares, ETFs or funds. {n_unc} held holding"
-                f"{'s' if n_unc != 1 else ''} have no price ({', '.join(reason_parts)})."
+                f"{'s' if n_unc != 1 else ''} have no {missing} ({', '.join(reason_parts)})."
             )
         scope_key = _safe_pan_id(pan, pan_ids) if pan else "family"
         band = _band(cov_pct, Decimal("5")) if cov_pct is not None else -1

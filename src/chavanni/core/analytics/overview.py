@@ -96,6 +96,7 @@ class AllocationRowData:
     cost_unknown_count: int
     cost_unknown_value: str | None
     unpriced_count: int
+    rate_missing_count: int
     quality: Any
 
 
@@ -181,6 +182,7 @@ class OverviewData:
     cost_unknown_value: str | None
     fd_snapshot_value: str | None
     unpriced_count: int
+    rate_missing_count: int
     xirr_excluded_count: int
     pending_bonus_note: str | None
     twr_excluded_count: int
@@ -488,6 +490,11 @@ def compute_overview(
 
     if is_empty_ov:
         lead = f"{scope_label} has no holdings yet."
+    elif net_worth_opt is None and totals.unpriced_count == totals.rate_missing_count:
+        lead = (
+            f"{scope_label} has no holdings with a value yet. Enter the missing exchange rates in "
+            "Settings to value positions."
+        )
     elif net_worth_opt is None:
         lead = f"{scope_label} has no priced holdings yet. Sync AMFI NAVs or NSE Bhavcopy to value positions."
     else:
@@ -551,12 +558,15 @@ def compute_overview(
                 f"gain and XIRR; {included_unknown} more "
                 f"{'are' if included_unknown != 1 else 'is'} left out of invested and gain."
             )
-    if totals.unpriced_count:
-        n_unpriced = totals.unpriced_count
-        lead += (
-            f" {n_unpriced} holding{'s' if n_unpriced != 1 else ''} with no price "
-            f"{'are' if n_unpriced != 1 else 'is'} left out of invested and gain."
-        )
+    for n_unvalued, missing in (
+        (totals.unpriced_count - totals.rate_missing_count, "price"),
+        (totals.rate_missing_count, "exchange rate"),
+    ):
+        if n_unvalued:
+            lead += (
+                f" {n_unvalued} holding{'s' if n_unvalued != 1 else ''} with no {missing} "
+                f"{'are' if n_unvalued != 1 else 'is'} left out of invested and gain."
+            )
     # Holdings whose open lots have a known cost but whose history does not (issue #84 review).
     # Count what the family/person return actually leaves out, not a holding's own return: a linked
     # merger's single-fund return is left out, while the portfolio return includes it.
@@ -722,6 +732,7 @@ def compute_overview(
                 "unknown": ZERO,
                 "unknown_val": ZERO,
                 "unpriced": ZERO,
+                "rate_missing": ZERO,
                 "priced": ZERO,
                 "day_has": ZERO,
             },
@@ -729,6 +740,8 @@ def compute_overview(
         if h.market_value is None:
             # A holding with no price counts only as unpriced, whatever its cost.
             entry["unpriced"] += Decimal("1")
+            if h.fx_missing_date is not None:
+                entry["rate_missing"] += Decimal("1")
         else:
             entry["priced"] += Decimal("1")
             entry["val"] += h.market_value
@@ -778,6 +791,7 @@ def compute_overview(
                 cost_unknown_count=int(d["unknown"]),
                 cost_unknown_value=_s(d["unknown_val"]) if d["unknown"] > ZERO else None,
                 unpriced_count=int(d["unpriced"]),
+                rate_missing_count=int(d["rate_missing"]),
                 quality=row_quality,
             )
         )
@@ -1012,6 +1026,7 @@ def compute_overview(
         cost_unknown_value=_s(totals.cost_unknown_value) if totals.cost_unknown_count else None,
         fd_snapshot_value=_s(totals.fd_snapshot_value),
         unpriced_count=totals.unpriced_count,
+        rate_missing_count=totals.rate_missing_count,
         xirr_excluded_count=totals.xirr_excluded_count,
         pending_bonus_note=(
             " ".join(h.pending_bonus_note for h in holdings_list if h.pending_bonus_note) or None

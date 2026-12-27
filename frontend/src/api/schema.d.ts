@@ -3264,6 +3264,12 @@ export interface components {
              * @default 0
              */
             unpriced_count: number;
+            /**
+             * Rate Missing Count
+             * @description Those of unpriced_count left without a value because an exchange rate is missing.
+             * @default 0
+             */
+            rate_missing_count: number;
             quality: components["schemas"]["QualityDto"];
         };
         /**
@@ -4895,6 +4901,12 @@ export interface components {
              * @description Holdings with no price; not counted in the percentage.
              */
             unpriced_count: number;
+            /**
+             * Rate Missing Count
+             * @description Those of unpriced_count left without a value because an exchange rate is missing.
+             * @default 0
+             */
+            rate_missing_count: number;
             /**
              * Priced Value
              * @description Market value of all priced holdings, or null when none have a price.
@@ -8683,10 +8695,16 @@ export interface components {
             fd_snapshot_value?: string | null;
             /**
              * Unpriced Count
-             * @description Holdings with no current price, whatever their cost (they are not also counted in cost_unknown_count). Invested and gain leave them out; net worth has no value for them.
+             * @description Holdings with no current value, whatever their cost (they are not also counted in cost_unknown_count). Invested and gain leave them out; net worth has no value for them.
              * @default 0
              */
             unpriced_count: number;
+            /**
+             * Rate Missing Count
+             * @description Those of unpriced_count left without a value because an exchange rate is missing.
+             * @default 0
+             */
+            rate_missing_count: number;
             /**
              * Xirr Excluded Count
              * @description Instruments XIRR leaves out in this scope: those with an unknown cost or purchase date, a sale with no known price, a transfer out with no value, a holding with no price, a split that isn't recorded, or a sale with no matching earlier purchase. The reasons are in `returns_left_out`.

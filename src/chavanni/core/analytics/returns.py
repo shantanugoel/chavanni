@@ -2563,6 +2563,8 @@ class PortfolioTotals:
     cost_unknown_count: int
     cost_unknown_value: Decimal
     unpriced_count: int
+    # Those of `unpriced_count` left without a value by a missing exchange rate.
+    rate_missing_count: int
     xirr: XirrResult
     xirr_excluded_count: int
     twr_excluded_count: int = 0
@@ -2647,6 +2649,7 @@ def _portfolio_totals_impl(
         cost_unknown_count=len(cost_unknown_h),
         cost_unknown_value=sum((h.market_value or ZERO for h in cost_unknown_h), ZERO),
         unpriced_count=len(unpriced_h),
+        rate_missing_count=sum(h.fx_missing_date is not None for h in unpriced_h),
         xirr=xirr(cfs),
         xirr_excluded_count=len(counted),
         twr_excluded_count=len(left_out.twr_ids),

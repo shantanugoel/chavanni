@@ -1352,6 +1352,8 @@ def create_ext_read_service(
                 else None
             ),
             "unpriced_count": totals.unpriced_count,
+            # Those of unpriced_count left without a value by a missing exchange rate.
+            "rate_missing_count": totals.rate_missing_count,
             "xirr_excluded_count": totals.xirr_excluded_count,
             # XIRR also leaves out instruments with a sale that has no known price, a transfer out
             # with no value, or a sale with no matching earlier purchase; TWR leaves those out too.

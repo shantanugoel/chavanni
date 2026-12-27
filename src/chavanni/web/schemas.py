@@ -504,6 +504,12 @@ class AllocationRowDto(BaseModel):
             "cost_unknown_count and are left out of invested, gain and day change."
         ),
     )
+    rate_missing_count: int = Field(
+        default=0,
+        description=(
+            "Those of unpriced_count left without a value because an exchange rate is missing."
+        ),
+    )
     quality: QualityDto
 
 
@@ -944,8 +950,14 @@ class OverviewResponse(BaseModel):
     unpriced_count: int = Field(
         default=0,
         description=(
-            "Holdings with no current price, whatever their cost (they are not also counted in "
+            "Holdings with no current value, whatever their cost (they are not also counted in "
             "cost_unknown_count). Invested and gain leave them out; net worth has no value for them."
+        ),
+    )
+    rate_missing_count: int = Field(
+        default=0,
+        description=(
+            "Those of unpriced_count left without a value because an exchange rate is missing."
         ),
     )
     xirr_excluded_count: int = Field(
@@ -1601,6 +1613,12 @@ class DataHealthSummaryDto(BaseModel):
     priced_holdings_count: int
     complete_holdings_count: int
     unpriced_count: int = Field(description="Holdings with no price; not counted in the percentage.")
+    rate_missing_count: int = Field(
+        default=0,
+        description=(
+            "Those of unpriced_count left without a value because an exchange rate is missing."
+        ),
+    )
     priced_value: str | None = Field(description="Market value of all priced holdings, or null when none have a price.")
     complete_value: str | None = Field(description="Market value of priced holdings without any quality reason.")
     complete_pct: str | None = Field(

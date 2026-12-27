@@ -36,6 +36,14 @@ const MoverRow: React.FC<{
   </button>
 );
 
+/** What the holdings missing from the movers lack, naming only the gaps there are. */
+function leftOutGaps(data: OverviewResponse): string {
+  if (!(data.rate_missing_count > 0)) return "unknown cost or no price";
+  return data.unpriced_count > data.rate_missing_count
+    ? "unknown cost, no price or no exchange rate"
+    : "unknown cost or no exchange rate";
+}
+
 export const OverviewMovers: React.FC<{
   data: OverviewResponse;
   privacy: boolean;
@@ -106,7 +114,7 @@ export const OverviewMovers: React.FC<{
                     </div>
                     <p className="text-sm text-ink-muted leading-relaxed">
                       {data.cost_unknown_count > 0 || data.unpriced_count > 0
-                        ? `Every priced position with a known cost in ${data.scope_label} is worth its FIFO cost or more. Holdings with unknown cost or no price are not included.`
+                        ? `Every priced position with a known cost in ${data.scope_label} is worth its FIFO cost or more. Holdings with ${leftOutGaps(data)} are not included.`
                         : `Every priced position in ${data.scope_label} is worth its FIFO cost or more.`}{" "}
                       Check LTCG exemption harvesting headroom or inspect look-through overlap.
                     </p>

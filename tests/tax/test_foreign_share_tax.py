@@ -45,6 +45,8 @@ from chavanni.core.ledger.quality import (
     MISSING_SPLIT_HINT,
     UNMATCHED_FOREIGN_SALE_NOTE,
     UNMATCHED_INDIAN_SHARE_SALE_NOTE,
+    incomplete_row_quality,
+    quality_payload,
 )
 from chavanni.core.pans import pan_ids
 from chavanni.core.rsu import RSU_EMPLOYER_TAX_INR_KEY
@@ -456,6 +458,11 @@ def test_espp_with_no_market_value_is_left_out_until_the_employers_value(
     assert rep.rows == [] and left_out.status == "needs_cost"
     assert left_out.needs_employer_value and left_out.edit_event_id == lot
     assert "salary tax" in book.pack().missing[0].what_to_enter
+    # The request is the whole instruction: nothing about typing a cost comes before it.
+    (reason,) = quality_payload(
+        incomplete_row_quality(left_out)
+    )["reasons"]
+    assert reason["note"].startswith(f"{left_out.employer_value_request} 1 item affected")
 
     edit_event(book.conn, lot, employer_tax_inr_per_share="8620")
     rep = book.gains()

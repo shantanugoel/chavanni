@@ -34,6 +34,7 @@ export const OverviewHero: React.FC<{
     ? fmtCompactInr(Number(data.fd_snapshot_value), privacy)
     : null;
   const hasException = data.cost_unknown_count > 0 || data.unpriced_count > 0;
+  const noPriceCount = data.unpriced_count - (data.rate_missing_count ?? 0);
 
   return (
     <section className="cv-hero border-t-2 border-ink border-b border-rule pt-4 pb-4 space-y-4">
@@ -77,8 +78,9 @@ export const OverviewHero: React.FC<{
                   {unknownCostValue ? ` — ${unknownCostValue} left out of gain and XIRR` : ""}.
                 </span>
               )}
-              {data.unpriced_count > 0 && (
-                <span>{data.unpriced_count} without a price.</span>
+              {noPriceCount > 0 && <span>{noPriceCount} without a price.</span>}
+              {data.rate_missing_count > 0 && (
+                <span>{data.rate_missing_count} without an exchange rate.</span>
               )}
               <Button variant="link" size="sm" onClick={() => onNavigate("health")}>
                 Fix in Quality →

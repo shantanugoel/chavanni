@@ -5,7 +5,7 @@ import { OverviewHero } from "./OverviewHero";
 
 type OverviewResponse = components["schemas"]["OverviewResponse"];
 
-const hero = (privacy: boolean) =>
+const hero = (privacy: boolean, counts: Partial<OverviewResponse> = {}) =>
   render(
     <OverviewHero
       data={
@@ -21,6 +21,7 @@ const hero = (privacy: boolean) =>
           cost_unknown_count: 0,
           unpriced_count: 0,
           xirr_excluded_count: 1,
+          ...counts,
         } as unknown as OverviewResponse
       }
       privacy={privacy}
@@ -38,5 +39,11 @@ describe("OverviewHero", () => {
     unmount();
     // Privacy mode hides that amount too.
     expect(hero(true).container.textContent).not.toContain("5.00");
+  });
+
+  it("counts holdings without a price apart from those without an exchange rate", () => {
+    const text = hero(false, { unpriced_count: 3, rate_missing_count: 1 }).container.textContent;
+    expect(text).toContain("2 without a price.");
+    expect(text).toContain("1 without an exchange rate.");
   });
 });

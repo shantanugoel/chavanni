@@ -916,7 +916,10 @@ def carried_incoming_lots(
         note_parts: list[str | None] = []
         if sl is not None:
             if not cost_known:
-                note_parts.append(facts.note)
+                # Units sent with only a rate missing have a known cost and date, so the
+                # receiving row's "no cost or date" note would be wrong.
+                rate_only = ev.fx_missing_date is None and sl.cost_fx_missing_date is not None
+                note_parts.append(sl.quality_note if rate_only else facts.note)
             elif not row_cost_known:
                 note_parts.append(sl.quality_note)
             if not acquired_known and row_acq_known is False:
