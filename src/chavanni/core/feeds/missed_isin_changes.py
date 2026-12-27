@@ -9,6 +9,7 @@ is applied here.
 from __future__ import annotations
 
 import logging
+import random
 import sqlite3
 import threading
 from dataclasses import dataclass
@@ -40,13 +41,13 @@ log = logging.getLogger(__name__)
 
 # app_settings row with the lookups that found nothing, so the next import doesn't ask again.
 NOTHING_FOUND_KEY = "feed_state_isin_change_nothing_found"
-# For one run, over all shares. A share needs about 30: 12 to find the day, then the files around it.
+# For one run, over all shares. A share needs about 20: 12 to find the day, then the files around it.
 MAX_REQUESTS = 100
 # How far apart two sessions can be when only weekends and holidays are between them. It is also how
 # long NSE can take to publish a file.
 _MAX_GAP_DAYS = 7
-_DAYS_AROUND_CHANGE = 3
-_MAX_BACKFILL_REQUESTS = 2 * (_MAX_GAP_DAYS + 2 * _DAYS_AROUND_CHANGE + 1) + _MAX_GAP_DAYS
+# Enough to read the announcements of the longest gap.
+_ANNOUNCEMENT_REQUESTS = 25
 
 
 @dataclass(frozen=True, slots=True)
@@ -181,16 +182,31 @@ def _find_change(sessions: _Sessions, change: MissedChange) -> tuple[date, date]
 
 
 def _announcement_saved(conn: sqlite3.Connection, change: MissedChange) -> bool:
+    # The old ISIN can still trade on the ex-date and after it, until the record date.
+    earliest = change.last_old_trade - timedelta(days=_MAX_GAP_DAYS)
     return (
         conn.execute(
             "SELECT 1 FROM corporate_action_feed WHERE isin = ? AND new_isin = ? "
-            "AND ex_date > ? AND ex_date <= ?",
+            "AND ex_date BETWEEN ? AND ?",
             (
                 change.old_isin,
                 change.new_isin,
-                change.last_old_trade.isoformat(),
+                earliest.isoformat(),
                 change.first_new_trade.isoformat(),
             ),
+        ).fetchone()
+        is not None
+    )
+
+
+def _listed_after_split(conn: sqlite3.Connection, change: MissedChange, day: date) -> bool:
+    """Whether the file of `day` had this share's action, on or after its ex-date."""
+    return (
+        conn.execute(
+            "SELECT 1 FROM corporate_action_feed WHERE source = 'nse_pr_bc' AND symbol = ? "
+            "AND trade_date = ? AND ex_date <= trade_date "
+            "AND event_category IN ('split', 'split_and_bonus')",
+            (change.symbol, day.isoformat()),
         ).fetchone()
         is not None
     )
@@ -226,8 +242,8 @@ def find_missed_isin_changes(
 
     def count(_request: httpx.Request) -> None:
         nonlocal requests_left
-        if stop.is_set():
-            raise _Stopped("stopped")
+        if stop.is_set() or not _allowed(config, conn):
+            raise _Stopped("stopped or turned off")
         if requests_left <= 0:
             raise _Stopped("request limit reached")
         requests_left -= 1
@@ -244,6 +260,8 @@ def find_missed_isin_changes(
         ]
         if not changes:
             return
+        # A share whose files keep failing must not use up the requests of the same others each time.
+        random.shuffle(changes)
         with httpx.Client(
             timeout=30.0,
             follow_redirects=True,
@@ -262,19 +280,25 @@ def find_missed_isin_changes(
                     continue
                 errors: list[str] = []
                 if days is not None:
-                    if requests_left < _MAX_BACKFILL_REQUESTS:
+                    if requests_left < _ANNOUNCEMENT_REQUESTS:
                         return
-                    around = timedelta(days=_DAYS_AROUND_CHANGE)
-                    for attempt in range(max_lock_retries + 1):
-                        try:
-                            result = run_corporate_actions_backfill_job(
-                                config, days[0] - around, days[1] + around, http=client
-                            )
+                    # Newest first, up to the file that shows both ISINs. Files from before the split
+                    # list it too, but only with the old ISIN, and would propose half of the change.
+                    day = days[1]
+                    while day >= days[0] and not errors:
+                        for attempt in range(max_lock_retries + 1):
+                            try:
+                                result = run_corporate_actions_backfill_job(
+                                    config, day, day, http=client
+                                )
+                                break
+                            except JobAlreadyRunning:
+                                if attempt == max_lock_retries or stop.wait(lock_retry_seconds):
+                                    return
+                        errors = result.summary["errors"]
+                        if _listed_after_split(conn, change, day):
                             break
-                        except JobAlreadyRunning:
-                            if attempt == max_lock_retries or stop.wait(lock_retry_seconds):
-                                return
-                    errors = result.summary["errors"]
+                        day -= timedelta(days=1)
                 # NSE may not have published the newest files yet.
                 settled = change.first_new_trade < today_ist() - timedelta(days=_MAX_GAP_DAYS)
                 if settled and not errors and not _announcement_saved(conn, change):

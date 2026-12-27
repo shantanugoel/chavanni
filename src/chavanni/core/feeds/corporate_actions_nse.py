@@ -9,7 +9,6 @@ import re
 import sqlite3
 import time
 import zipfile
-from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
@@ -364,17 +363,30 @@ class _PriceFiles:
         return shares
 
     def session_before(self, day: date) -> _DayShares | None:
-        for back in range(1, _MAX_DAYS_BETWEEN_SESSIONS + 1):
-            earlier = day - timedelta(days=back)
-            if earlier.weekday() >= 5:
+        back = range(1, _MAX_DAYS_BETWEEN_SESSIONS + 1)
+        return self._first_session(
+            [day - timedelta(days=n) for n in back], f"the session before {day.isoformat()}"
+        )
+
+    def session_from(self, day: date) -> _DayShares | None:
+        """The session of `day`, or the next one after a holiday."""
+        ahead = range(_MAX_DAYS_BETWEEN_SESSIONS + 1)
+        return self._first_session(
+            [d for n in ahead if (d := day + timedelta(days=n)) <= today_ist()],
+            f"the record date {day.isoformat()}",
+        )
+
+    def _first_session(self, days: list[date], what: str) -> _DayShares | None:
+        for day in days:
+            if day.weekday() >= 5:
                 continue
-            shares, error = self._get(earlier)
+            shares, error = self._get(day)
             if shares is not None:
                 return shares
             if error != "HTTP 404":
-                self.errors.append(f"{earlier.isoformat()}: price file: {error}")
+                self.errors.append(f"{day.isoformat()}: price file: {error}")
                 return None
-        self.errors.append(f"{day.isoformat()}: no price file for the session before")
+        self.errors.append(f"no price file for {what}")
         return None
 
 
@@ -525,11 +537,12 @@ def _resolve_and_store_bc_rows(
     source_file: str,
     source_url: str,
     bhavcopy_rows: list[BhavcopyRow] | None = None,
-    session_before: Callable[[date], _DayShares | None] | None = None,
+    price_files: _PriceFiles | None = None,
 ) -> dict[str, int]:
     """Resolve `(symbol, series) -> ISIN` using bundle-date bhavcopy, collapse agreed series, and upsert."""
     shares = _DayShares(bhavcopy_rows or [])
-    sessions_before: dict[date, _DayShares | None] = {}
+    # By (ex-date, record date): the sessions that show the ISIN before and after the action.
+    around: dict[tuple[date, date | None], tuple[_DayShares | None, _DayShares | None]] = {}
 
     # Step 1: Resolve each bc row BEFORE deduplicating repeated series.
     resolved_entries: list[_ResolvedRow] = []
@@ -541,20 +554,29 @@ def _resolve_and_store_bc_rows(
             resolved_entries.append(_ResolvedRow(row, held_isin, None, None, method, None))
             continue
         share, method = found
+        if len(shares.isins(row.symbol)) > 1:
+            method = "several_isins"
         old_isin, new_isin, old_isin_from = share.isin, None, None
-        # The record date can be some days after the ISIN changed, so it says nothing about it.
-        if not row.ex_date_from_record_date:
-            if (
-                session_before is not None
-                and trade_date >= row.ex_date
-                and row.ex_date not in sessions_before
-            ):
-                sessions_before[row.ex_date] = session_before(row.ex_date)
-            earlier = sessions_before.get(row.ex_date)
-            before = earlier.find(row.symbol, row.series) if earlier is not None else None
-            if before is not None:
-                old_isin, old_isin_from = before[0].isin, "previous_session"
-                new_isin = share.isin if share.isin != old_isin else None
+        # The record date can be some days after the ISIN changed, so it says nothing about it. Two
+        # ISINs in one day's file don't say which one the share changed to.
+        if not row.ex_date_from_record_date and method != "several_isins":
+            dates = (row.ex_date, row.record_date)
+            if price_files is not None and trade_date >= row.ex_date and dates not in around:
+                # When trades took two days to settle, until January 2023, the price changed on the
+                # ex-date but the ISIN only on the record date, a day later.
+                around[dates] = (
+                    price_files.session_before(row.ex_date),
+                    price_files.session_from(row.record_date)
+                    if row.record_date is not None and row.record_date > trade_date
+                    else shares,
+                )
+            earlier, later = around.get(dates, (None, None))
+            before = earlier.isins(row.symbol) if earlier is not None else frozenset()
+            after = later.isins(row.symbol) if later is not None else frozenset()
+            if len(before) == len(after) == 1:
+                [old_isin], [isin_after] = before, after
+                old_isin_from = "price_files"
+                new_isin = isin_after if isin_after != old_isin else None
             elif pair := _isins_from_saved_announcement(conn, row, share.isin):
                 old_isin, new_isin = pair
                 old_isin_from = "same_announcement"
@@ -773,7 +795,7 @@ def _fetch_and_ingest_pr_day(
             trade_date=day,
             pr_zip_bytes=resp.content,
             bhavcopy_rows=shares.rows if shares is not None else None,
-            session_before=price_files.session_before,
+            price_files=price_files,
         )
     except ValueError as exc:
         errors.append(f"{key}: {exc}")
@@ -793,7 +815,7 @@ def ingest_nse_pr_zip_bytes(
     pr_zip_bytes: bytes,
     bhavcopy_rows: list[BhavcopyRow] | None = None,
     source_url: str | None = None,
-    session_before: Callable[[date], _DayShares | None] | None = None,
+    price_files: _PriceFiles | None = None,
 ) -> dict[str, Any]:
     """Parse an NSE PR zip in memory and store resolved structural rows in `corporate_action_feed`."""
     bc_filename, csv_text = extract_bc_csv_from_pr_zip(pr_zip_bytes)
@@ -807,7 +829,7 @@ def ingest_nse_pr_zip_bytes(
         source_file=source_file,
         source_url=url,
         bhavcopy_rows=bhavcopy_rows,
-        session_before=session_before,
+        price_files=price_files,
     )
     return {
         "trade_date": trade_date.isoformat(),
@@ -908,7 +930,7 @@ def sync_nse_corporate_actions(
             pr_zip_bytes=latest_zip,
             bhavcopy_rows=latest_shares.rows if latest_shares is not None else None,
             source_url=latest_url,
-            session_before=price_files.session_before,
+            price_files=price_files,
         )
         if not price_files.errors:
             added_covered.add(latest_date.isoformat())

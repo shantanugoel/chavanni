@@ -47,8 +47,11 @@ class Nse:
         self.not_traded: set[date] = set()
         self.no_file: set[date] = set()
         self.failing: set[date] = set()
+        self.failing_actions: set[date] = set()
         self.second_series: dict[date, str] = {}
         self.announces = True
+        # Until January 2023 the price split a day or more before the ISIN changed.
+        self.ex_days_before = 0
         self.requests: list[tuple[str, date]] = []
 
     def isin(self, symbol: str, day: date) -> str:
@@ -59,11 +62,14 @@ class Nse:
         if m := re.search(r"/PR(\d\d)(\d\d)(\d\d)\.zip", url):
             day = date(2000 + int(m[3]), int(m[2]), int(m[1]))
             self.requests.append(("actions", day))
+            if day in self.failing_actions:
+                return httpx.Response(503)
             rows = [
-                f"EQ,{symbol},{start:%d/%m/%Y},{start:%d/%m/%Y},FVSPLT FRM RS 10 TO RS 2"
+                f"EQ,{symbol},{start:%d/%m/%Y},{ex_date:%d/%m/%Y},FVSPLT FRM RS 10 TO RS 2"
                 for symbol, isins in self.shares.items()
                 for start, _isin in isins[1:]
-                if self.announces and 0 <= (start - day).days <= 7
+                for ex_date in [start - timedelta(days=self.ex_days_before)]
+                if self.announces and 0 <= (ex_date - day).days <= 7
             ]
             return self._zip("bc.csv", ["SERIES,SYMBOL,RECORD_DT,EX_DT,PURPOSE", *rows])
         if m := re.search(r"_0_0_0_(\d{4})(\d\d)(\d\d)_F", url):
@@ -191,6 +197,22 @@ def test_a_missed_split_reaches_the_inbox_and_matches_the_sale(case, split_day, 
     assert case.look() == []
 
 
+@pytest.mark.parametrize("last_old_trade", ["2021-06-10", "2022-07-28"])
+def test_an_isin_that_changed_on_the_record_date_after_the_split(case, last_old_trade) -> None:
+    # As NSE did for Tata Steel: ex-date Thursday 28 Jul 2022, record date and new ISIN on Friday.
+    case.nse.shares["ADANIPOWER"][1] = (date(2022, 7, 29), NEW)
+    case.nse.ex_days_before = 1
+    case.trade("BUY", OLD, "2021-06-10", 10, 500)
+    if last_old_trade != "2021-06-10":
+        case.trade("SELL", OLD, last_old_trade, 1, 120)
+    case.trade("SELL", NEW, "2023-06-14", 5, 120)
+    case.look()
+    assert case.proposed() == BOTH
+    assert case.look() == []
+    row = case.conn.execute("SELECT ex_date, isin, new_isin FROM corporate_action_feed").fetchall()
+    assert [tuple(r) for r in row] == [("2022-07-28", OLD, NEW)]
+
+
 def test_a_found_split_still_waiting_is_not_looked_for_again(case) -> None:
     case.split_trades()
     case.look()
@@ -258,6 +280,39 @@ def test_a_failed_download_is_tried_again(case, day) -> None:
     case.nse.failing.clear()
     case.look()
     assert case.proposed() == BOTH
+
+
+def test_a_failed_announcement_does_not_leave_half_a_proposal(case) -> None:
+    case.split_trades()
+    case.nse.failing_actions = {SPLIT_DAY}
+    case.look()
+    assert case.proposed() == []
+    case.nse.failing_actions.clear()
+    case.look()
+    assert case.proposed() == BOTH
+
+
+def test_two_isins_on_the_day_of_the_split_propose_nothing(case) -> None:
+    case.split_trades()
+    case.nse.shares["ADANIPOWER"][1:] = [
+        (SPLIT_DAY, "INE814H01037"),
+        (SPLIT_DAY + timedelta(days=1), NEW),
+    ]
+    case.nse.second_series = {SPLIT_DAY: NEW}
+    case.look()
+    assert case.proposed() == []
+
+
+def test_requests_stop_once_the_sync_is_turned_off(case, monkeypatch) -> None:
+    case.split_trades()
+    handle = case.nse.handle
+
+    def turn_off_then_answer(req: httpx.Request) -> httpx.Response:
+        set_app_settings(case.conn, {"sched_sync_corporate_actions_enabled": "false"})
+        return handle(req)
+
+    monkeypatch.setattr(case.nse, "handle", turn_off_then_answer)
+    assert len(case.look()) == 1
 
 
 def test_a_sale_too_recent_for_nses_files_is_tried_again(case, monkeypatch) -> None:
