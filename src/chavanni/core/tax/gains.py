@@ -67,6 +67,7 @@ from chavanni.core.ledger.quality import (
     USER_ENTERED_COST_KEY,
     effective_fmv_2018_per_unit,
     fmv_2018_value_for_instrument,
+    fx_missing_reason,
     is_bonus_credit,
 )
 from chavanni.core.ledger.reported_sales import (
@@ -2071,10 +2072,7 @@ def realized_gains(
                     "The sale is left out of every total, the estimated tax and Schedule 112A.",
                 )
             if row_fx_missing is not None:
-                fx_note = (
-                    f"No {inst.currency} to INR exchange rate is available for "
-                    f"{row_fx_missing.isoformat()}. Enter a rate in Settings."
-                )
+                fx_note = fx_missing_reason(inst.currency, row_fx_missing).detail
                 custom_note = _join_notes(fx_note, custom_note)
             incomplete.append(
                 _incomplete_row(

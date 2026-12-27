@@ -78,4 +78,3 @@ export function missingFigureNeed(
     ? "an exchange rate"
     : "the cost";
 }
-

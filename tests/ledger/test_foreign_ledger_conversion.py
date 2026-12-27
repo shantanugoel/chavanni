@@ -1794,6 +1794,7 @@ def test_missing_valuation_rate_is_told_apart_from_a_missing_price(
 
     overview = client.get("/api/overview").json()
     assert (overview["unpriced_count"], overview["rate_missing_count"]) == (3, 1)
+    assert "no holdings with a value yet" in overview["lead_sentence"]
     assert "2 holdings with no price are left out" in overview["lead_sentence"]
     assert "1 holding with no exchange rate is left out" in overview["lead_sentence"]
     (row,) = overview["allocation_rows"]
@@ -1937,6 +1938,8 @@ def test_a_currency_with_no_rate_to_enter_is_never_linked_to_the_rate_form(
     reasons = holding["holding"]["quality"]["reasons"]
     (rate,) = [r for r in reasons if r["code"] == FX_RATE_MISSING]
     assert (rate["link_path"], rate["link_label"]) == (None, None)
+    # It waits on two dates' rates, and the note for both still doesn't ask for one.
+    assert "only USD rates are supported" in rate["note"]
     (bought,) = holding["events"]
     assert any("only USD rates are supported" in r["note"] for r in bought["quality"]["reasons"])
 
@@ -1955,5 +1958,6 @@ def test_a_currency_with_no_rate_to_enter_is_never_linked_to_the_rate_form(
         said = json.dumps(page)
         assert "fx_rate_missing" in said
         assert "Enter exchange rate" not in said and "fx_date=" not in said
+        assert "Enter a rate in Settings" not in said
     assert all(item["link_path"] is None for item in pages[-1])
 

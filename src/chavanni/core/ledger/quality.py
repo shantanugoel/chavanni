@@ -1389,6 +1389,10 @@ def make_reason(
     )
 
 
+_ONLY_USD_RATES = "(only USD rates are supported yet)."
+_NO_RATE_TO_ENTER = f"No exchange rate is available {_ONLY_USD_RATES}"
+
+
 def _shared_detail(code: str, reasons: Sequence[QualityReason]) -> tuple[str | None, bool]:
     """The detail that fits every one of these reasons, and whether it stands alone.
 
@@ -1399,6 +1403,9 @@ def _shared_detail(code: str, reasons: Sequence[QualityReason]) -> tuple[str | N
     if not (_REASON_SPECS[code].detail_complete or any(r.complete for r in reasons)):
         details.discard("")
     detail = next(iter(details)) if len(details) == 1 else ""
+    if len(details) > 1 and all(d.endswith(_ONLY_USD_RATES) for d in details):
+        # The explanation asks for a rate in Settings, which takes none for these currencies.
+        detail = _NO_RATE_TO_ENTER
     return detail or None, bool(detail) and all(r.complete for r in reasons)
 
 
@@ -2172,6 +2179,7 @@ def _undated_fx_reason(currency: str | None, *, value: Decimal | None = None) ->
     return make_reason(
         FX_RATE_MISSING,
         value=value,
+        detail=None if enterable else _NO_RATE_TO_ENTER,
         link_path="/settings?tab=system" if enterable else None,
     )
 
@@ -2220,7 +2228,7 @@ def fx_missing_reason(
         value=value,
         detail=(
             f"No {ccy} to INR exchange rate is available for {missing_date.isoformat()} "
-            "(only USD rates are supported yet)."
+            f"{_ONLY_USD_RATES}"
         ),
         link_path=None,
         link_label=None,

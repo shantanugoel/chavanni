@@ -496,6 +496,11 @@ def compute_overview(
             f"{scope_label} has no holdings with a value yet. Enter the missing exchange rates in "
             "Settings to value positions."
         )
+    elif net_worth_opt is None and totals.rate_missing_count:
+        lead = (
+            f"{scope_label} has no holdings with a value yet. Sync prices, and enter the missing "
+            "exchange rates in Settings, to value positions."
+        )
     elif net_worth_opt is None:
         lead = f"{scope_label} has no priced holdings yet. Sync AMFI NAVs or NSE Bhavcopy to value positions."
     else:
