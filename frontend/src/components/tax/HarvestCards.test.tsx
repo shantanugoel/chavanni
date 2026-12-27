@@ -144,6 +144,18 @@ describe("HarvestSuggestionCard exit load", () => {
     expect(button.getAttribute("aria-expanded")).toBe("false");
   });
 
+  it("closes long terms when a refresh brings different ones", async () => {
+    textHeight = 200;
+    const user = userEvent.setup();
+    const { rerender } = card(terms);
+    await user.click(screen.getByRole("button", { name: "Show full terms" }));
+    textHeight = 20;
+    const updated = { ...lossSuggestion, exit_load: { ...terms, text: "Nil" } };
+    rerender(<HarvestSuggestionCard c={updated} privacy={false} />);
+    expect(block().querySelector("p")?.textContent).toBe("Nil");
+    expect(screen.queryByRole("button", { name: "Show less" })).toBeNull();
+  });
+
   it("shows a dash and the reason when there are no terms", () => {
     card({ ...terms, status: "withheld", note: "Withheld.", text: null, document_date: null });
     expect(block().textContent).toContain("—");

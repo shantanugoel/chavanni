@@ -2357,7 +2357,7 @@ class HarvestExitLoadDto(BaseModel):
     status: str = Field(
         description=(
             "published, or why no terms are shown: not_downloaded, not_published, withheld, "
-            "unclear, states_nothing, undated or old."
+            "unclear, states_nothing, undated, later or old."
         )
     )
     note: str = Field(description="What the terms are and their limits, or why there are none.")

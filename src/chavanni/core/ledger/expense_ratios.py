@@ -14,12 +14,13 @@ EXPENSE_RATIO_SOURCE = "TigZig, from AMFI filings"
 EXPENSE_RATIO_SOURCE_URL = "https://www.tigzig.com/apis/mf-nav"
 
 # Only rows for funds the ledger names, in a fixed order, so the report cache can hash the result.
-# `fetched_at` is left out: downloading the same figures again changes no report. An INF ISIN is a
-# fund's, even where the ledger holds it as a share or ETF.
+# `fetched_at` is left out: downloading the same figures again changes no report. An INF ISIN or
+# an AMFI code is a fund's, even where the ledger holds it as a share or ETF.
 LEDGER_FUND_ROWS_SQL = """
     WITH funds AS (
         SELECT upper(trim(isin)) AS isin, trim(amfi_code) AS code
-        FROM instruments WHERE kind = 'mutual_fund' OR upper(trim(isin)) LIKE 'INF%'
+        FROM instruments
+        WHERE kind = 'mutual_fund' OR upper(trim(isin)) LIKE 'INF%' OR amfi_code IS NOT NULL
     )
     SELECT scheme_code, isin, isin2, ter_regular, ter_direct, ter_date,
            is_active, exit_load, exit_load_withheld, document_date

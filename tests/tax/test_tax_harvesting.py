@@ -10,7 +10,7 @@ import asyncio
 import sqlite3
 from collections import defaultdict
 from dataclasses import replace
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 
@@ -1232,6 +1232,7 @@ _FILED = "Within 12 months: 1.00%\nAfter 12 months: Nil"
         # A year to the day is still shown; a day more isn't.
         (FundExitLoad("0.05%", date(2025, 12, 18)), "published", "0.05%"),
         (FundExitLoad("0.05%", date(2025, 12, 17)), "old", None),
+        (FundExitLoad("Nil", TODAY + timedelta(days=1)), "later", None),
         (FundExitLoad("Nil", None), "undated", None),
         *(
             (FundExitLoad(value, date(2026, 12, 1)), "states_nothing", None)
@@ -1297,6 +1298,7 @@ def test_exit_load_terms_of_a_shared_isin_come_from_the_active_scheme(tmp_path: 
         "blank": ("INF000A01008", None),
         "unlisted": ("INF000A01009", None),
         "Sample Gold Fund of Fund": ("INF000A01010", None),
+        "etf_by_code": (None, "556"),
     }
     with write_tx(conn):
         conn.execute(
@@ -1322,6 +1324,12 @@ def test_exit_load_terms_of_a_shared_isin_come_from_the_active_scheme(tmp_path: 
                 " '2026-01-01')",
                 (acc, ids[name], name),
             )
+        # Saved as an ETF, but its category says it is a fund.
+        conn.execute(
+            "UPDATE instruments SET kind = 'etf', category = 'Other Scheme', "
+            "sub_category = 'FoF Domestic' WHERE id = ?",
+            (ids["etf_by_code"],),
+        )
         _terms_row(conn, "1", "INF000A01001", "current")
         _terms_row(conn, "2", "INF000A01001", "closed scheme", active=False)
         _terms_row(conn, "3", "INF000A01002", "Nil")
@@ -1334,6 +1342,7 @@ def test_exit_load_terms_of_a_shared_isin_come_from_the_active_scheme(tmp_path: 
         _terms_row(conn, "10", "INF000A01005", "both", active=False)
         _terms_row(conn, "11", None, "listed second", isin2="INF000A01006")
         _terms_row(conn, "555", None, "found by code")
+        _terms_row(conn, "556", None, "a fund found by code")
         _terms_row(conn, "12", "INF000A01007", None, withheld=True)
         _terms_row(conn, "13", "INF000A01008", None)
         _terms_row(conn, "14", "INF000A01010", "a fund all the same")
@@ -1354,6 +1363,7 @@ def test_exit_load_terms_of_a_shared_isin_come_from_the_active_scheme(tmp_path: 
         "blank": "not_published",
         "unlisted": "not_published",
         "Sample Gold Fund of Fund": "a fund all the same",
+        "etf_by_code": "a fund found by code",
     }
     assert filed[ids["two_active_agree"]].document_date == date(2026, 11, 1)
     # Terms don't depend on ratios: these rows publish none.

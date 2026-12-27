@@ -6258,7 +6258,7 @@ export interface components {
         HarvestExitLoadDto: {
             /**
              * Status
-             * @description published, or why no terms are shown: not_downloaded, not_published, withheld, unclear, states_nothing, undated or old.
+             * @description published, or why no terms are shown: not_downloaded, not_published, withheld, unclear, states_nothing, undated, later or old.
              */
             status: string;
             /**

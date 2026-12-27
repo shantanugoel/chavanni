@@ -44,7 +44,7 @@ _WHY_NOT = {
 class ExitLoadTerms:
     """What a report says about one fund's exit load."""
 
-    # published, or the reason there are no terms: a key of `_WHY_NOT`, or old.
+    # published, or the reason there are no terms: a key of `_WHY_NOT`, later or old.
     status: str
     note: str
     text: str | None = None
@@ -67,6 +67,12 @@ def exit_load_terms(filed: FundExitLoad | None, report_date: date) -> ExitLoadTe
     dated = filed.document_date
     if dated is None:
         return ExitLoadTerms("undated", _WHY_NOT["undated"])
+    if dated > report_date:
+        return ExitLoadTerms(
+            "later",
+            f"The scheme document is dated {_day(dated)}, after this report's date.",
+            document_date=dated,
+        )
     if dated < add_months(report_date, -12):
         return ExitLoadTerms(
             "old",

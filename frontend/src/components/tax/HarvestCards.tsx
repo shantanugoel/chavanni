@@ -100,7 +100,7 @@ export function HarvestSuggestionCard({
           ))}
         </ul>
       )}
-      {c.exit_load && <ExitLoadTerms terms={c.exit_load} />}
+      {c.exit_load && <ExitLoadTerms key={c.exit_load.text} terms={c.exit_load} />}
     </Card>
   );
 }
