@@ -1593,9 +1593,7 @@ def load_ledger(
     listed_splits = load_listed_splits(
         conn,
         instruments=instruments,
-        ids_by_isin={
-            str(row["isin"]).upper(): _canon(iid) for iid, row in all_rows.items() if row["isin"]
-        },
+        instrument_rows=all_rows,
         survivor=_canon,
         corporate_actions=corporate_actions,
         as_of=effective_as_of,
@@ -10124,24 +10122,32 @@ def _in_scope(ledger: Ledger, account_id: int, pan: str | None) -> bool:
 
 
 def splits_over_held_units(
-    ledger: Ledger, instrument_id: int, *, pan: str | None = None
+    ledger: Ledger,
+    instrument_id: int,
+    *,
+    pan: str | None = None,
+    account_id: int | None = None,
+    on: date | None = None,
 ) -> tuple[date, ...]:
-    """The unrecorded split days that leave units in scope in doubt.
+    """The unrecorded split days that leave units in scope in doubt on `on` (the ledger's day).
 
     Every US one does. An Indian one does only where shares held before it are still counted the
     old way: a ledger taken from later statements has nothing to record.
     """
+    on = on or ledger.as_of
     by_day = _split_holders(ledger).get(instrument_id, {})
     if instrument_id not in ledger.listed_splits:
-        return tuple(by_day)
+        return tuple(day for day in by_day if day <= on)
     return tuple(
         day
         for day, holders in by_day.items()
-        if any(
+        if day <= on
+        and any(
             holder.held_before
-            and (holder.counted_from is None or holder.counted_from > ledger.as_of)
-            and _in_scope(ledger, account_id, pan)
-            for account_id, holder in holders.items()
+            and (holder.counted_from is None or holder.counted_from > on)
+            and account_id in (None, held_by)
+            and _in_scope(ledger, held_by, pan)
+            for held_by, holder in holders.items()
         )
     )
 

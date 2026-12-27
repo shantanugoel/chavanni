@@ -60,7 +60,7 @@ def _listings(
     exchange: dict[date, set[tuple[str, Fraction]]] = defaultdict(set)
     jumps: dict[date, Fraction] = {}
     nse_days: set[date] = set()
-    spinoff_days: set[date] = set()
+    other_action_days: set[date] = set()
     for r in rows:
         day = date.fromisoformat(str(r["ex_date"])[:10])
         if day > as_of:
@@ -69,8 +69,8 @@ def _listings(
         detail = json.loads(r["detail_json"] or "{}")
         if r["source"] == "nse_pr_bc":
             nse_days.add(day)
-        if category in ("demerger", "capital_reduction"):
-            spinoff_days.add(day)
+        if category in ("demerger", "capital_reduction", "rights"):
+            other_action_days.add(day)
         if detail.get("ex_date_from_record_date"):
             continue
         if category in ("split", "bonus", "split_and_bonus"):
@@ -102,8 +102,8 @@ def _listings(
             continue
         same = next((i for i, x in enumerate(listings) if _near(day, (x.day,))), None)
         if same is None:
-            # Yahoo can list a demerger's price fall as a split.
-            if not _near(day, spinoff_days):
+            # Yahoo can list the price fall of a demerger or rights issue as a split.
+            if not _near(day, other_action_days):
                 listings.append(_Listing(day, (("", Fraction(ratio)),), (day,)))
             continue
         other = listings[same]
@@ -142,6 +142,8 @@ def _against_recorded(
     factor = listing.factor
     missing = factor
     matched: list[date] = []
+    guessed = listing.inferred or all(kind == "" for kind, _f in listing.parts)
+    everything = math.prod((f for _d, _kind, f in near), start=Fraction(1))
     # One action on the books can stand for a split and bonus together.
     for day in dict.fromkeys(item[0] for item in near):
         if math.prod(f for d, _kind, f in near if d == day) == factor:
@@ -158,8 +160,10 @@ def _against_recorded(
         if listing.inferred and near:
             # The ratio is a guess from a price, so any split or bonus recorded then stands for it.
             missing, matched = Fraction(1), [near[0][0]]
+        elif guessed and (everything >= factor > 1 or everything <= factor < 1):
+            # Yahoo lists a split and bonus as one event, sometimes with only one of the ratios.
+            missing, matched = Fraction(1), [item[0] for item in near]
     if missing != 1:
-        guessed = listing.inferred or all(kind == "" for kind, _f in listing.parts)
         if guessed and _near(listing.day, [ca.ex_date for ca in actions if ca.action_kind == "DEMERGER"]):
             return None
         if any(
@@ -210,15 +214,25 @@ def load_listed_splits(
     conn: sqlite3.Connection,
     *,
     instruments: Mapping[int, Instrument],
-    ids_by_isin: Mapping[str, int],
+    instrument_rows: Mapping[int, sqlite3.Row],
     survivor: Callable[[int], int],
     corporate_actions: Mapping[int, Sequence[CorporateAction]],
     as_of: date,
 ) -> dict[int, tuple[ListedSplit, ...]]:
-    """Per share, its listed splits and bonuses up to `as_of`, oldest first."""
+    """Per share, its listed splits and bonuses up to `as_of`, oldest first.
+
+    `instrument_rows` also has the ISINs a share had before, whose splits are listed under them.
+    """
+    ids_by_isin: dict[str, int] = {}
+    yahoo_by_share: dict[int, dict[str, str]] = defaultdict(dict)
+    for iid, row in instrument_rows.items():
+        if row["isin"]:
+            ids_by_isin[str(row["isin"]).upper()] = survivor(iid)
+        if YAHOO_LISTED_SPLITS_KEY in (row["metadata"] or ""):
+            yahoo_by_share[survivor(iid)] |= json.loads(row["metadata"])[YAHOO_LISTED_SPLITS_KEY]
     rows_by_share: dict[int, list[sqlite3.Row]] = defaultdict(list)
-    if ids_by_isin:
-        loaded = tuple(set(ids_by_isin.values()))
+    if instrument_rows:
+        loaded = tuple(instrument_rows)
         for r in conn.execute(
             "SELECT source, isin, ex_date, event_category, raw_purpose, detail_json "
             f"{EXCHANGE_ROWS_SQL.format(marks=','.join('?' for _ in loaded))} ORDER BY ex_date, id",
@@ -229,9 +243,9 @@ def load_listed_splits(
                 rows_by_share[iid].append(r)
     listings: dict[int, list[_Listing]] = {}
     for iid, inst in instruments.items():
-        if inst.kind not in ("equity", "etf"):
+        if inst.effective_kind not in ("equity", "etf"):
             continue
-        yahoo = inst.metadata.get(YAHOO_LISTED_SPLITS_KEY) or {}
+        yahoo = yahoo_by_share.get(iid, {})
         rows = rows_by_share.get(iid, [])
         if rows or yahoo:
             listings[iid] = _listings(rows, yahoo, as_of)

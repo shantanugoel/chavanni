@@ -38,7 +38,6 @@ from chavanni.core.ledger.engine import (
     statement_balance_adds_nothing,
     units_added_by_split,
     unrecorded_split_instruments,
-    unrecorded_splits,
 )
 from chavanni.core.ledger.models import (
     HUNDRED,
@@ -1120,7 +1119,9 @@ def _scope_return_reasons(
         if pt is None:
             if fx_missing is not None:
                 base[inst_id].add(FX_RATE_MISSING)
-            elif any(day <= cutoff for day in unrecorded_splits(ledger, inst_id)):
+            elif splits_over_held_units(
+                ledger, inst_id, pan=pan_arg, account_id=aid_arg, on=cutoff
+            ):
                 base[inst_id].add(UNRECORDED_US_SPLIT)
             else:
                 base[inst_id].add(PRICE_MISSING)

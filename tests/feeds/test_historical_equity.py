@@ -6,13 +6,14 @@ import json
 from collections.abc import Iterator, Mapping
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal as D
+from fractions import Fraction
 from pathlib import Path
 
 import httpx
 import pytest
 from tests.support.corporate_action_world import PAN_A, PAN_B, World
 
-from chavanni.core.analytics.returns import twr_and_series
+from chavanni.core.analytics.returns import returns_left_out, twr_and_series
 from chavanni.core.db.connect import write_tx
 from chavanni.core.feeds.historical_equity import (
     HistoryUnavailableError,
@@ -524,9 +525,14 @@ def test_a_halving_only_bse_shows_is_taken_for_a_split(world: World) -> None:
     _assert_old_price_kept(world, iid, "split or bonus")
 
 
-def test_a_demerger_explains_a_fall_yahoo_calls_a_split(world: World) -> None:
+@pytest.mark.parametrize(
+    "purpose,category", [("DEMERGER", "demerger"), ("RIGHTS 1:15 @ PRM RS 1247", "rights")]
+)
+def test_another_action_explains_a_fall_yahoo_calls_a_split(
+    world: World, purpose: str, category: str
+) -> None:
     iid = _split_share(world)
-    _listed(world, "DEMERGER", "demerger")
+    _listed(world, purpose, category)
     _sync(world, _yahoo(date(2025, 1, 1), {date.max: 100.0}, {SPLIT_DAY: 2}))
     _assert_current_price(world, iid, 10)
 
@@ -572,6 +578,81 @@ def test_cached_figures_notice_a_new_exchange_row(world: World) -> None:
     assert compute_holdings(cache.get(TODAY))[0].market_value == 2000
 
 
+@pytest.mark.parametrize("source", ["exchange file", "yahoo"])
+def test_a_split_listed_under_the_isin_before_a_change_counts(world: World, source: str) -> None:
+    iid = _split_share(world)
+    if source == "yahoo":
+        _sync(world, _yahoo(date(2025, 1, 1), {date.max: 100.0}, {SPLIT_DAY: 2}))
+    else:
+        _listed(world)
+    new = _share(world, isin="INE000A01029")
+    with write_tx(world.conn):
+        world.conn.execute(
+            "INSERT INTO instrument_links (old_instrument_id, new_instrument_id, old_isin, "
+            "new_isin, changed_on, source, created_at, moved_rows) VALUES (?, ?, 'INE000A01011', "
+            "'INE000A01029', '2025-10-01', 'manual', '2026-01-01', '{}')",
+            (iid, new),
+        )
+    _assert_old_price_kept(world, new, "split or bonus" if source == "yahoo" else "split")
+
+
+def test_an_etf_imported_as_a_fund_is_covered(world: World) -> None:
+    iid = _split_share(world)
+    with write_tx(world.conn):
+        world.conn.execute(
+            "UPDATE instruments SET kind = 'mutual_fund', category = 'ETF' WHERE id = ?", (iid,)
+        )
+    _listed(world)
+    _assert_old_price_kept(world, iid)
+
+
+@pytest.mark.parametrize(
+    "listed,recorded",
+    [
+        (4, [("SPLIT", "2", 0), ("BONUS", "1", 15)]),
+        # Yahoo can give one ratio for a split and bonus on the same day.
+        (2, [("SPLIT", "4", 0)]),
+    ],
+)
+def test_yahoos_one_event_for_a_split_and_bonus_is_recorded(
+    world: World, listed: int, recorded: list[tuple[str, str, int]]
+) -> None:
+    iid = _split_share(world, now="50")
+    _sync(world, _yahoo(date(2025, 1, 1), {date.max: 50.0}, {SPLIT_DAY: listed}))
+    for kind, ratio, days_on in recorded:
+        _record(world, iid, kind, ratio, SPLIT_DAY + timedelta(days=days_on))
+    holding, reasons = _shown(world, iid)
+    assert (holding.units, holding.market_value) == (40, 2000)
+    assert "unrecorded_us_split" not in reasons
+
+
+def test_a_huge_consolidation_yahoo_lists_keeps_its_ratio(world: World) -> None:
+    iid = _split_share(world, now="500000")
+    _sync(world, _yahoo(date(2025, 1, 1), {date.max: 500000.0}, {SPLIT_DAY: 1 / 2500}))
+    ledger = load_ledger(world.conn, as_of=TODAY)
+    assert [s.factor for s in ledger.listed_splits[iid]] == [Fraction(1, 2500)]
+
+
+def test_a_missing_price_blames_only_a_split_over_units_held(world: World) -> None:
+    iid = _share(world)
+    world.buy(world.acc_a, iid, "2025-01-10", "10", "2000")
+    _listed(world, day=date(2021, 6, 1))
+    _holding, reasons = _shown(world, iid)
+    assert "price_missing" in reasons and "unrecorded_us_split" not in reasons
+    assert "2021-06-01" not in (reasons["price_missing"].detail or "")
+    left_out = returns_left_out(load_ledger(world.conn, as_of=TODAY)).reasons[iid]
+    assert left_out == ("price_missing",)
+
+    # Someone who bought only after the split has nothing to record either.
+    _price_file(world, SPLIT_DAY - timedelta(days=3), "INE000A01011", "200")
+    world.buy(world.acc_b, iid, "2025-09-01", "4", "400")
+    _listed(world)
+    ledger = load_ledger(world.conn, as_of=TODAY)
+    (theirs,) = compute_holdings(ledger, pan=PAN_B)
+    detail = {r.code: r.detail for r in holding_quality(ledger, theirs, pan=PAN_B).reasons}
+    assert "price_missing" in detail and "recorded" not in (detail["price_missing"] or "")
+
+
 def test_a_later_yahoo_answer_without_the_split_keeps_it(world: World) -> None:
     iid = _split_share(world)
     _sync(world, _yahoo(date(2025, 1, 1), {date.max: 100.0}, {SPLIT_DAY: 2}))
@@ -605,7 +686,7 @@ def test_returns_and_price_history_around_an_unrecorded_split(world: World) -> N
     with world.client() as client:
         history = client.get(f"/api/holdings/{iid}").json()["price_history"]
     # Both closes are per share of today, so the chart draws no fall.
-    assert {D(p["price"]) for p in history} == {D("100")}
+    assert [D(p["price"]) for p in history] == [D("100"), D("100")]
 
 
 def test_day_change_does_not_compare_across_an_unrecorded_split(world: World) -> None:

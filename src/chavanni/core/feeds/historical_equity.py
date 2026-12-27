@@ -173,6 +173,13 @@ def _yahoo_splits(entry: dict, *, tz: tzinfo = IST) -> dict[date, float]:
     return splits
 
 
+def _as_fraction(ratio: float) -> Fraction:
+    """The simple fraction behind a split ratio, also for one far below 1."""
+    if ratio < 1:
+        return 1 / Fraction(1 / ratio).limit_denominator(1000)
+    return Fraction(ratio).limit_denominator(1000)
+
+
 def iter_yahoo_chart_closes(entry: dict, *, tz: tzinfo = IST) -> list[tuple[date, float]]:
     """Extract valid positive ``(exchange_date, close_float)`` pairs from one Yahoo chart entry."""
     timestamps = entry.get("timestamp") or []
@@ -422,7 +429,7 @@ def _own_prices(conn: sqlite3.Connection, ids: Collection[int]) -> list[tuple[da
 
 def _believable_prices(
     prices: list[tuple[date, Decimal]],
-    yahoo_splits: list[date],
+    yahoo_splits: Collection[date],
     recorded_splits: Collection[date],
     own_prices: list[tuple[date, Decimal]],
     *,
@@ -803,7 +810,7 @@ def sync_historical_equity_prices(
             ]
             # The ledger needs the ratios, for splits nobody has recorded.
             listed = {
-                day.isoformat(): str(Fraction(ratio).limit_denominator(1000))
+                day.isoformat(): str(_as_fraction(ratio))
                 for day, ratio in splits.items()
                 if believable
             }

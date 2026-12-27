@@ -2397,7 +2397,8 @@ def lot_quality(
             reasons.append(fx_missing_reason(inst_ccy, fx_val_missing))
         else:
             reasons.append(
-                _split_date_price_reason(ledger, lot.instrument_id) or make_reason(PRICE_MISSING)
+                _split_date_price_reason(ledger, lot.instrument_id, account_id=lot.account_id)
+                or make_reason(PRICE_MISSING)
             )
     else:
         if kind == "custom" and price_date is not None and price_date < ledger.as_of:
@@ -3055,7 +3056,7 @@ def holding_quality(
         if h_fx_missing is not None:
             reasons.append(fx_missing_reason(inst_ccy, h_fx_missing))
         elif split_reason := _split_date_price_reason(
-            ledger, h.instrument_id, priced_part=getattr(h, "priced_part", None)
+            ledger, h.instrument_id, pan=pan, priced_part=getattr(h, "priced_part", None)
         ):
             reasons.append(split_reason)
         elif can_enter_price and (inst_ccy != "INR" or not lookups_on):
@@ -3240,10 +3241,18 @@ def _listed_split_reasons(
 
 
 def _split_date_price_reason(
-    ledger, instrument_id: int, *, priced_part: tuple[int, int, Decimal] | None = None
+    ledger,
+    instrument_id: int,
+    *,
+    pan: str | None = None,
+    account_id: int | None = None,
+    priced_part: tuple[int, int, Decimal] | None = None,
 ) -> QualityReason | None:
     """A missing price that entering one or syncing again isn't the first answer to."""
-    from chavanni.core.ledger.engine import latest_close_withheld_for_split, unrecorded_splits
+    from chavanni.core.ledger.engine import (
+        latest_close_withheld_for_split,
+        splits_over_held_units,
+    )
 
     link_path = f"/holdings?instrument={instrument_id}"
     if latest_close_withheld_for_split(ledger, instrument_id, ledger.as_of):
@@ -3253,12 +3262,14 @@ def _split_date_price_reason(
             link_path=link_path,
             link_label="Check split date",
         )
-    days = [d for d in unrecorded_splits(ledger, instrument_id) if d <= ledger.as_of]
+    days = splits_over_held_units(ledger, instrument_id, pan=pan, account_id=account_id)
     if not days:
         return None
     one = len(days) == 1
     listed = {s.day: s for s in ledger.listed_splits.get(instrument_id, ())}
-    noun = _split_noun(listed, days) if one else "splits"
+    noun = _split_noun(listed, days)
+    if not one:
+        noun = "splits" if noun == "split" else "splits or bonuses"
     until = (
         f"until the {noun} on {', '.join(d.isoformat() for d in days)} "
         f"{'is' if one else 'are'} recorded."
