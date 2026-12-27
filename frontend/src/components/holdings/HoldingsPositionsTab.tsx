@@ -404,12 +404,14 @@ export const HoldingsPositionsTab: React.FC<{
           footerRow={(rows) => {
             if (rows.length === 0) return undefined;
             const totals = holdingTotals(rows);
+            const totalWeight =
+              totals.netWorth !== null && totalValue !== null && totalValue > 0
+                ? `${((totals.netWorth / totalValue) * 100).toFixed(1)}%`
+                : "—";
             return (
               <tr>
                 <td>Total ({rows.length})</td>
-                <td className="num">
-                  {posFilter === "all" && (totals.netWorth ?? 0) > 0 ? "100.0%" : "—"}
-                </td>
+                <td className="num">{totalWeight}</td>
                 <td className="num">—</td>
                 <td className="num">—</td>
                 <td className="num">—</td>
