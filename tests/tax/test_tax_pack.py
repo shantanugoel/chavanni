@@ -1035,6 +1035,7 @@ def test_pack_unknown_figures_for_extra_people(tmp_path: Path) -> None:
         inst = world.instrument(kind="nps", name="NPS Scheme E", isin=None)
         world.event(world.acc_a, inst, "BUY", "2025-04-10", "100", "2000")
         world.event(world.acc_a, inst, "WITHDRAWAL", "2026-05-10", "10", "250")
+        world.event(world.acc_a, inst, "WITHDRAWAL", "2026-06-10", "10", "250", fees="2")
         ledger = load_ledger(world.conn, as_of=date(2026, 12, 18))
         rep = replay_lots(ledger)
         gains = realized_gains(ledger, "2026-27", WORLD_PAN, replay=rep)
@@ -1047,6 +1048,13 @@ def test_pack_unknown_figures_for_extra_people(tmp_path: Path) -> None:
         assert gains_api["tax_quality"]["state"] == "unknown"
         assert any(r["status"] == "nps_tax_unsupported" for r in gains_api["incomplete_rows"])
         _assert_pack_unknown_matches_api(result, gains_api, fd="nps")
+        _header, left = _csv_parts(
+            _open_zip(result.zip_bytes).read("sales_left_out.csv").decode("utf-8")
+        )
+        assert {r["Sale Date"]: r["Transfer Expenses"] for r in left} == {
+            "2026-05-10": "unknown",
+            "2026-06-10": "2.00",
+        }
     finally:
         world.conn.close()
 

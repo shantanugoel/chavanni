@@ -523,9 +523,34 @@ def test_nps_withdrawal_and_tier_ii_sale_show_not_supported_never_a_figure(tmp_p
         headers=ORIGIN,
     )
     assert sale.status_code == 200, sale.text
+    charged = client.post(
+        "/api/manual-events",
+        json={
+            "pan": PAN,
+            "pran": PRAN,
+            "nps_tier": "II",
+            "kind": "nps",
+            "scheme_code": "SM002003",
+            "pension_fund_manager": "SBI Pension Funds",
+            "asset_class": "E",
+            "name": "NPS Tier II Scheme E",
+            "event_type": "WITHDRAWAL",
+            "trade_date": "2026-06-10",
+            "quantity": "10",
+            "price": "25",
+            "amount": "250",
+            "fees": "2",
+        },
+        headers=ORIGIN,
+    )
+    assert charged.status_code == 200, charged.text
     gains = client.get(f"/api/gains?fy=2026-27&pan_id={pid}").json()
     assert gains["rows"] == []
     assert gains["excluded_sales_count"] == 0
+    fees_by_day = {
+        r["sell_date"]: r["transfer_expenses"] for r in gains["incomplete_rows"] if r["kind"] == "nps"
+    }
+    assert fees_by_day == {"2026-05-10": None, "2026-06-10": "2.00"}
     row = next(r for r in gains["incomplete_rows"] if r["kind"] == "nps")
     assert row["status"] == "nps_tax_unsupported"
     assert row["unsupported"] is True

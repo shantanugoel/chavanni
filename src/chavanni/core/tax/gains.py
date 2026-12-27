@@ -325,7 +325,8 @@ class IncompleteGainRow:
     units: Decimal | None
     actual_cost: Decimal | None
     sale_consideration: Decimal | None
-    # None when the sale isn't recorded, or has fees and no exchange rate to turn them into rupees.
+    # None when the sale isn't recorded, has fees and no exchange rate to turn them into rupees,
+    # or is an NPS one with no fee recorded.
     transfer_expenses: Decimal | None
     stt: Decimal
     term: str | None
@@ -1917,7 +1918,8 @@ def realized_gains(
                 units=abs(ev.quantity),
                 actual_cost=None,
                 sale_consideration=None,
-                transfer_expenses=ZERO,
+                # The ledger stores 0 when no fee was given, so 0 can't be shown as a fee.
+                transfer_expenses=to_paisa(ev.fees) if ev.fees != ZERO else None,
                 stt=ZERO,
                 term=None,
                 section=None,

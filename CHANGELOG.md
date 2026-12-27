@@ -9,6 +9,7 @@ Notable, user-readable changes for each Chavanni release, newest first. Each ver
 - **Missed splits:** after you import a share sale with no matching purchase, Chavanni looks through NSE's files for a split that changed the share's ISIN and puts it in your **Inbox** to approve. It stops looking if you turn off corporate-action sync (#464).
 
 ### Fixed
+- **NPS withdrawal fees:** `/api/gains` and the tax pack's `sales_left_out.csv` now show the fee you recorded instead of 0.00, or say it's unknown when none is recorded (#460).
 - **On phones,** Recent activity no longer cuts off the units and amount, and Reconcile no longer cuts off the units it compares, the difference and **Inspect / fix**. By [Vijay Singh](https://github.com/vijayksingh) (#473).
 - **Holdings:** a share's price chart no longer shows a false crash after a split or bonus. Earlier prices are shown per share as shares are today, by [AjanRaj](https://github.com/ajanraj) (#469).
 - **Splits that change the ISIN:** **Backfill history** now finds the split and the ISIN change together whichever day you start from, also when an earlier backfill missed one, and says when an NSE file couldn't be read. An Indian share sale with no matching purchase now says a split may be missing and where to look. Reported by [Rishi Chhabra](https://github.com/rishichhabra08) (#464).

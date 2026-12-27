@@ -7141,7 +7141,7 @@ export interface components {
             figures_note?: string | null;
             /**
              * Transfer Expenses
-             * @description None when the sale isn't recorded, or has fees and no exchange rate to convert them.
+             * @description None when the sale isn't recorded, has fees and no exchange rate to convert them, or is an NPS one with no fee recorded.
              */
             transfer_expenses: string | null;
             /** Stt */

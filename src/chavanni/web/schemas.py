@@ -2078,7 +2078,10 @@ class IncompleteGainRowDto(BaseModel):
         description="Which exchange rate is behind the rupee figures, when they aren't tax figures.",
     )
     transfer_expenses: str | None = Field(
-        description="None when the sale isn't recorded, or has fees and no exchange rate to convert them."
+        description=(
+            "None when the sale isn't recorded, has fees and no exchange rate to convert them, "
+            "or is an NPS one with no fee recorded."
+        )
     )
     stt: str
     term: str | None
