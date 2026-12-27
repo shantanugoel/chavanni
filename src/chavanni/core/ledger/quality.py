@@ -29,6 +29,7 @@ from chavanni.core.clock import indian_fy
 from chavanni.core.config import DEFAULT_STALENESS_DAYS
 from chavanni.core.ledger.cash import CASH_LEDGER_KINDS, FIXED_DEPOSIT_KIND
 from chavanni.core.ledger.fmv_2018 import unverified_rule_note
+from chavanni.core.log_redaction import redact_text
 from chavanni.core.number_format import format_inr, format_units
 from chavanni.core.secrets import mask_pan
 
@@ -3901,6 +3902,12 @@ def harvest_suggestion_quality(
     return build_quality(reasons)
 
 
+def split_date_left_out_note(ledger, instrument_ids: Collection[int]) -> str:
+    """Names the shares TWR leaves out until a split recorded off its listed day is checked."""
+    names = ", ".join(sorted(redact_text(ledger.instruments[i].name) for i in instrument_ids))
+    return f"A split date needs checking, so TWR leaves out {names}."
+
+
 def returns_quality(
     left_out,
     holdings: Collection,
@@ -3915,6 +3922,7 @@ def returns_quality(
     old_price_ids: Collection[int] = (),
     extra_fx_excluded_dates: Mapping[int, date] | None = None,
     extra_split_excluded_ids: Collection[int] = (),
+    extra_split_date_ids: Collection[int] = (),
 ) -> Quality:
     """Quality of XIRR or TWR from the one `returns_left_out` rule (#17 decision 2).
 
@@ -3922,7 +3930,8 @@ def returns_quality(
     units_mismatch for what is counted, sold-out holdings included. Nothing tax-only or cost-only spreads here.
     `old_price_ids` are the instruments `TwrSeries` valued with a much older price.
     `extra_fx_excluded_dates` are instruments TWR excluded because a required date lacked an FX rate,
-    `extra_split_excluded_ids` those with no price for that date's units after an unrecorded split.
+    `extra_split_excluded_ids` those with no price for that date's units after an unrecorded split,
+    `extra_split_date_ids` those whose recorded split's date leaves no usable price on that date.
     """
     if empty:
         return empty_quality("No holdings yet — there is nothing to judge.")
@@ -3941,12 +3950,28 @@ def returns_quality(
             existing_codes = mode_reasons.get(iid, ())
             if UNRECORDED_US_SPLIT not in existing_codes:
                 mode_reasons[iid] = (*existing_codes, UNRECORDED_US_SPLIT)
+    split_date = set(extra_split_date_ids) if mode == "twr" else set()
+    date_note = split_date_left_out_note(ledger, split_date) if split_date else None
+    for iid in split_date:
+        existing_codes = mode_reasons.get(iid, ())
+        if PRICE_MISSING not in existing_codes:
+            mode_reasons[iid] = (*existing_codes, PRICE_MISSING)
     excluded_ids = set(mode_reasons)
     holdings_by_id = {h.instrument_id: h for h in holdings}
     raw: list[QualityReason] = []
     for inst_id, codes in mode_reasons.items():
         for code in codes:
             if code not in FIGURE_REASON_CODES[figure]:
+                continue
+            if code == PRICE_MISSING and inst_id in split_date:
+                raw.append(
+                    make_reason(
+                        code,
+                        detail=date_note,
+                        link_path=f"/holdings?instrument={inst_id}",
+                        link_label="Check split date",
+                    )
+                )
                 continue
             q = holding_qualities.get(inst_id)
             match = next((r for r in q.reasons if r.code == code), None) if q else None
@@ -3986,6 +4011,15 @@ def returns_quality(
     counted = {ev.instrument_id for ev in ledger.events} - excluded_ids
     raw.extend(mismatch_reasons(ledger, reconcile_rows, pan=pan, only=counted))
     filtered = merge_reasons(reasons_for_figure(figure, raw))
+    if date_note:
+        # Merging drops details that differ, and the names of the shares would go with them.
+        others = dict.fromkeys(
+            _reason_text(r) for r in raw if r.code == PRICE_MISSING and r.detail != date_note
+        )
+        filtered = tuple(
+            replace(r, detail=" ".join([*others, date_note])) if r.code == PRICE_MISSING else r
+            for r in filtered
+        )
     state = _state_of(filtered, figure_known=figure_known, cap_unknown=figure_known)
     link_path = link_label = None
     if state != EXACT:

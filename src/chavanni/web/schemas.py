@@ -681,6 +681,11 @@ class ReturnsLeftOutDto(BaseModel):
     twr: bool = Field(description="Whether TWR leaves those instruments out too.")
 
 
+class SplitDateShareDto(BaseModel):
+    instrument_id: int
+    name: str
+
+
 class PluginCardBadgeDto(BaseModel):
     label: str
     tone: Literal["neutral", "info", "positive", "warning", "danger"]
@@ -978,7 +983,14 @@ class OverviewResponse(BaseModel):
     )
     twr_excluded_count: int = Field(
         default=0,
-        description="Instruments TWR leaves out: those with a sale or transfer out that has no known price or value, a holding with no price, a sale with no matching earlier purchase, or no usable value in the period because a split isn't recorded.",
+        description="Instruments TWR leaves out: those with a sale or transfer out that has no known price or value, a holding with no price, a sale with no matching earlier purchase, or no usable value in the period because a split isn't recorded or its recorded date needs checking.",
+    )
+    twr_split_date_shares: list[SplitDateShareDto] = Field(
+        default_factory=list,
+        description=(
+            "Shares this period's TWR leaves out because a split is recorded on a different day "
+            "from the one the price source lists, so no price is usable when money moved."
+        ),
     )
     returns_left_out: list[ReturnsLeftOutDto] = Field(
         default_factory=list, description="Why instruments are left out of XIRR and TWR, with counts."

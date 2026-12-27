@@ -1320,6 +1320,7 @@ def create_ext_read_service(
             old_price_ids=twr_res.old_price_ids,
             extra_fx_excluded_dates=twr_res.fx_missing_dates,
             extra_split_excluded_ids=twr_res.split_excluded_ids,
+            extra_split_date_ids=twr_res.split_date_ids,
         )
         combined_twr_excluded_count, combined_left_out_counts = merge_twr_period_exclusions(
             mcp_left_out,

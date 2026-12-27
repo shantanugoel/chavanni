@@ -64,6 +64,7 @@ from chavanni.core.ledger.quality import (
     provenance_dates,
     reasons_except,
     returns_quality,
+    split_date_left_out_note,
 )
 from chavanni.core.log_redaction import redact_text
 from chavanni.core.pans import pan_ids
@@ -188,6 +189,8 @@ class OverviewData:
     pending_bonus_note: str | None
     twr_excluded_count: int
     returns_left_out: list[tuple[str, str, int, bool]]
+    # (instrument id, name) of shares this period's TWR leaves out until a split date is checked.
+    twr_split_date_shares: list[tuple[int, str]]
     net_worth_quality: Any
     day_change_quality: Any
     invested_quality: Any
@@ -480,6 +483,7 @@ def compute_overview(
         old_price_ids=twr_res.old_price_ids,
         extra_fx_excluded_dates=twr_res.fx_missing_dates,
         extra_split_excluded_ids=twr_res.split_excluded_ids,
+        extra_split_date_ids=twr_res.split_date_ids,
     )
     provenance = provenance_dates(ledger, holdings_list, pan=pan or None)
 
@@ -651,6 +655,8 @@ def compute_overview(
                 f" {who} out {len(split_ids)} instrument{'s' if len(split_ids) != 1 else ''} "
                 "with a split that isn't recorded."
             )
+    if twr_res.split_date_ids:
+        lead += f" {split_date_left_out_note(ledger, twr_res.split_date_ids)}"
     if n_provident > 0:
         lead += (
             f" XIRR and TWR also leave out {n_provident} provident fund holding"
@@ -1039,6 +1045,10 @@ def compute_overview(
             " ".join(h.pending_bonus_note for h in holdings_list if h.pending_bonus_note) or None
         ),
         twr_excluded_count=combined_twr_excluded_count,
+        twr_split_date_shares=sorted(
+            ((i, redact_text(ledger.instruments[i].name)) for i in twr_res.split_date_ids),
+            key=lambda share: share[1],
+        ),
         returns_left_out=[
             (code, RETURN_LEFT_OUT_LABELS[code], n, code in TWR_LEFT_OUT_REASONS)
             for code, n in combined_left_out_counts

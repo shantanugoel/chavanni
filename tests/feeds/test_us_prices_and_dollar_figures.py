@@ -49,6 +49,7 @@ from chavanni.core.ledger.engine import (
 )
 from chavanni.core.ledger.quality import (
     COST_UNKNOWN,
+    FX_RATE_MISSING,
     PRICE_MISSING,
     PRICE_STALE,
     UNRECORDED_US_SPLIT,
@@ -2033,35 +2034,264 @@ def test_split_dates_saved_without_ratios_are_not_claimed_to_match(tmp_path: Pat
     conn.close()
 
 
-def test_twr_is_unknown_when_a_cash_flow_falls_where_a_price_is_unsafe(tmp_path: Path) -> None:
+def test_twr_leaves_out_a_share_with_no_usable_price_on_a_day_money_moved(tmp_path: Path) -> None:
     _cfg, conn, inst_id = _split_env(tmp_path)
     _record_split(conn, inst_id, "2024-06-07")
     _sync_split(conn, inst_id)
-    with write_tx(conn):
-        conn.execute(
-            "INSERT INTO prices (instrument_id, as_of, source, price, currency) "
-            "VALUES (?, '2024-12-20', 'manual', '134.70', 'USD')",
-            (inst_id,),
-        )
+    _add_price(conn, inst_id, "2024-12-20", "134.70")
     start = date(2024, 1, 1)
     ledger = load_ledger(conn, as_of=_SPLIT_END)
     # Nothing was bought or sold in the unsafe days, so the two ends can be linked.
     paid = Decimal("5000") * Decimal("82.55")
-    assert twr_and_series(ledger, start, _SPLIT_END).twr_pct == (
-        (_VALUE_AFTER_SPLIT / paid - 1) * 100
-    ).quantize(Decimal("0.1"))
+    alone = twr_and_series(ledger, start, _SPLIT_END)
+    assert alone.twr_pct == ((_VALUE_AFTER_SPLIT / paid - 1) * 100).quantize(Decimal("0.1"))
+    assert alone.split_date_ids == frozenset()
 
     with write_tx(conn):
         _, other_id = _add_us_holding(
             conn, trades=[("BUY", "2024-07-15", "1", "200.00", "200.00")]
         )
-        conn.execute(
-            "INSERT INTO prices (instrument_id, as_of, source, price, currency) VALUES "
-            "(?, '2024-07-15', 'manual', '200', 'USD'), (?, '2024-12-20', 'manual', '200', 'USD')",
-            (other_id, other_id),
-        )
+    _add_price(conn, other_id, "2024-07-15", "200")
+    _add_price(conn, other_id, "2024-12-20", "230")
     ledger = load_ledger(conn, as_of=_SPLIT_END)
-    assert twr_and_series(ledger, start, _SPLIT_END).twr_pct is None
+    series = twr_and_series(ledger, start, _SPLIT_END)
+    # Only the other share is left: $200 to $230 with the dollar at 85, over less than a year.
+    assert (series.twr_pct, series.annualised) == (Decimal("15.0"), False)
+    assert (series.split_date_ids, series.split_excluded_ids) == ({inst_id}, frozenset())
+    # The amounts still chart both shares from the first purchase, with no return before the
+    # other share was bought.
+    first = series.points[0]
+    assert (first.as_of, first.portfolio_value, first.invested, first.twr_pct) == (
+        date(2024, 1, 16),
+        paid,
+        paid,
+        None,
+    )
+    assert series.points[-1].twr_pct == Decimal("15.0")
+    conn.close()
+
+
+def test_twr_stays_unknown_when_the_only_share_has_no_usable_price(tmp_path: Path) -> None:
+    on_split_day = ("BUY", "2024-06-07", "1", "120.90", "120.90")
+    _cfg, conn, inst_id = _split_env(tmp_path, [_BUY_BEFORE_SPLIT, on_split_day])
+    _record_split(conn, inst_id, "2024-06-07")
+    _sync_split(conn, inst_id)
+    _add_price(conn, inst_id, "2024-12-20", "134.70")
+    ledger = load_ledger(conn, as_of=_SPLIT_END)
+
+    series = twr_and_series(ledger, _YEAR_START, _SPLIT_END)
+    assert (series.twr_pct, series.split_date_ids) == (None, {inst_id})
+    assert series.points
+    assert {p.twr_pct for p in series.points} == {None}
+    # A period that is only the one unsafe day names it too.
+    one_day = twr_and_series(ledger, date(2024, 6, 7), date(2024, 6, 7))
+    assert (one_day.twr_pct, one_day.split_date_ids) == (None, {inst_id})
+    conn.close()
+
+
+_SPLIT_SOLD = ("SELL", "2024-09-16", "100", "120.00", "12000.00")
+_DATE_NOTE = "A split date needs checking, so TWR leaves out "
+
+
+def _add_monthly_fund(conn, *, pan: str = PAN_A) -> int:
+    """₹1,000 into a fund at ₹10 on the 7th of January to November, worth ₹12 on 20 December."""
+    with write_tx(conn):
+        acc_id = conn.execute(
+            "INSERT INTO accounts (kind, institution, external_id, owner_pan, status, created_at) "
+            "VALUES ('mf_folio', 'Fund house', 'F-1', ?, 'active', '2026-01-01')",
+            (pan,),
+        ).lastrowid
+        fund_id = conn.execute(
+            "INSERT INTO instruments (kind, isin, name, currency, metadata) "
+            "VALUES ('mutual_fund', 'INF000000001', 'Monthly Fund', 'INR', '{}')"
+        ).lastrowid
+        for month in range(1, 12):
+            day = f"2024-{month:02d}-07"
+            conn.execute(
+                "INSERT INTO ledger_events (event_type, account_id, instrument_id, trade_date, "
+                "settle_date, quantity, price, amount, fees, currency, source_kind, dedup_key, "
+                "occurrence_index, detail, created_at) VALUES ('BUY', ?, ?, ?, ?, '100', '10', "
+                "'1000', '0', 'INR', 'manual', ?, 0, '{}', '2026-01-01')",
+                (acc_id, fund_id, day, day, f"sip-{month}"),
+            )
+        conn.execute(
+            "INSERT INTO prices (instrument_id, as_of, source, price, currency) "
+            "VALUES (?, '2024-12-20', 'manual', '12', 'INR')",
+            (fund_id,),
+        )
+    return fund_id
+
+
+def _overview(conn, cfg, *, pan: str | None = None, bucket: str = "all"):
+    ledger = load_ledger(conn, as_of=_SPLIT_END)
+    return compute_overview(
+        ledger, conn, cfg, pan=pan, bucket=bucket, period="ALL", today=_SPLIT_END
+    )
+
+
+@pytest.mark.parametrize("sold", [True, False], ids=["sold", "priced-by-hand"])
+def test_twr_beside_a_monthly_plan_leaves_out_and_names_a_share_with_a_misdated_split(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, sold: bool
+) -> None:
+    monkeypatch.setattr(clock, "now_utc", lambda: datetime(2024, 12, 20, 6, tzinfo=UTC))
+    cfg, conn, inst_id = _split_env(
+        tmp_path, [_BUY_BEFORE_SPLIT, _SPLIT_SOLD] if sold else [_BUY_BEFORE_SPLIT]
+    )
+    _record_split(conn, inst_id, "2024-06-07")
+    _sync_split(conn, inst_id)
+    if not sold:
+        _add_price(conn, inst_id, "2024-12-20", "134.70")
+    _add_monthly_fund(conn)
+
+    overview = _overview(conn, cfg)
+
+    # The fund alone: ₹10 until the last day, ₹12 then, over less than a year.
+    assert (overview.twr_pct, overview.twr_annualised) == ("20.0", False)
+    assert (overview.twr_excluded_count, overview.twr_split_date_shares) == (
+        1,
+        [(inst_id, "NVIDIA Corp")],
+    )
+    assert (PRICE_MISSING, "a holding has no known price", 1, True) in overview.returns_left_out
+    assert f"{_DATE_NOTE}NVIDIA Corp." in overview.lead_sentence
+    assert "isn't recorded" not in overview.lead_sentence
+    reason = next(r for r in overview.twr_quality.reasons if r.code == PRICE_MISSING)
+    assert (reason.count, reason.detail) == (1, f"{_DATE_NOTE}NVIDIA Corp.")
+    assert (overview.twr_quality.link_path, overview.twr_quality.link_label) == (
+        f"/holdings?instrument={inst_id}",
+        "Check split date",
+    )
+    assert UNRECORDED_US_SPLIT not in {r.code for r in overview.twr_quality.reasons}
+
+    # The chart keeps the share's own days, and its value on them: 10 shares at $500 and 82.55.
+    chart = {p.as_of: p for p in overview.twr_series}
+    assert chart["2024-01-16"].portfolio_value == "413750.00"
+    assert ("2024-09-16" in chart) is sold
+
+    rest = _client(cfg, conn).get("/api/overview").json()
+    assert rest["twr_split_date_shares"] == [{"instrument_id": inst_id, "name": "NVIDIA Corp"}]
+    assert f"{_DATE_NOTE}NVIDIA Corp." in rest["twr_quality"]["note"]
+    svc = create_ext_read_service(lambda: cfg, lambda: TokenScope(allowed_pan_ids=None))
+    mcp = svc.get_overview(as_of=_SPLIT_END.isoformat())
+    assert (mcp["twr_pct"], mcp["twr_excluded_count"]) == ("20.0", 1)
+    assert f"{_DATE_NOTE}NVIDIA Corp." in mcp["twr_quality"]["note"]
+    assert mcp["returns_left_out"] == rest["returns_left_out"]
+    conn.close()
+
+
+def test_twr_names_every_share_left_out_for_its_split_date(tmp_path: Path) -> None:
+    cfg, conn, inst_id = _split_env(tmp_path, [_BUY_BEFORE_SPLIT, _SPLIT_SOLD])
+    with write_tx(conn):
+        _, second_id = _add_us_holding(
+            conn,
+            ticker="AMD",
+            isin="US0079031078",
+            name="AMD Inc",
+            trades=[_BUY_BEFORE_SPLIT, _SPLIT_SOLD],
+        )
+    for share_id in (inst_id, second_id):
+        _record_split(conn, share_id, "2024-06-07")
+        _sync_split(conn, share_id)
+    _add_monthly_fund(conn)
+
+    overview = _overview(conn, cfg)
+    assert (overview.twr_pct, overview.twr_excluded_count) == ("20.0", 2)
+    assert overview.twr_split_date_shares == [(second_id, "AMD Inc"), (inst_id, "NVIDIA Corp")]
+    reason = next(r for r in overview.twr_quality.reasons if r.code == PRICE_MISSING)
+    assert (reason.count, reason.detail) == (2, f"{_DATE_NOTE}AMD Inc, NVIDIA Corp.")
+
+    # A share with no price at all has its own instruction; the names must not be lost to it.
+    unpriced_id = _add_company(conn, "Unpriced")
+    with write_tx(conn):
+        conn.execute(
+            "INSERT INTO ledger_events (event_type, account_id, instrument_id, trade_date, "
+            "settle_date, quantity, price, amount, fees, currency, source_kind, dedup_key, "
+            "occurrence_index, detail, created_at) SELECT 'OPENING_LOT', account_id, ?, "
+            "'2024-01-16', '2024-01-16', '1', '0', '0', '0', 'USD', 'manual', 'unpriced-1', 0, "
+            "'{}', '2026-01-01' FROM ledger_events WHERE instrument_id = ? LIMIT 1",
+            (unpriced_id, inst_id),
+        )
+    overview = _overview(conn, cfg)
+    reason = next(r for r in overview.twr_quality.reasons if r.code == PRICE_MISSING)
+    assert reason.count == 3
+    assert reason.detail.startswith("No price stored.")
+    assert reason.detail.endswith(f"{_DATE_NOTE}AMD Inc, NVIDIA Corp.")
+    conn.close()
+
+
+def test_twr_leaves_out_a_misdated_split_share_and_one_missing_a_rate(tmp_path: Path) -> None:
+    cfg, conn, inst_id = _split_env(tmp_path, [_BUY_BEFORE_SPLIT, _SPLIT_SOLD])
+    _record_split(conn, inst_id, "2024-06-07")
+    _sync_split(conn, inst_id)
+    _add_monthly_fund(conn)
+    euro_id = _add_company(conn, "Euro")
+    with write_tx(conn):
+        conn.execute("UPDATE instruments SET currency = 'EUR' WHERE id = ?", (euro_id,))
+        conn.execute(
+            "INSERT INTO ledger_events (event_type, account_id, instrument_id, trade_date, "
+            "settle_date, quantity, price, amount, fees, currency, source_kind, dedup_key, "
+            "occurrence_index, detail, created_at) SELECT 'BUY', account_id, ?, '2024-03-07', "
+            "'2024-03-07', '1', '100', '100', '0', 'EUR', 'manual', 'euro-1', 0, '{}', "
+            "'2026-01-01' FROM ledger_events WHERE instrument_id = ? LIMIT 1",
+            (euro_id, inst_id),
+        )
+
+    overview = _overview(conn, cfg)
+
+    assert (overview.twr_pct, overview.twr_excluded_count) == ("20.0", 2)
+    assert overview.twr_split_date_shares == [(inst_id, "NVIDIA Corp")]
+    counts = {code: n for code, _label, n, _twr in overview.returns_left_out}
+    assert counts[FX_RATE_MISSING] == 1
+    assert f"{_DATE_NOTE}NVIDIA Corp." in overview.twr_quality.note
+    conn.close()
+
+
+def test_a_share_left_out_of_both_returns_is_counted_once(tmp_path: Path) -> None:
+    # Its cost is unknown, which only XIRR leaves it out for.
+    no_cost = ("TRANSFER_IN", "2024-01-16", "10", "0", "0")
+    cfg, conn, inst_id = _split_env(tmp_path, [no_cost])
+    _record_split(conn, inst_id, "2024-06-07")
+    _sync_split(conn, inst_id)
+    _add_price(conn, inst_id, "2024-12-20", "134.70")
+    _add_monthly_fund(conn)
+
+    overview = _overview(conn, cfg)
+
+    assert (overview.twr_pct, overview.twr_excluded_count) == ("20.0", 1)
+    counts = {code: n for code, _label, n, _twr in overview.returns_left_out}
+    assert (counts[COST_UNKNOWN], counts[PRICE_MISSING]) == (1, 1)
+    conn.close()
+
+
+def test_a_persons_or_buckets_twr_names_only_misdated_split_shares_in_it(
+    tmp_path: Path,
+) -> None:
+    cfg, conn, inst_id = _split_env(tmp_path, [_BUY_BEFORE_SPLIT, _SPLIT_SOLD])
+    _record_split(conn, inst_id, "2024-06-07")
+    _sync_split(conn, inst_id)
+    with write_tx(conn):
+        _, other_id = _add_us_holding(
+            conn, trades=[("BUY", "2024-06-07", "1", "200.00", "200.00")]
+        )
+        conn.execute(
+            "INSERT INTO pans (pan, label, is_primary, created_at) "
+            "VALUES (?, 'Two', 0, '2026-01-01')",
+            (PAN_B,),
+        )
+    _add_price(conn, other_id, "2024-12-20", "230")
+    _add_monthly_fund(conn, pan=PAN_B)
+
+    for scope in ({"pan": PAN_A}, {"bucket": "stocks"}):
+        mine = _overview(conn, cfg, **scope)
+        # The other share alone: $200 to $230 with the dollar at 85.
+        assert (mine.twr_pct, mine.twr_split_date_shares) == (
+            "15.0",
+            [(inst_id, "NVIDIA Corp")],
+        ), scope
+        assert f"{_DATE_NOTE}NVIDIA Corp." in mine.twr_quality.note, scope
+    for scope in ({"pan": PAN_B}, {"bucket": "mutual_funds"}):
+        other = _overview(conn, cfg, **scope)
+        assert (other.twr_pct, other.twr_split_date_shares) == ("20.0", []), scope
+        assert _DATE_NOTE not in other.lead_sentence + other.twr_quality.note, scope
     conn.close()
 
 
@@ -2383,6 +2613,39 @@ def test_twr_leaves_out_the_demerged_company_with_its_split_parent(tmp_path: Pat
 
     # Only the flat share is left: the dollar from 82.55 to 85.
     assert (series.twr_pct, series.split_excluded_ids) == (Decimal("3.0"), {inst_id, spun_id})
+    conn.close()
+
+
+def test_twr_leaves_out_the_demerged_company_with_its_misdated_split_parent(
+    tmp_path: Path,
+) -> None:
+    # Sold before the demerged company is: a purchase in the unsafe days needs its value.
+    cfg, conn, inst_id = _split_env(tmp_path, [_BUY_BEFORE_SPLIT, _SPLIT_SOLD])
+    spun_id = _add_company(conn, "Spun")
+    for price_day in ("2024-03-15", "2024-12-20"):
+        _add_price(conn, spun_id, price_day, "400")
+    create_action(
+        conn,
+        parse_draft(
+            instrument_id=inst_id,
+            action_kind="DEMERGER",
+            ex_date="2024-03-15",
+            ratio_num="1",
+            ratio_den="1",
+            retained_cost_pct="80",
+            new_cost_pct="20",
+            new_instrument_id=spun_id,
+        ),
+    )
+    _record_split(conn, inst_id, "2024-06-07")
+    _sync_split(conn, inst_id)
+    _add_monthly_fund(conn)
+
+    overview = _overview(conn, cfg)
+
+    assert (overview.twr_pct, overview.twr_excluded_count) == ("20.0", 2)
+    assert overview.twr_split_date_shares == [(inst_id, "NVIDIA Corp"), (spun_id, "Spun")]
+    assert f"{_DATE_NOTE}NVIDIA Corp, Spun." in overview.twr_quality.note
     conn.close()
 
 

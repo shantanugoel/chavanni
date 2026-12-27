@@ -10,6 +10,7 @@ Notable, user-readable changes for each Chavanni release, newest first. Each ver
 - **Missed splits:** after you import a share sale with no matching purchase, Chavanni looks through NSE's files for a split that changed the share's ISIN and puts it in your **Inbox** to approve. It stops looking if you turn off corporate-action sync (#464).
 
 ### Fixed
+- **US shares with a split recorded a few days off:** TWR now leaves out just that share and names it, instead of showing `—` for the whole portfolio when money moved between the two dates (#463).
 - **Holdings total weight:** when you search or filter, the total row now shows how much of the total value those holdings make up, instead of always 100% for a search or `—` for a filter.
 - **E*TRADE reversals and skipped rows:** a day whose Cash Transactions rows take back a dividend or return tax is now left out with a warning to enter it by hand, instead of being added wrong, and a skipped RSU vest or cover sale is no longer counted as a holding change or a duplicate (#451).
 - **Missing exchange rates:** a holding with a saved price but no exchange rate is no longer reported as having no price, rows waiting only on a rate link to it instead of **Enter cost** (only for currencies whose rate you can enter), and quality notes give one instruction instead of two (#450).

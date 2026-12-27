@@ -8719,10 +8719,15 @@ export interface components {
             xirr_excluded_count: number;
             /**
              * Twr Excluded Count
-             * @description Instruments TWR leaves out: those with a sale or transfer out that has no known price or value, a holding with no price, a sale with no matching earlier purchase, or no usable value in the period because a split isn't recorded.
+             * @description Instruments TWR leaves out: those with a sale or transfer out that has no known price or value, a holding with no price, a sale with no matching earlier purchase, or no usable value in the period because a split isn't recorded or its recorded date needs checking.
              * @default 0
              */
             twr_excluded_count: number;
+            /**
+             * Twr Split Date Shares
+             * @description Shares this period's TWR leaves out because a split is recorded on a different day from the one the price source lists, so no price is usable when money moved.
+             */
+            twr_split_date_shares?: components["schemas"]["SplitDateShareDto"][];
             /**
              * Returns Left Out
              * @description Why instruments are left out of XIRR and TWR, with counts.
@@ -11076,6 +11081,13 @@ export interface components {
             assumptions?: string[];
             /** Rule Evidence */
             rule_evidence?: string | null;
+        };
+        /** SplitDateShareDto */
+        SplitDateShareDto: {
+            /** Instrument Id */
+            instrument_id: number;
+            /** Name */
+            name: string;
         };
         /** SupportedFormatDto */
         SupportedFormatDto: {

@@ -20,6 +20,7 @@ export const OverviewHero: React.FC<{
   onSyncAll: () => void;
 }> = ({ data, privacy, syncing, sampleMode = false, onNavigate, onSyncAll }) => {
   const dayChangeDates = data.day_change_dates ?? [];
+  const splitDateShares = data.twr_split_date_shares ?? [];
   const benchmarkDiffPp =
     data.twr_pct !== null && data.benchmark_twr_pct !== null
       ? Number(data.twr_pct) - Number(data.benchmark_twr_pct)
@@ -194,6 +195,24 @@ export const OverviewHero: React.FC<{
               </span>
             )}
           </div>
+          {splitDateShares.length > 0 && (
+            <div className="text-sm text-warning leading-snug mt-1">
+              Split date needs checking, so TWR leaves out{" "}
+              {splitDateShares.map((share, i) => (
+                <React.Fragment key={share.instrument_id}>
+                  {i > 0 && ", "}
+                  <Button
+                    variant="link"
+                    size="sm"
+                    onClick={() => onNavigate("holdings", { instrumentId: share.instrument_id })}
+                  >
+                    {share.name}
+                  </Button>
+                </React.Fragment>
+              ))}
+              .
+            </div>
+          )}
         </div>
 
         <div className="py-3 min-[360px]:pl-3 sm:pl-5">
