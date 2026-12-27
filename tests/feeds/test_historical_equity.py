@@ -1115,6 +1115,31 @@ def test_a_close_before_a_split_the_answer_leaves_out_is_not_lowered(
     assert _by_split(world, iid) == [{D("200")}, {D("40")}, {D("20")}]
 
 
+@pytest.mark.parametrize("known", ["recorded", "listed before"])
+@pytest.mark.parametrize("apart", [2, 7])
+def test_a_split_the_answer_leaves_out_is_not_hidden_by_one_days_away(
+    world: World, known: str, apart: int
+) -> None:
+    next_split = EARLIER + timedelta(days=apart)
+    kept = {next_split: 2, SPLIT_DAY: 2}
+    both = _yahoo(date(2025, 1, 1), {date.max: 20.0}, {EARLIER: 5, **kept})
+    without = _yahoo(date(2025, 1, 1), {date.max: 20.0}, kept)
+    iid = _bought_before(world, cost="600", now="20")
+    _record(world, iid, "SPLIT", "2")
+    if known == "recorded":
+        _record(world, iid, "SPLIT", "5", EARLIER)
+        _record(world, iid, "SPLIT", "2", next_split)
+    _sync(world, both, only_gaps=True)
+    _correct(world, iid, "10")
+    _sync(world, without, only_gaps=True)
+    assert _closes(world, iid, until=EARLIER) == {D("400")}
+
+    _correct(world, iid, "2")
+    _asked_once(world, without)
+    assert _closes(world, iid, until=EARLIER) == {D("400")}
+    assert _closes(world, iid, next_split, SPLIT_DAY) == {D("40")}
+
+
 def test_a_split_recorded_a_few_days_off_yahoos_date_does_not_block(world: World) -> None:
     iid = _bought_before(world, now="20")
     _record(world, iid, "SPLIT", "2")

@@ -672,6 +672,21 @@ def _would_fill_a_gap_too_high(
     return False
 
 
+def _left_out_splits(known: Collection[date], listed: Collection[date]) -> set[date]:
+    """The days in `known` without a listed split of their own, on that day or a few days off."""
+    pairs = sorted(
+        (abs((day - other).days), day, other)
+        for day in known
+        for other in listed
+        if abs((day - other).days) <= SPLIT_DATE_SLACK_DAYS
+    )
+    matched: dict[date, date] = {}
+    for _apart, day, other in pairs:
+        if day not in matched and other not in matched.values():
+            matched[day] = other
+    return set(known) - matched.keys()
+
+
 def _lowered_after_correction(
     pending: Mapping[date, Collection[float]],
     recorded: Mapping[date, float],
@@ -997,7 +1012,7 @@ def sync_historical_equity_prices(
                     recorded_splits,
                     splits,
                     {*recorded_splits, *retired, *splits, *listed_before},
-                    {d for d in {*recorded_splits, *listed_before} if not _near(d, splits)},
+                    _left_out_splits(recorded_splits, splits) | _left_out_splits(listed_before, splits),
                     {d: px for d, px in parsed if px > 0},
                     {d: px for d, px in yahoo.items() if d not in exchange and px > 0},
                     {d: px for d, px in {**closes, **yahoo, **exchange}.items() if px > 0},
