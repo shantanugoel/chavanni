@@ -61,7 +61,9 @@ def _ts(day: date) -> int:
     return int(datetime(day.year, day.month, day.day, 5, tzinfo=UTC).timestamp())
 
 
-def _yahoo(start: date, closes_until: dict[date, float], splits: Mapping[date, float]) -> httpx.Response:
+def _yahoo(
+    start: date, closes_until: Mapping[date, float | None], splits: Mapping[date, float]
+) -> httpx.Response:
     """Weekly closes, given as Yahoo does: per unit of today."""
     days, closes, day = [], [], start
     while day <= TODAY:
@@ -928,16 +930,7 @@ def test_a_share_first_traded_after_the_split_is_asked_about_once(
     _correct(world, iid, "2")
     if settled_before:
         _asked_once(world)
-    create_action(
-        world.conn,
-        parse_draft(
-            instrument_id=iid,
-            action_kind="ISIN_CHANGE",
-            ex_date="2025-09-01",
-            new_isin="INE000A01029",
-        ),
-    )
-    new = world.conn.execute("SELECT id FROM instruments WHERE isin = 'INE000A01029'").fetchone()[0]
+    new = _change_isin(world, iid, "2025-09-01")
     world.buy(world.acc_a, new, "2025-10-01", "5", "500")
 
     assert _sync(world, TWO_FOR_ONE, only_gaps=True)[1] == (1 if settled_before else 2)
@@ -983,7 +976,15 @@ def test_a_restored_export_checks_only_what_was_not_checked(
 
 
 @pytest.mark.parametrize(
-    "trouble", ["request fails", "lookups off", "split not listed", "consolidation missed"]
+    "trouble",
+    [
+        "request fails",
+        "lookups off",
+        "split not listed",
+        "consolidation missed",
+        "no bars before the split",
+        "no bars from the split on",
+    ],
 )
 def test_a_correction_is_checked_again_until_yahoo_answers_for_it(
     world: World, trouble: str
@@ -1006,6 +1007,15 @@ def test_a_correction_is_checked_again_until_yahoo_answers_for_it(
         elif trouble == "split not listed":
             unlisted = _yahoo(date(2025, 1, 1), {date.max: 100.0}, {})
             assert _sync(world, unlisted, only_gaps=True)[1] == 1
+        elif trouble.startswith("no bars"):
+            before = trouble == "no bars before the split"
+            closes = (None, 100.0) if before else (100.0, None)
+            holed = _yahoo(
+                date(2025, 1, 1),
+                {SPLIT_DAY - timedelta(days=1): closes[0], date.max: closes[1]},
+                {SPLIT_DAY: 2},
+            )
+            assert _sync(world, holed, only_gaps=True)[1] == 1
         else:
             assert _sync(world, TWO_FOR_ONE, only_gaps=True)[1] == 1
         assert _history(world, iid) == saved
@@ -1029,11 +1039,32 @@ def test_an_answer_that_does_not_fit_across_the_split_lowers_nothing(world: Worl
     assert _history(world, iid) == saved
 
 
-def test_lowering_leaves_exchange_closes_alone(world: World) -> None:
+def _change_isin(world: World, iid: int, ex_date: str) -> int:
+    """The share under its ISIN from `ex_date` on."""
+    create_action(
+        world.conn,
+        parse_draft(
+            instrument_id=iid,
+            action_kind="ISIN_CHANGE",
+            ex_date=ex_date,
+            new_isin="INE000A01029",
+        ),
+    )
+    return world.conn.execute(
+        "SELECT id FROM instruments WHERE isin = 'INE000A01029'"
+    ).fetchone()[0]
+
+
+@pytest.mark.parametrize("under", ["its own ISIN", "a linked share's ISIN"])
+def test_lowering_leaves_exchange_closes_alone(world: World, under: str) -> None:
     iid = _bought_before(world)
     _synced_with(world, iid, "10")
-    early = date(2025, 2, 5)
-    _price_file(world, early, "INE000A01011", "201")
+    isin = "INE000A01011"
+    if under == "a linked share's ISIN":
+        _change_isin(world, iid, "2025-03-03")
+        isin = "INE000A01029"
+    early = date(2025, 5, 7)
+    _price_file(world, early, isin, "201")
     exchange_sql = "SELECT as_of, price FROM prices WHERE source = 'nse_bhavcopy' ORDER BY as_of"
     exchange = [tuple(r) for r in world.conn.execute(exchange_sql)]
 
@@ -1043,3 +1074,146 @@ def test_lowering_leaves_exchange_closes_alone(world: World) -> None:
     history = _history(world, iid)
     assert history.pop(early) == D("1000")  # never read, as the exchange's close wins
     assert {px for day, px in history.items() if day < SPLIT_DAY} == {D("200")}
+
+
+# 200 a share before a 5:1 split in March, 40 before a 2:1 split in June, 20 after it.
+MARCH_AND_JUNE = _yahoo(date(2025, 1, 1), {date.max: 20.0}, {EARLIER: 5, SPLIT_DAY: 2})
+JUNE_ONLY = _yahoo(date(2025, 1, 1), {date.max: 20.0}, {SPLIT_DAY: 2})
+
+
+def _by_split(world: World, iid: int, first: date = EARLIER, second: date = SPLIT_DAY) -> list[set[D]]:
+    spans = [(date.min, first), (first, second), (second, date.max)]
+    return [_closes(world, iid, *span) for span in spans]
+
+
+@pytest.mark.parametrize("known", ["recorded", "listed before", "listed under a linked ISIN"])
+def test_a_close_before_a_split_the_answer_leaves_out_is_not_lowered(
+    world: World, known: str
+) -> None:
+    # A low cost, so that no trade price of its own speaks against a lower close.
+    iid = _bought_before(world, cost="300", now="20")
+    _record(world, iid, "SPLIT", "2")
+    if known == "recorded":
+        _record(world, iid, "SPLIT", "5", EARLIER)
+    _sync(world, MARCH_AND_JUNE, only_gaps=True)
+    if known == "listed under a linked ISIN":
+        new = _change_isin(world, iid, "2025-09-01")
+        with write_tx(world.conn):
+            world.conn.execute(
+                "UPDATE instruments SET metadata = json_remove(metadata, "
+                "'$.yahoo_listed_splits.\"2025-03-03\"') WHERE id = ?",
+                (iid,),
+            )
+        listed = world.conn.execute("SELECT metadata FROM instruments WHERE id = ?", (new,))
+        assert "2025-03-03" in listed.fetchone()[0]
+    _correct(world, iid, "10")
+    _sync(world, JUNE_ONLY, only_gaps=True)
+    assert _by_split(world, iid) == [{D("200")}, {D("200")}, {D("20")}]
+
+    _correct(world, iid, "2")
+    _asked_once(world, JUNE_ONLY)
+    assert _by_split(world, iid) == [{D("200")}, {D("40")}, {D("20")}]
+
+
+def test_a_split_recorded_a_few_days_off_yahoos_date_does_not_block(world: World) -> None:
+    iid = _bought_before(world, now="20")
+    _record(world, iid, "SPLIT", "2")
+    _record(world, iid, "SPLIT", "5", EARLIER + timedelta(days=1))
+    _sync(world, MARCH_AND_JUNE, only_gaps=True)
+    _correct(world, iid, "10")
+    _sync(world, MARCH_AND_JUNE, only_gaps=True)
+    assert _by_split(world, iid) == [{D("1000")}, {D("200")}, {D("20")}]
+
+    _correct(world, iid, "2")
+    _asked_once(world, MARCH_AND_JUNE)
+    assert _by_split(world, iid) == [{D("200")}, {D("40")}, {D("20")}]
+
+
+def test_a_recorded_split_yahoo_does_not_list_blocks_the_closes_before_it(world: World) -> None:
+    iid = _bought_before(world)
+    _synced_with(world, iid, "10")
+    _record(world, iid, "BONUS", "1", EARLIER)
+    _correct(world, iid, "2")
+    _asked_once(world)
+    assert _by_split(world, iid) == [{D("1000")}, {D("200")}, {D("100")}]
+
+
+def test_a_correction_waits_for_a_later_split_the_answer_leaves_out(world: World) -> None:
+    later = date(2026, 6, 15)
+    both = _yahoo(date(2025, 1, 1), {date.max: 20.0}, {SPLIT_DAY: 2, later: 5})
+    iid = _bought_before(world, now="20")
+    _synced_with(world, iid, "10", answer=both)
+    assert _by_split(world, iid, SPLIT_DAY, later) == [{D("1000")}, {D("100")}, {D("20")}]
+
+    _correct(world, iid, "2")
+    saved = _history(world, iid)
+    for _ in range(2):
+        assert _sync(world, JUNE_ONLY, only_gaps=True)[1] == 1
+        assert _history(world, iid) == saved
+    _asked_once(world, both)
+    assert _by_split(world, iid, SPLIT_DAY, later) == [{D("200")}, {D("100")}, {D("20")}]
+
+
+@pytest.mark.parametrize(
+    "listed", [["2025-06-16"], "2025-06-16", {"not-a-date": "2"}, 7], ids=str
+)
+def test_a_damaged_list_of_splits_does_not_stop_the_sync(world: World, listed: object) -> None:
+    iid = _bought_before(world)
+    _synced_with(world, iid, "10")
+    _correct(world, iid, "2")
+    with write_tx(world.conn):
+        world.conn.execute(
+            "UPDATE instruments SET metadata = json_set(metadata, '$.yahoo_listed_splits', json(?))",
+            (json.dumps(listed),),
+        )
+    _asked_once(world)
+    assert _closes(world, iid, until=SPLIT_DAY) == {D("200")}
+
+
+def test_a_day_whose_own_ratio_differs_is_left_alone(world: World) -> None:
+    iid = _bought_before(world)
+    _synced_with(world, iid, "10")
+    _correct(world, iid, "2")
+    until = date(2025, 2, 28)
+    # Yahoo now gives the oldest closes a fifth lower: not what the mistake explains.
+    other = _yahoo(date(2025, 1, 1), {until: 80.0, date.max: 100.0}, {SPLIT_DAY: 2})
+    _asked_once(world, other)
+    assert _closes(world, iid, until=until) == {D("1000")}
+    assert _closes(world, iid, since=until, until=SPLIT_DAY) == {D("200")}
+
+
+def test_nothing_is_lowered_when_the_jump_across_the_split_is_another_size(world: World) -> None:
+    iid = _bought_before(world)
+    _synced_with(world, iid, "10")
+    _correct(world, iid, "2")
+    saved = _history(world, iid)
+    # Yahoo now gives the closes from the split on a tenth lower.
+    moved = _yahoo(date(2025, 1, 1), {SPLIT_DAY - timedelta(days=1): 100.0, date.max: 90.0}, {SPLIT_DAY: 2})
+    _asked_once(world, moved)
+    assert _history(world, iid) == saved
+
+
+@pytest.mark.parametrize("side", ["before", "after"])
+def test_nothing_is_lowered_without_closes_near_the_split(world: World, side: str) -> None:
+    iid = _bought_before(world)
+    _synced_with(world, iid, "10")
+    _correct(world, iid, "2")
+    saved = _history(world, iid)
+    hole = (SPLIT_DAY - timedelta(days=30), SPLIT_DAY - timedelta(days=1))
+    if side == "after":
+        hole = (SPLIT_DAY - timedelta(days=1), SPLIT_DAY + timedelta(days=30))
+    holed = _yahoo(date(2025, 1, 1), {hole[0]: 100.0, hole[1]: None, date.max: 100.0}, {SPLIT_DAY: 2})
+    _asked_once(world, holed)
+    assert _history(world, iid) == saved
+
+
+def test_a_removed_split_just_before_keeps_the_closes(world: World) -> None:
+    iid = _bought_before(world)
+    _synced_with(world, iid, "10")
+    near = SPLIT_DAY - timedelta(days=4)
+    _record(world, iid, "SPLIT", "3", near)
+    delete_action(world.conn, _action_id(world, ex_date=near))
+    _correct(world, iid, "2")
+    saved = _history(world, iid)
+    _asked_once(world)
+    assert _history(world, iid) == saved

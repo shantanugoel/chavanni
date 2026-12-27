@@ -444,6 +444,23 @@ def _metadata(raw: object) -> dict:
     return meta if isinstance(meta, dict) else {}
 
 
+def _listed_days(meta: Mapping[str, object]) -> set[date]:
+    """The split days Yahoo listed before, leaving out what isn't a date."""
+    listed = meta.get(YAHOO_LISTED_SPLITS_KEY)
+    days: set[date] = set()
+    for text in listed if isinstance(listed, dict) else ():
+        try:
+            days.add(date.fromisoformat(text))
+        except ValueError:
+            continue
+    return days
+
+
+def _near(day: date, dates: Collection[date]) -> bool:
+    """Whether one of `dates` can be Yahoo's or the ledger's date for a split on `day`."""
+    return any(abs((day - d).days) <= SPLIT_DATE_SLACK_DAYS for d in dates)
+
+
 def _checked_corrections(meta: Mapping[str, object], instrument_id: int) -> set[int]:
     checked = meta.get(CHECKED_CORRECTIONS_KEY)
     if not isinstance(checked, dict) or checked.get("instrument_id") != instrument_id:
@@ -618,11 +635,8 @@ def _would_fill_a_gap_too_high(
     too low because of any split or bonus that wasn't known when they were saved.
     """
 
-    def near(day: date, dates: Collection[date]) -> bool:
-        return any(abs((day - d).days) <= SPLIT_DATE_SLACK_DAYS for d in dates)
-
     for ex, factor in recorded_splits.items():
-        if factor < 1 and ex <= today and not near(ex, splits):
+        if factor < 1 and ex <= today and not _near(ex, splits):
             before = next((px for day, px in reversed(parsed) if day < ex), None)
             after = next((px for day, px in parsed if day >= ex), None)
             if before is None or after is None:
@@ -633,7 +647,7 @@ def _would_fill_a_gap_too_high(
                 (
                     (px, exchange[d])
                     for d, px in reversed(parsed)
-                    if d < ex and d in exchange and not near(d, splits)
+                    if d < ex and d in exchange and not _near(d, splits)
                 ),
                 (before, after * Decimal(str(factor))),
             )
@@ -645,7 +659,7 @@ def _would_fill_a_gap_too_high(
     # which Yahoo can count on the wrong side of it.
     known = {*splits, *recorded_splits}
     raising = sorted(ex for ex in known if ex <= today and recorded_splits.get(ex, 2) > 1)
-    compared = [(d, px) for d, px in parsed if not near(d, known)]
+    compared = [(d, px) for d, px in parsed if not _near(d, known)]
     for start, end in pairwise([date.min, *raising, date.max]):
         for saved, can_be_low in ((yahoo, end != date.max), (exchange, False)):
             rises = [
@@ -663,6 +677,7 @@ def _lowered_after_correction(
     recorded: Mapping[date, float],
     listed: Mapping[date, float],
     split_days: Collection[date],
+    missing: Collection[date],
     parsed: Mapping[date, Decimal],
     yahoo: Mapping[date, Decimal],
     saved: Mapping[date, Decimal],
@@ -672,7 +687,9 @@ def _lowered_after_correction(
 
     `pending` has, per split day, its units factors before it was edited or removed; `recorded` the
     factors now and `listed` those of this answer, whose closes are `parsed` (from `since` on).
-    `yahoo` has this share's saved closes on days without an exchange's, `saved` any saved close.
+    `missing` has the splits recorded now or listed before that this answer leaves out: its closes
+    before one are too low by that split, so none before one is changed. `yahoo` has this share's
+    saved closes on days without an exchange's, `saved` any saved close.
     Also returns the days of `pending` to check again later.
 
     A close only goes down, and only by exactly what the retired factors explain: closes asked for
@@ -680,6 +697,7 @@ def _lowered_after_correction(
     """
     contributing: dict[date, Decimal] = {}  # split day -> how much too high it made earlier closes
     waiting: set[date] = set()
+    newest_missing = max(missing, default=date.min)
 
     def too_high(day: date) -> Decimal:
         return math.prod((f for ex, f in contributing.items() if ex > day), start=Decimal(1))
@@ -697,7 +715,10 @@ def _lowered_after_correction(
         if not versions or not ours:
             continue
         asked_for = {d for d in ours if d >= since}
-        if asked_for and not asked_for & parsed.keys():
+        # An answer without the saved bars on one side of the day settles nothing.
+        if (asked_for and not asked_for & parsed.keys()) or (
+            any(d >= ex for d in saved) and not any(d >= ex for d in parsed)
+        ):
             waiting.add(ex)
             continue
         before = max((d for d in compared if d < ex), default=None)
@@ -715,6 +736,17 @@ def _lowered_after_correction(
             if any(about(jump, e, *prices) for v in versions for e in (v, v / now)):
                 waiting.add(ex)
             continue
+        factor = Decimal(str(listed[ex]))
+        matches = [
+            e
+            for v in versions
+            if (e := max(factor, v) / max(factor, now)) > 1 and about(jump, e, *prices)
+        ]
+        if newest_missing > ex:
+            # No close before `ex` can be judged until an answer has that later split again.
+            if matches:
+                waiting.add(ex)
+            continue
         if after is None or max((ex - before).days, (after - ex).days) > HISTORY_GAP_DAYS:
             continue
         if any(before < d < ex or ex < d <= after for d in split_days):
@@ -723,22 +755,17 @@ def _lowered_after_correction(
         later = too_high(after)
         if after in yahoo and later > 1 and about(from_ex / parsed[after], later, from_ex, parsed[after]):
             from_ex = parsed[after]
-        factor = Decimal(str(listed[ex]))
         # An answer that misses another split doesn't fit across this one.
         if parsed[before] * Decimal("1.2") < from_ex * max(factor, now):
             continue
-        matches = [
-            e
-            for v in versions
-            if (e := max(factor, v) / max(factor, now)) > 1 and about(jump, e, *prices)
-        ]
         if matches:
             contributing[ex] = min(matches, key=lambda e: abs(jump - e))
 
     lowered = {
         day: parsed[day]
         for day, close in yahoo.items()
-        if day in parsed
+        if day >= newest_missing
+        and day in parsed
         and parsed[day] < close
         and (factor := too_high(day)) > 1
         and about(close / parsed[day], factor, close, parsed[day])
@@ -955,12 +982,22 @@ def sync_historical_equity_prices(
             lowered: dict[date, Decimal] = {}
             waiting: set[date] = set()
             if pending:
-                listed_before = meta.get(YAHOO_LISTED_SPLITS_KEY) or {}
+                # What Yahoo listed before, under any of the share's ISINs.
+                listed_before = {
+                    day
+                    for (raw,) in conn.execute(
+                        "SELECT metadata FROM instruments "
+                        f"WHERE id IN ({','.join('?' for _ in group)})",
+                        group,
+                    )
+                    for day in _listed_days(_metadata(raw))
+                }
                 lowered, waiting = _lowered_after_correction(
                     pending,
                     recorded_splits,
                     splits,
-                    {*recorded_splits, *retired, *splits, *map(date.fromisoformat, listed_before)},
+                    {*recorded_splits, *retired, *splits, *listed_before},
+                    {d for d in {*recorded_splits, *listed_before} if not _near(d, splits)},
                     {d: px for d, px in parsed if px > 0},
                     {d: px for d, px in yahoo.items() if d not in exchange and px > 0},
                     {d: px for d, px in {**closes, **yahoo, **exchange}.items() if px > 0},
