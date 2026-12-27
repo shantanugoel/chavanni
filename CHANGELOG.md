@@ -52,7 +52,7 @@ Notable, user-readable changes for each Chavanni release, newest first. Each ver
 - **Linux:** the sign-in page opens in your default web browser, not in the app set for `.html` files, by [jains99](https://github.com/jains99) (#352).
 - **On phones,** Summary, Asset allocation and Look-through no longer cut off the figures you opened them for, a list's search box fills the width, and a row of tabs fades at the edge that has more. By [Vijay Singh](https://github.com/vijayksingh) (#398).
 
-Other contributors: [AjanRaj](https://github.com/ajanraj) (#388, #415), [Tejesh](https://github.com/tejavision) (#400)
+Other contributors: [AjanRaj](https://github.com/ajanraj) (#388, #415), [Tejesh](https://github.com/tejavision) (#400), [Himanshu Garg](https://github.com/himanshugarg574) (#351)
 
 ## [0.6.0] - 2026-12-25
 
