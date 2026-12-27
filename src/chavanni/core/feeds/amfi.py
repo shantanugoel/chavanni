@@ -34,6 +34,7 @@ class AmfiRow:
     sub_category: str | None
     plan_type: str | None  # None when neither the Plan column nor the name says
     option_type: str
+    listed_plan: str | None  # from the Plan column only, never read from the name
 
 
 def _infer_plan_option(name: str) -> tuple[str | None, str]:
@@ -206,6 +207,7 @@ def parse_nav_all(
                 sub_category=cur_sub_category,
                 plan_type=plan_type,
                 option_type=option_type,
+                listed_plan=plan_type if len(parts) >= 8 else None,
             )
         )
     return rows
@@ -259,12 +261,15 @@ def sync_amfi_nav(
         existing_by_isin[code].append(int(r["id"]))
         existing_meta[int(r["id"])] = r["metadata"]
     existing_by_amfi: dict[str, list[int]] = defaultdict(list)
+    without_isin: set[int] = set()
     for r in conn.execute(
-        "SELECT id, amfi_code FROM instruments "
+        "SELECT id, amfi_code, isin FROM instruments "
         "WHERE amfi_code IS NOT NULL"
     ):
         if r["amfi_code"]:
             existing_by_amfi[r["amfi_code"]].append(int(r["id"]))
+            if not r["isin"]:
+                without_isin.add(int(r["id"]))
 
     prices_upserted = 0
     schemes_upserted = 0
@@ -345,6 +350,7 @@ def sync_amfi_nav(
                 for iid in matched_ids:
                     existing_meta[iid] = _with_amfi_name(None, r.scheme_name)
                 schemes_upserted += 1
+                matched_by_isin = True  # the fund just added has this row's ISIN
 
             for iid in matched_ids:
                 scheme_clean = (r.scheme_name or "").strip()
@@ -401,6 +407,17 @@ def sync_amfi_nav(
                         "UPDATE instruments SET plan_type = ? "
                         "WHERE id = ? AND kind = 'mutual_fund' AND name NOT LIKE '%direct%'",
                         (r.plan_type, iid),
+                    )
+                # What AMFI itself says, kept apart from the saved plan, which may be a guess, and with
+                # the ISIN it was read for, because a later statement can give the fund another one.
+                if matched_by_isin or iid in without_isin:
+                    conn.execute(
+                        "UPDATE instruments SET metadata = json_patch("
+                        "json_remove(COALESCE(NULLIF(trim(metadata), ''), '{}'), '$.amfi_plan'), "
+                        "CASE WHEN ?1 IS NULL THEN '{}' "
+                        "ELSE json_object('amfi_plan', json_object('isin', isin, 'plan', ?1)) END) "
+                        "WHERE id = ?2",
+                        (r.listed_plan, iid),
                     )
                 if scheme_clean:
                     existing_meta[iid] = _with_amfi_name(existing_meta.get(iid), scheme_clean)

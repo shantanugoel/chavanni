@@ -199,43 +199,44 @@ def compute_risk_notes(
             )
         )
 
-    # 2. Regular plan drag (VRO-style alert)
-    if lt.regular_plan_value > ZERO:
+    # 2. Regular plan alert
+    regular_rows = sorted(
+        (p for p in lt.plan_audit if p.plan_type == "regular"),
+        key=lambda p: p.instrument_id,
+    )
+    if regular_rows:
         # Key: count + digest of each regular plan holding's instrument id and units held (4 dp),
-        # with no value or drag so a NAV/price move keeps a dismissed alert hidden. Buying more or
+        # with no value so a NAV/price move keeps a dismissed alert hidden. Buying more or
         # adding a regular fund changes the key. Units come from the holding when plan_audit does
         # not carry them.
         units_by_inst = {h.instrument_id: h.units for h in h_list}
-        regular_rows = sorted(
-            (p for p in lt.plan_audit if p.plan_type == "regular"),
-            key=lambda p: p.instrument_id,
-        )
         plan_parts = []
         for p in regular_rows:
             units = getattr(p, "units", None)
             if units is None:
                 units = units_by_inst.get(p.instrument_id, ZERO)
             plan_parts.append(f"{p.instrument_id}:{units:.4f}")
-        if not plan_parts:
-            fallback = sorted(
-                (
-                    h
-                    for h in h_list
-                    if h.kind == "mutual_fund"
-                    and (h.plan_type or "").lower() == "regular"
-                ),
-                key=lambda h: h.instrument_id,
-            )
-            plan_parts = [f"{h.instrument_id}:{h.units:.4f}" for h in fallback]
+        count = len(regular_rows)
+        unpriced = sum(1 for p in regular_rows if p.market_value is None)
+        if unpriced == count:
+            funds = "fund in a Regular plan" if count == 1 else "funds in Regular plans"
+            held = f"{count} {funds}, with no price yet."
+        else:
+            held = f"{_fmt_inr_compact(lt.regular_plan_value)} in Regular plans."
+            if unpriced:
+                funds, them = (
+                    ("Regular fund has", "it") if unpriced == 1 else ("Regular funds have", "them")
+                )
+                held += f" {unpriced} {funds} no price, so the total leaves {them} out."
+        unknown = sum(1 for p in lt.plan_audit if p.plan_type == "unknown")
+        if unknown:
+            held += f" {unknown} more {'fund does' if unknown == 1 else 'funds do'}n't say which plan."
         notes.append(
             RiskNote(
                 note_key=f"plan:regular_drag:{len(plan_parts)}:{_fingerprint(plan_parts)}",
                 severity="warning",
                 title="Regular plans",
-                body=(
-                    f"{_fmt_inr_compact(lt.regular_plan_value)} in Regular plans; about "
-                    f"{_fmt_inr_compact(lt.estimated_annual_commission_drag)}/yr extra cost."
-                ),
+                body=f"{held} Expense ratios are missing, so the extra cost over Direct isn't known.",
                 link_path="/overlap",
                 link_label="See plan audit",
             )

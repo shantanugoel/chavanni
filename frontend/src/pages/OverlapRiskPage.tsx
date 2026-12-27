@@ -112,7 +112,6 @@ export const OverlapRiskPage: React.FC<OverlapRiskPageProps> = ({
 
   const top10Num =
     data.top_10_concentration_pct !== null ? Number(data.top_10_concentration_pct) : null;
-  const feeDragNum = Number(data.estimated_annual_commission_drag || 0);
   const coverageKnown = data.total_value !== null && data.coverage_pct !== null;
   const unpricedUncovered = data.uncovered_holdings.filter((u) => u.value === null).length;
   const mfNoDisclosure = data.uncovered_holdings.filter(
@@ -303,24 +302,22 @@ export const OverlapRiskPage: React.FC<OverlapRiskPageProps> = ({
 
         <Card className="p-4 space-y-1">
           <div className="text-xs label-case tracking-wider font-semibold text-ink-muted">
-            Regular-plan fee drag / yr
+            Regular-plan extra cost / yr
           </div>
-          {feeDragNum > 0 ? (
-            <>
-              <div className="text-xl font-semibold text-warning">
-                <Money value={data.estimated_annual_commission_drag} privacy={privacy} />
-              </div>
-              <div className="text-xs text-ink-muted">
-                Switching to Direct saves this
-              </div>
-            </>
-          ) : (
+          {data.all_direct ? (
             <>
               <div className="text-xl font-semibold text-gain">
                 ₹0 · All Direct ✓
               </div>
               <div className="text-xs text-ink-muted">
                 No plan commission drag
+              </div>
+            </>
+          ) : (
+            <>
+              <div className="text-xl font-semibold text-ink-muted">—</div>
+              <div className="text-xs text-ink-muted">
+                {data.plan_audit.length === 0 ? "No mutual funds" : data.plan_audit_notes[0]}
               </div>
             </>
           )}

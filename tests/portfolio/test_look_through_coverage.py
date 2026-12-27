@@ -15,7 +15,7 @@ from typing import Any
 import pytest
 
 from chavanni.core import clock
-from chavanni.core.analytics.lookthrough import compute_look_through
+from chavanni.core.analytics.lookthrough import compute_look_through, lookthrough_payload
 from chavanni.core.analytics.risk_notes import compute_risk_notes
 from chavanni.core.db.connect import write_tx
 from chavanni.core.ledger.engine import load_ledger
@@ -1940,6 +1940,150 @@ def test_plan_audit_reads_a_direct_plan_with_a_regular_payout_as_direct(tmp_path
     lt = _report(conn)
     assert {p.isin: (p.plan_type, p.estimated_annual_drag) for p in lt.plan_audit} == {
         "INF000A02011": ("direct", None),
-        "INF000A02012": ("regular", Decimal("7.50")),
+        "INF000A02012": ("regular", None),
     }
+    conn.close()
+
+
+def _fund(
+    conn: sqlite3.Connection,
+    acc: int,
+    isin: str,
+    name: str,
+    *,
+    price: str | None = "100",
+    saved_plan: str | None = None,
+    amfi_plan: str | None = None,
+) -> int:
+    fund = _inst(conn, kind="mutual_fund", isin=isin, name=name, category="Equity Scheme")
+    with write_tx(conn):
+        conn.execute("UPDATE instruments SET plan_type = ? WHERE id = ?", (saved_plan, fund))
+        if amfi_plan:
+            conn.execute(
+                "UPDATE instruments SET metadata = json_object("
+                "'amfi_plan', json_object('isin', isin, 'plan', ?)) WHERE id = ?",
+                (amfi_plan, fund),
+            )
+    _event(conn, acc, fund, "10")
+    if price is not None:
+        _price(conn, fund, price)
+    return fund
+
+
+@pytest.mark.parametrize(
+    ("name", "saved_plan", "amfi_plan", "plan"),
+    [
+        # A saved plan alone may be the statement parser's guess, or another ISIN's.
+        ("Sample Fund - Growth", "direct", None, "unknown"),
+        ("Sample Fund - Growth", None, None, "unknown"),
+        ("Sample Fund - Growth", "direct", "direct", "direct"),
+        ("Sample Fund - Growth", "regular", None, "unknown"),
+        ("Sample Fund - Growth", "direct", "regular", "regular"),
+        ("Sample Fund - Dir - Growth", None, None, "direct"),
+        ("Sample Fund - Reg - Growth", "direct", None, "regular"),
+        ("Sample Regular Savings Fund - Growth", "regular", None, "unknown"),
+        ("Sample Regular Saving Fund - Direct Plan", None, None, "direct"),
+        ("Sample Regular Savings Fund - Regular Plan", None, None, "regular"),
+        ("Sample Fund - Regular IDCW", "regular", None, "unknown"),
+        ("Sample Fund - Regular Dividend", None, None, "unknown"),
+        ("Sample Regular Income Fund", None, None, "unknown"),
+        ("Sample Fund - Regular - IDCW Payout", None, None, "regular"),
+        ("Sample Fund - Direct Plan - Regular IDCW Payout", None, None, "direct"),
+        ("Sample Fund - Regular Plan - Payout - Direct", "regular", None, "unknown"),
+        ("Sample Fund - Regular Plan - Payout - Direct", None, "direct", "unknown"),
+        # AMFI's plan and a name that clearly says the other one.
+        ("Sample Fund - Regular Plan - Growth", None, "direct", "unknown"),
+        ("Sample Fund - Direct Growth", "direct", "regular", "unknown"),
+    ],
+)
+def test_plan_audit_reads_the_plan_from_amfi_and_the_name(
+    tmp_path: Path, name: str, saved_plan: str | None, amfi_plan: str | None, plan: str
+) -> None:
+    _cfg, conn = _setup(tmp_path)
+    _pan(conn)
+    acc = _account(conn, kind="mf_folio")
+    _fund(conn, acc, "INF000A02011", name, saved_plan=saved_plan, amfi_plan=amfi_plan)
+
+    assert [p.plan_type for p in _report(conn).plan_audit] == [plan]
+    conn.close()
+
+
+def test_plan_audit_ignores_amfis_plan_for_an_isin_the_fund_no_longer_has(tmp_path: Path) -> None:
+    _cfg, conn = _setup(tmp_path)
+    _pan(conn)
+    acc = _account(conn, kind="mf_folio")
+    fund = _fund(conn, acc, "INF000A02011", "Sample Fund - Growth", amfi_plan="direct")
+    assert _report(conn).all_direct is True
+    with write_tx(conn):
+        conn.execute("UPDATE instruments SET isin = 'INF000A02012' WHERE id = ?", (fund,))
+
+    lt = _report(conn)
+    assert ([p.plan_type for p in lt.plan_audit], lt.all_direct) == (["unknown"], False)
+    conn.close()
+
+
+def test_plan_audit_says_what_it_cannot_tell(tmp_path: Path) -> None:
+    _cfg, conn = _setup(tmp_path)
+    _pan(conn)
+    acc = _account(conn, kind="mf_folio")
+    _fund(conn, acc, "INF000A02011", "Small Fund - Regular Plan", price="50")
+    _fund(conn, acc, "INF000A02012", "Unpriced Fund - Regular Plan", price=None)
+    _fund(conn, acc, "INF000A02013", "Big Fund - Regular Plan", price="100")
+    _fund(conn, acc, "INF000A02014", "Plain Fund - Growth", saved_plan="direct")
+    _fund(conn, acc, "INF000A02015", "Sure Fund - Direct Plan", price="900")
+
+    lt = _report(conn)
+    assert [(p.scheme_name, p.plan_type, p.market_value) for p in lt.plan_audit] == [
+        ("Big Fund - Regular Plan", "regular", Decimal("1000")),
+        ("Small Fund - Regular Plan", "regular", Decimal("500")),
+        ("Unpriced Fund - Regular Plan", "regular", None),
+        ("Plain Fund - Growth", "unknown", Decimal("1000")),
+        ("Sure Fund - Direct Plan", "direct", Decimal("9000")),
+    ]
+    assert lt.regular_plan_value == Decimal("1500")
+    assert lt.estimated_annual_commission_drag is None
+    assert lt.all_direct is False
+    assert lt.plan_audit_notes == [
+        "Expense ratios are missing, so the yearly extra cost isn't known.",
+        "The Regular total leaves out 1 fund with no price.",
+        "1 fund doesn't say whether it is Regular or Direct, so the Regular total may be incomplete.",
+    ]
+    payload = lookthrough_payload(lt)
+    assert payload["regular_plan_value"] == "1500.00"
+    assert payload["estimated_annual_commission_drag"] is None
+    assert payload["plan_audit"][2]["market_value"] is None
+    conn.close()
+
+
+def test_plan_audit_gives_no_regular_total_when_no_regular_fund_has_a_price(tmp_path: Path) -> None:
+    _cfg, conn = _setup(tmp_path)
+    _pan(conn)
+    acc = _account(conn, kind="mf_folio")
+    _fund(conn, acc, "INF000A02012", "Unpriced Fund - Regular Plan", price=None)
+
+    lt = _report(conn)
+    assert [p.market_value for p in lt.plan_audit] == [None]
+    assert lt.regular_plan_value is None
+    assert lt.estimated_annual_commission_drag is None
+    assert lt.all_direct is False
+    conn.close()
+
+
+def test_plan_audit_says_all_direct_only_when_every_fund_is_known_direct(tmp_path: Path) -> None:
+    _cfg, conn = _setup(tmp_path)
+    _pan(conn)
+    lt = _report(conn)
+    assert (lt.all_direct, lt.estimated_annual_commission_drag, lt.plan_audit_notes) == (False, None, [])
+    assert lt.regular_plan_value == Decimal("0")
+
+    acc = _account(conn, kind="mf_folio")
+    _fund(conn, acc, "INF000A02011", "Sample Fund - Direct Plan")
+    _fund(conn, acc, "INF000A02012", "Unpriced Fund - Direct Plan", price=None)
+    lt = _report(conn)
+    assert (lt.all_direct, lt.estimated_annual_commission_drag, lt.plan_audit_notes) == (
+        True,
+        Decimal("0"),
+        [],
+    )
+    assert lt.regular_plan_value == Decimal("0")
     conn.close()

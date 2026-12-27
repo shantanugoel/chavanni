@@ -675,6 +675,45 @@ def test_double_count_and_regular_plan_keys_track_affected_holdings_and_size(
     conn.close()
 
 
+def test_regular_plan_note_states_no_cost_and_says_what_has_no_price(tmp_path: Path) -> None:
+    cfg, conn = _setup(tmp_path)
+    _pan(conn)
+    acc = _account(conn)
+
+    def _regular_fund(isin: str, name: str) -> int:
+        fund = _instrument(conn, kind="mutual_fund", isin=isin, name=name, plan_type="regular")
+        _event(conn, acc, fund, "BUY", "2025-01-10", "1000", "100", "100000")
+        return fund
+
+    def _body() -> str:
+        notes = compute_risk_notes(
+            load_ledger(conn), cfg, dismissed={}, pan_ids=pan_ids(conn)
+        )
+        return next(n.body for n in notes if n.note_key.startswith("plan:regular_drag"))
+
+    first = _regular_fund("INF999Z01AB1", "Example Flexi Cap Fund - Regular Growth")
+    assert _body() == (
+        "1 fund in a Regular plan, with no price yet. "
+        "Expense ratios are missing, so the extra cost over Direct isn't known."
+    )
+
+    _price(conn, first, "2026-12-15", "100", source="amfi_nav")
+    assert _body() == (
+        "₹1.00 L in Regular plans. "
+        "Expense ratios are missing, so the extra cost over Direct isn't known."
+    )
+
+    _regular_fund("INF999Z01CD2", "Example Large Cap Fund - Regular Growth")
+    assert _body() == (
+        "₹1.00 L in Regular plans. 1 Regular fund has no price, so the total leaves it out. "
+        "Expense ratios are missing, so the extra cost over Direct isn't known."
+    )
+
+    _regular_fund("INF999Z01EF3", "Example Small Cap Fund - Growth")
+    assert "1 more fund doesn't say which plan." in _body()
+    conn.close()
+
+
 def test_headroom_keys_track_count_and_amount(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

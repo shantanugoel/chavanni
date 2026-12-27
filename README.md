@@ -29,7 +29,7 @@ It's for people who file tax in India, including residents with foreign shares, 
 
 - **Multi-PAN family ledger** — family or per-PAN scope, immutable append-only SQLite WAL history, manual entries and undoable imports.
 - **Statement imports** — password-protected CAMS/KFintech/MFCentral (Detailed CAS from 1 Jan 2023+) and NSDL/CDSL CAS PDFs, Zerodha, Groww, INDmoney US stocks, Kotak Neo, Kuvera, Upstox, Charles Schwab and E\*TRADE reports, CDSL Easi DPC9/UDiFF, Chavanni CSV, and any other CSV or Excel file by matching its columns, with preview, duplicate/conflict handling and reconciliation.
-- **Portfolio analytics** — TWR vs Nifty 50 (percentage points), XIRR, look-through company exposure, fund overlap, fee drag, data quality checks and margin notes.
+- **Portfolio analytics** — TWR vs Nifty 50 (percentage points), XIRR, look-through company exposure, fund overlap, Regular or Direct plan audit, data quality checks and margin notes.
 - **Tax & income** — Schedule 112A, realized gains, harvesting, dividends/interest and a downloadable tax pack; estimates are clearly marked and are not tax advice.
 - **Private by default** — passkey sign-in, masked PANs and amounts, encrypted secrets, encrypted full backups, and connected apps whose changes wait for your approval.
 

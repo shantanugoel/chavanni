@@ -7450,10 +7450,26 @@ export interface components {
             market_cap_allocation: components["schemas"]["BreakdownSliceDto"][];
             /** Plan Audit */
             plan_audit: components["schemas"]["PlanAuditRowDto"][];
-            /** Regular Plan Value */
-            regular_plan_value: string;
-            /** Estimated Annual Commission Drag */
-            estimated_annual_commission_drag: string;
+            /**
+             * Regular Plan Value
+             * @description Value of priced funds known to be in Regular plans; null when none of them has a price.
+             */
+            regular_plan_value: string | null;
+            /**
+             * Estimated Annual Commission Drag
+             * @description Yearly extra cost of Regular plans: 0 only when every fund is known to be Direct, otherwise null while it isn't known.
+             */
+            estimated_annual_commission_drag: string | null;
+            /**
+             * All Direct
+             * @description True when there is at least one mutual fund and every one is known to be Direct.
+             */
+            all_direct: boolean;
+            /**
+             * Plan Audit Notes
+             * @description Plain sentences on what the plan audit can't tell; show them as they are.
+             */
+            plan_audit_notes: string[];
         };
         /** LostEditDto */
         LostEditDto: {
@@ -8780,13 +8796,22 @@ export interface components {
             scheme_name: string;
             /** Isin */
             isin: string | null;
-            /** Plan Type */
+            /**
+             * Plan Type
+             * @description direct, regular or unknown.
+             */
             plan_type: string;
-            /** Market Value */
-            market_value: string;
+            /**
+             * Market Value
+             * @description Market value, or null when the fund has no price.
+             */
+            market_value: string | null;
             /** Ter */
             ter: string | null;
-            /** Estimated Annual Drag */
+            /**
+             * Estimated Annual Drag
+             * @description Yearly extra cost of a Regular plan; null while it isn't known.
+             */
             estimated_annual_drag: string | null;
         };
         /** PluginActionResponse */
