@@ -23,7 +23,7 @@ TERMS_DOWNLOADED_SQL = (
 )
 
 # Filed values that name no terms, compared without punctuation. "Nil" is a term and isn't here.
-_STATES_NOTHING = frozenset({"", "na", "yes", "no", "null"})
+_STATES_NOTHING = frozenset({"", "na", "notapplicable", "yes", "no", "null"})
 
 _WHY_NOT = {
     "not_downloaded": (

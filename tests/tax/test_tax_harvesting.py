@@ -1235,7 +1235,7 @@ _FILED = "Within 12 months: 1.00%\nAfter 12 months: Nil"
         (FundExitLoad("Nil", None), "undated", None),
         *(
             (FundExitLoad(value, date(2026, 12, 1)), "states_nothing", None)
-            for value in ("NA", "N/A", "N.A.", "NA.", "Yes", "No", "-", ".", "null,")
+            for value in ("NA", "Not Applicable", "N/A", "N.A.", "NA.", "Yes", "No", "-", ".", "null,")
         ),
         (FundExitLoad(None, None, "withheld"), "withheld", None),
         (FundExitLoad(None, None, "unclear"), "unclear", None),
