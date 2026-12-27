@@ -25,6 +25,7 @@ from typing import TYPE_CHECKING
 
 from chavanni.core.account_labels import account_label
 from chavanni.core.clock import to_ist_date
+from chavanni.core.ledger.quality import UNMATCHED_INDIAN_SHARE_SALE_NOTE, UNMATCHED_SALE_NOTE
 from chavanni.core.rsu import (
     RSU_VEST_DATE_KEY,
     RSU_WITHHELD_SHARES_KEY,
@@ -44,6 +45,7 @@ from chavanni.core.rsu import (
 if TYPE_CHECKING:
     from chavanni.core.ledger.models import (
         ClosedLotMatch,
+        Instrument,
         Ledger,
         LedgerEvent,
         ReplayResult,
@@ -985,14 +987,22 @@ def award_sale_request(ledger: Ledger, replay: ReplayResult, sale: LedgerEvent) 
     return None
 
 
+def unmatched_cause(inst: Instrument | None, reason: str | None) -> str:
+    """Why a sale of `inst` can be short of purchases."""
+    note = unmatched_cause_note(reason, foreign=inst is not None and inst.currency != "INR")
+    if note == UNMATCHED_SALE_NOTE and inst is not None and inst.effective_kind in ("equity", "etf"):
+        return UNMATCHED_INDIAN_SHARE_SALE_NOTE
+    return note
+
+
 def unmatched_sale_note(ledger: Ledger, replay: ReplayResult, short: UnmatchedDisposal) -> str:
     """Why a sale found too few shares, and what to enter where that is known."""
     inst = ledger.instruments.get(short.instrument_id)
     if inst is None or inst.currency == "INR":
-        return unmatched_cause_note(short.unmatched_reason)
+        return unmatched_cause(inst, short.unmatched_reason)
     sale = next((ev for ev in ledger.events if ev.id == short.event_id), None)
     request = award_sale_request(ledger, replay, sale) if sale is not None else None
-    return request or unmatched_cause_note(short.unmatched_reason, foreign=True)
+    return request or unmatched_cause(inst, short.unmatched_reason)
 
 
 def _short_sale(

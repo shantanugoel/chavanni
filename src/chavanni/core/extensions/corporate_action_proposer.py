@@ -23,11 +23,13 @@ from chavanni.core.change_sets import all_ops_already_recorded, change_set_dedup
 from chavanni.core.clock import now_utc, today_ist
 from chavanni.core.db.connect import write_tx
 from chavanni.core.feeds.ca_ratios import match_price_ratio
+from chavanni.core.feeds.corporate_actions_nse import ticker_is_another_companys
 from chavanni.core.feeds.corporate_actions_sync import BUILTIN_CA_PROPOSER_ENABLED_KEY
 from chavanni.core.ledger.engine import load_ledger, replay_checkpoints
 from chavanni.core.ledger.isin_history import (
     canonical_instrument_id,
     clean_isin,
+    resolve_isin_id,
     resolve_isin_row,
     valid_isin_format,
 )
@@ -150,19 +152,73 @@ def _drop_replaced_notices(
     ]
     if not keys:
         return
-    now = now_utc().isoformat()
     with write_tx(conn):
-        replaced = conn.execute(
+        for item in conn.execute(
             f"""
-            UPDATE review_items
-            SET state = 'rejected', error = 'Replaced by a newer item', updated_at = ?, resolved_at = ?
+            SELECT id FROM review_items
             WHERE state = 'pending' AND producer = ? AND dedup_key IN ({",".join("?" * len(keys))})
-            RETURNING id
             """,
-            (now, now, PRODUCER, *keys),
-        ).fetchall()
-        for item in replaced:
-            close_review_item_alert(conn, int(item["id"]))
+            (PRODUCER, *keys),
+        ).fetchall():
+            _mark_replaced(conn, int(item["id"]))
+
+
+def _mark_replaced(conn: sqlite3.Connection, item_id: int) -> None:
+    now = now_utc().isoformat()
+    conn.execute(
+        """
+        UPDATE review_items
+        SET state = 'rejected', error = 'Replaced by a newer item', updated_at = ?, resolved_at = ?
+        WHERE id = ?
+        """,
+        (now, now, item_id),
+    )
+    close_review_item_alert(conn, item_id)
+
+
+def _replace_proposals_without_isin_change(
+    conn: sqlite3.Connection, ops: list[dict[str, Any]], *, instrument_id: int
+) -> None:
+    """Resolve pending proposals with the same split or bonus as `ops` but not its ISIN change."""
+
+    def actions(some_ops: list[dict[str, Any]]) -> list[tuple[str, str, Fraction]]:
+        return sorted(
+            (
+                str(op.get("action_kind")),
+                str(op.get("ex_date")),
+                Fraction(str(op.get("ratio_num", "1"))) / Fraction(str(op.get("ratio_den", "1"))),
+            )
+            for op in some_ops
+        )
+
+    wanted = actions([op for op in ops if op["action_kind"] != "ISIN_CHANGE"])
+    if not wanted or len(wanted) == len(ops):
+        return
+    with write_tx(conn):
+        # The complete proposal isn't waiting if it was rejected before.
+        if conn.execute(
+            "SELECT 1 FROM review_items WHERE state = 'pending' AND dedup_key = ?",
+            (change_set_dedup_key(conn, ops),),
+        ).fetchone() is None:
+            return
+        for item in conn.execute(
+            "SELECT id, payload_json FROM review_items WHERE kind = 'change_set' AND state = 'pending'"
+        ).fetchall():
+            options = json.loads(item["payload_json"]).get("options") or []
+            if len(options) != 1:
+                continue
+            item_ops = options[0]["operations"]
+            if any(op.get("op") != "corporate_action" for op in item_ops) or actions(item_ops) != wanted:
+                continue
+            if any(_op_instrument_id(conn, op) != instrument_id for op in item_ops):
+                continue
+            _mark_replaced(conn, int(item["id"]))
+
+
+def _op_instrument_id(conn: sqlite3.Connection, op: dict[str, Any]) -> int | None:
+    if op.get("instrument_id") is not None:
+        return canonical_instrument_id(conn, int(op["instrument_id"]))
+    return resolve_isin_id(conn, op.get("isin"))
 
 
 def _notice_name(notice_kind: str, row: sqlite3.Row) -> str:
@@ -252,6 +308,9 @@ def _resolve_feed_row_instrument(
     inst_row: sqlite3.Row | None = None
     if raw_isin and valid_isin_format(raw_isin):
         inst_row = resolve_isin_row(conn, raw_isin)
+        if inst_row is None:
+            # Not a share in this ledger. One with the same ticker can be another company's.
+            return None
     if inst_row is None and row["symbol"]:
         from chavanni.core.tax.fund_class import indian_listed_answer, is_indian_isin
 
@@ -266,7 +325,7 @@ def _resolve_feed_row_instrument(
         ).fetchall()
         canon_ids: set[int] = set()
         for m in matches:
-            if not is_indian_isin(m["isin"]):
+            if not is_indian_isin(m["isin"]) or ticker_is_another_companys(conn, sym, m["isin"]):
                 continue
             try:
                 meta = json.loads(m["metadata"] or "{}")
@@ -585,6 +644,7 @@ def run_corporate_action_proposer(
                         },
                     )
                 )
+                _replace_proposals_without_isin_change(conn, remaining_ops, instrument_id=canon_id)
 
         # Enqueue standalone "Needs details" notices for NSE demerger/merger/rights/unparseable.
         for nkind, r in nse_notice_rows:

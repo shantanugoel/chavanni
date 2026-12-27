@@ -265,6 +265,11 @@ def test_backfill_pauses_after_bad_archive_but_not_after_404_or_http_error(
             "SERIES,SYMBOL,RECORD_DT,EX_DT,PURPOSE\nEQ,OKCO,2026-12-04,2026-12-04,BONUS 1:1\n",
         )
 
+        bhav_ok = _make_bhav_zip(
+            "TradDt,TckrSymb,SctySrs,ISIN,ClsPric,PrvsClsgPric\n"
+            "2026-12-04,OKCO,EQ,INE333A01011,100,200\n"
+        )
+
         def _handler(req: httpx.Request) -> httpx.Response:
             url = str(req.url)
             if "PR011226.zip" in url:
@@ -275,6 +280,8 @@ def test_backfill_pauses_after_bad_archive_but_not_after_404_or_http_error(
                 return httpx.Response(500)
             if "PR041226.zip" in url:
                 return httpx.Response(200, content=pr_ok)
+            if "BhavCopy_NSE_CM" in url:
+                return httpx.Response(200, content=bhav_ok)
             return httpx.Response(404)
 
         client = httpx.Client(transport=httpx.MockTransport(_handler))

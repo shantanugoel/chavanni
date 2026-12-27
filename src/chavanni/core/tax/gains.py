@@ -73,6 +73,7 @@ from chavanni.core.ledger.reported_sales import (
     holdings_in_doubt,
     missing_before,
     missing_reported_sales,
+    unmatched_cause,
 )
 from chavanni.core.log_redaction import mask_pans_in_text
 from chavanni.core.number_format import format_inr
@@ -2721,9 +2722,7 @@ def realized_gains(
         elif not ud.sale_price_known:
             reasons.append(SALE_PRICE_UNKNOWN)
         ud_request = award_requests.get(ud.event_id)
-        ud_note = ud_request or unmatched_cause_note(
-            ud.unmatched_reason, foreign=is_foreign_currency(inst)
-        )
+        ud_note = ud_request or unmatched_cause(inst, ud.unmatched_reason)
         incomplete.append(
             _incomplete_row(
                 sell_event_id=ud.event_id,

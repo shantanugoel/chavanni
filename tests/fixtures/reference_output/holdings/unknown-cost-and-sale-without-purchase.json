@@ -64,7 +64,7 @@
       "sell_date": "2024-08-02",
       "units": "10",
       "event_type": "SELL",
-      "cause": "No earlier purchase on record — an earlier statement may be missing.",
+      "cause": "No earlier purchase on record — an earlier statement may be missing. If you've already imported the purchase, a split or ISIN change may not be recorded. Check the Inbox, or run Backfill history in Settings → Sync & Backups for the weeks around it.",
       "still_held": false
     }
   ]

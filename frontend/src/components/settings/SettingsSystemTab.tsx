@@ -301,7 +301,7 @@ export const SettingsSystemTab: React.FC<{
                   setErrMsg(null);
                   setStatusMsg(null);
                   try {
-                    const res = await apiJson<{ summary?: { days_fetched?: number; rows_upserted?: number } }>(
+                    const res = await apiJson<{ summary?: { days_fetched?: number; rows_upserted?: number; errors?: string[] } }>(
                       "/api/jobs/sync-corporate-actions/backfill",
                       {
                         method: "POST",
@@ -317,6 +317,12 @@ export const SettingsSystemTab: React.FC<{
                     setStatusMsg(
                       `Backfilled corporate-action history (${days} trading days fetched, ${rows} rows stored).`
                     );
+                    const errors = res.summary?.errors ?? [];
+                    if (errors.length > 0) {
+                      setErrMsg(
+                        `Some NSE files couldn't be read, so a split or ISIN change may be missing. Try again later. ${errors.slice(0, 3).join("; ")}${errors.length > 3 ? `; and ${errors.length - 3} more` : ""}`
+                      );
+                    }
                   } catch (err) {
                     setErrMsg(
                       err instanceof Error ? err.message : "Corporate-action backfill failed"

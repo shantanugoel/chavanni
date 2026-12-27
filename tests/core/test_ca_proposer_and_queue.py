@@ -8,6 +8,7 @@ from datetime import date
 from decimal import Decimal
 from pathlib import Path
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 
@@ -18,7 +19,10 @@ from chavanni.core.config import Config
 from chavanni.core.db.connect import connect_rw, write_tx
 from chavanni.core.db.migrate import migrate
 from chavanni.core.extensions.corporate_action_proposer import run_corporate_action_proposer
-from chavanni.core.feeds.corporate_actions_nse import ingest_nse_pr_zip_bytes
+from chavanni.core.feeds.corporate_actions_nse import (
+    ingest_nse_pr_zip_bytes,
+    sync_nse_corporate_actions,
+)
 from chavanni.core.feeds.corporate_actions_sync import (
     run_corporate_actions_backfill,
     sync_corporate_actions_data,
@@ -29,7 +33,13 @@ from chavanni.core.ledger.corporate_actions import (
     create_action,
     parse_draft,
 )
-from chavanni.core.ledger.engine import compute_holdings, compute_reconcile, load_ledger
+from chavanni.core.ledger.engine import (
+    compute_holdings,
+    compute_reconcile,
+    compute_unmatched_sales,
+    load_ledger,
+)
+from chavanni.core.ledger.quality import UNMATCHED_INDIAN_SHARE_SALE_NOTE
 from chavanni.core.review_queue import (
     ReviewConflictError,
     approve_review_item,
@@ -958,8 +968,6 @@ def test_post_ex_date_bc_relisting_keeps_ex_date_price_warning_stable(tmp_path):
 
     import httpx
 
-    from chavanni.core.feeds.corporate_actions_nse import sync_nse_corporate_actions
-
     _cfg, conn = _setup(tmp_path)
     try:
         _add_holding(conn, isin="INE777A01011", symbol="POSTEX", qty="10")
@@ -1562,5 +1570,315 @@ def test_a_split_saved_on_the_old_isin_is_not_proposed_for_the_new_one(tmp_path:
 
         run_corporate_action_proposer(conn, as_of=date(2026, 12, 24))
         assert _pending_titles(conn) == []
+    finally:
+        conn.close()
+
+
+OLD_ISIN, NEW_ISIN = "INE814H01011", "INE814H01029"
+SPLIT_PURPOSE = "FVSPLT FRM RS 10 TO RS 2"
+
+
+def _nse_split_files(
+    *, no_price_file: tuple[str, ...] = (), empty_price_file: tuple[str, ...] = ()
+) -> httpx.Client:
+    """NSE's files around the 22 Sep 2025 Adani Power split. Days before it list it, days after don't."""
+
+    def zipped(name: str, text: str) -> httpx.Response:
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as zf:
+            zf.writestr(name, text)
+        return httpx.Response(200, content=buf.getvalue())
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        url = str(req.url)
+        if "BhavCopy_NSE_CM" in url:
+            day = url.split("_0_0_0_")[1][:8]
+            iso = f"{day[:4]}-{day[4:6]}-{day[6:]}"
+            if iso in no_price_file:
+                return httpx.Response(503)
+            isin, close, prev = (
+                (OLD_ISIN, "709.40", "631.35") if iso < "2025-09-22" else (NEW_ISIN, "170.25", "709.40")
+            )
+            return zipped(
+                "bhav.csv",
+                "TradDt,TckrSymb,SctySrs,ISIN,ClsPric,PrvsClsgPric\n"
+                + (
+                    ""
+                    if iso in empty_price_file
+                    else f"{iso},ADANIPOWER,EQ,{isin},{close},{prev}\n"
+                ),
+            )
+        dmy = url.rsplit("/PR", 1)[1][:6]
+        rows = "".join(
+            f"{series},ADANIPOWER,22/09/2025,22/09/2025,{SPLIT_PURPOSE}\n" for series in ("BE", "EQ")
+        )
+        listed = int(dmy[:2]) <= 22
+        return zipped(
+            f"Bc{dmy}.csv", "SERIES,SYMBOL,RECORD_DT,EX_DT,PURPOSE\n" + (rows if listed else "")
+        )
+
+    return httpx.Client(transport=httpx.MockTransport(handler))
+
+
+def _buy_before_and_sell_after_the_split(conn) -> int:
+    """10 shares bought at 500 on the old ISIN, 5 sold at 120 on the new one."""
+    aid, old_id = _add_holding(
+        conn, isin=OLD_ISIN, symbol="ADANIPOWER", price="500", trade_date="2024-06-10"
+    )
+    with write_tx(conn):
+        new_id = conn.execute(
+            "INSERT INTO instruments (kind, isin, ticker, exchange, name, currency) "
+            "VALUES ('equity', ?, 'ADANIPOWER', 'NSE', 'ADANIPOWER Ltd', 'INR')",
+            (NEW_ISIN,),
+        ).lastrowid
+        conn.execute(
+            """
+            INSERT INTO ledger_events (
+                account_id, instrument_id, event_type, trade_date, quantity, price, amount, fees,
+                source_kind, dedup_key, created_at
+            ) VALUES (?, ?, 'SELL', '2025-11-15', '5', '120', '600', '0', 'manual', 'sale',
+                      '2026-01-10T00:00:00+00:00')
+            """,
+            (aid, new_id),
+        )
+    return old_id
+
+
+def _backfill(conn, start_day: int, end_day: int, **files) -> dict:
+    with _nse_split_files(**files) as http:
+        return run_corporate_actions_backfill(
+            conn, date(2025, 9, start_day), date(2025, 9, end_day), http=http
+        )
+
+
+def _pending_kinds(conn) -> list[list[str]]:
+    return [
+        [op["action_kind"] for op in get_review_item(conn, item["id"])["options"][0]["operations"]]
+        for item in list_review_items(conn, state="pending")["items"]
+    ]
+
+
+def _approve_only_pending(cfg: Config, conn) -> None:
+    [item] = list_review_items(conn, state="pending")["items"]
+    preview = preview_review_item(conn, cfg, item["id"])
+    approve_review_item(conn, cfg, item["id"], preview_revision=preview["preview_revision"])
+
+
+def _assert_sale_matched_after_split(conn) -> None:
+    ledger = load_ledger(conn, as_of=date(2026, 12, 24))
+    [holding] = compute_holdings(ledger)
+    assert (holding.isin, holding.units, holding.cost_basis) == (NEW_ISIN, Decimal("45"), Decimal("4500"))
+    assert compute_unmatched_sales(ledger) == []
+
+
+def _feed_isins(conn) -> list[tuple[str | None, str | None]]:
+    rows = conn.execute("SELECT isin, new_isin FROM corporate_action_feed ORDER BY id").fetchall()
+    return [(r["isin"], r["new_isin"]) for r in rows]
+
+
+@pytest.mark.parametrize(
+    "ranges",
+    [
+        [(15, 23)],
+        [(22, 23)],
+        [(22, 23), (15, 23)],
+        [(15, 19), (22, 23)],
+        [(22, 23), (22, 23), (15, 19), (15, 23)],
+    ],
+)
+def test_backfill_finds_a_split_with_its_isin_change_from_any_start(tmp_path: Path, ranges) -> None:
+    cfg, conn = _setup(tmp_path)
+    try:
+        _buy_before_and_sell_after_the_split(conn)
+        [short] = compute_unmatched_sales(load_ledger(conn, as_of=date(2026, 12, 24)))
+        assert short.cause == UNMATCHED_INDIAN_SHARE_SALE_NOTE
+
+        for start, end in ranges:
+            assert _backfill(conn, start, end)["errors"] == []
+        assert _feed_isins(conn) == [(OLD_ISIN, NEW_ISIN)]
+        assert _pending_kinds(conn) == [["SPLIT", "ISIN_CHANGE"]]
+        _approve_only_pending(cfg, conn)
+        _assert_sale_matched_after_split(conn)
+
+        _backfill(conn, 15, 23)
+        assert _pending_kinds(conn) == []
+    finally:
+        conn.close()
+
+
+@pytest.mark.parametrize("saved", [(NEW_ISIN, None), ("INE814H01003", NEW_ISIN)])
+@pytest.mark.parametrize("reread", [(15, 19), (22, 23)])
+def test_backfill_repairs_a_saved_row_with_a_missing_or_wrong_old_isin(
+    tmp_path: Path, saved, reread
+) -> None:
+    _cfg, conn = _setup(tmp_path)
+    try:
+        _buy_before_and_sell_after_the_split(conn)
+        _insert_feed(
+            conn,
+            trade_date="2025-09-22",
+            ex_date="2025-09-22",
+            symbol="ADANIPOWER",
+            isin=saved[0],
+            new_isin=saved[1],
+            raw_purpose=SPLIT_PURPOSE,
+            event_category="split",
+            prev_close="709.40",
+            close_price="170.25",
+        )
+        with write_tx(conn):
+            conn.execute(
+                "UPDATE corporate_action_feed SET detail_json = "
+                "'{\"isin_match_method\": \"bundle_bhavcopy_exact\"}'"
+            )
+        _backfill(conn, *reread)
+        [row] = conn.execute("SELECT * FROM corporate_action_feed").fetchall()
+        assert (row["isin"], row["new_isin"]) == (OLD_ISIN, NEW_ISIN)
+        assert (row["trade_date"], row["prev_close"], row["close_price"]) == (
+            "2025-09-22",
+            "709.40",
+            "170.25",
+        )
+        assert _pending_kinds(conn) == [["SPLIT", "ISIN_CHANGE"]]
+    finally:
+        conn.close()
+
+
+def test_an_isin_guessed_from_the_ticker_is_replaced_by_the_real_one(tmp_path: Path) -> None:
+    _cfg, conn = _setup(tmp_path)
+    try:
+        _add_holding(conn, isin="INE111A01011", symbol="ADANIPOWER", trade_date="2024-06-10")
+        _backfill(conn, 22, 22, no_price_file=("2025-09-22",))
+        assert _feed_isins(conn) == [("INE111A01011", None)]
+        _backfill(conn, 22, 22)
+        assert _feed_isins(conn) == [(OLD_ISIN, NEW_ISIN)]
+    finally:
+        conn.close()
+
+
+@pytest.mark.parametrize("empty_day", ["2025-09-19", "2025-09-22"])
+def test_an_empty_price_file_counts_as_not_read(tmp_path: Path, empty_day: str) -> None:
+    _cfg, conn = _setup(tmp_path)
+    try:
+        _buy_before_and_sell_after_the_split(conn)
+        with _nse_split_files(empty_price_file=(empty_day,)) as http:
+            res = sync_nse_corporate_actions(conn, http, as_of=date(2025, 9, 22), gap_fill_days=0)
+        assert empty_day in res["bhavcopy_warning"]
+        assert empty_day in _backfill(conn, 22, 22, empty_price_file=(empty_day,))["errors"][0]
+        # Neither run counts the day as read, so the next one finds the ISIN change.
+        assert _backfill(conn, 22, 22)["days_fetched"] == 1
+        assert _pending_kinds(conn) == [["SPLIT", "ISIN_CHANGE"]]
+    finally:
+        conn.close()
+
+
+def test_a_day_without_its_price_files_is_read_again(tmp_path: Path) -> None:
+    _cfg, conn = _setup(tmp_path)
+    try:
+        _buy_before_and_sell_after_the_split(conn)
+        for missing in ("2025-09-22", "2025-09-19"):
+            res = _backfill(conn, 22, 22, no_price_file=(missing,))
+            assert [e.split(":")[0] for e in res["errors"]] == [missing]
+            assert _pending_kinds(conn) == []
+        res = _backfill(conn, 22, 22)
+        assert (res["days_fetched"], res["errors"]) == (1, [])
+        assert _feed_isins(conn) == [(OLD_ISIN, NEW_ISIN)]
+        assert _pending_kinds(conn) == [["SPLIT", "ISIN_CHANGE"]]
+        assert _backfill(conn, 22, 22)["days_fetched"] == 0
+    finally:
+        conn.close()
+
+
+def test_a_complete_proposal_replaces_the_split_waiting_without_its_isin_change(tmp_path: Path) -> None:
+    cfg, conn = _setup(tmp_path)
+    try:
+        _buy_before_and_sell_after_the_split(conn)
+        _backfill(conn, 15, 19)
+        run_corporate_action_proposer(conn)
+        [split_only] = list_review_items(conn, state="pending")["items"]
+        assert _pending_kinds(conn) == [["SPLIT"]]
+        evaluate_alert_rules(conn, cfg)
+        # Another ratio for the same day is a different claim, so it stays.
+        enqueue_change_set(
+            conn,
+            operations=[
+                {
+                    "action_kind": "BONUS",
+                    "isin": OLD_ISIN,
+                    "ex_date": "2025-09-22",
+                    "ratio_num": "1",
+                    "ratio_den": "1",
+                }
+            ],
+            producer="mcp_token:9",
+            producer_label="External Agent",
+        )
+
+        _backfill(conn, 22, 23)
+        assert sorted(_pending_kinds(conn)) == [["BONUS"], ["SPLIT", "ISIN_CHANGE"]]
+        replaced = get_review_item(conn, split_only["id"])
+        assert (replaced["state"], replaced["source_count"]) == ("rejected", 1)
+        assert not any(
+            a["dedup_key"].endswith(f":{split_only['id']}") for a in list_alerts(conn)["alerts"]
+        )
+    finally:
+        conn.close()
+
+
+def test_an_approved_split_still_gets_its_isin_change(tmp_path: Path) -> None:
+    cfg, conn = _setup(tmp_path)
+    try:
+        _buy_before_and_sell_after_the_split(conn)
+        _backfill(conn, 15, 19)
+        _approve_only_pending(cfg, conn)
+        _backfill(conn, 22, 23)
+        assert _pending_kinds(conn) == [["ISIN_CHANGE"]]
+        _approve_only_pending(cfg, conn)
+        _assert_sale_matched_after_split(conn)
+    finally:
+        conn.close()
+
+
+def test_a_split_with_another_ratio_is_not_replaced(tmp_path: Path) -> None:
+    _cfg, conn = _setup(tmp_path)
+    try:
+        _buy_before_and_sell_after_the_split(conn)
+        enqueue_change_set(
+            conn,
+            operations=[
+                {
+                    "action_kind": "SPLIT",
+                    "isin": OLD_ISIN,
+                    "ex_date": "2025-09-22",
+                    "ratio_num": "10",
+                    "ratio_den": "1",
+                }
+            ],
+            producer="mcp_token:9",
+            producer_label="External Agent",
+        )
+        _backfill(conn, 22, 23)
+        assert sorted(_pending_kinds(conn)) == [["SPLIT"], ["SPLIT", "ISIN_CHANGE"]]
+    finally:
+        conn.close()
+
+
+def test_a_reused_ticker_does_not_change_another_companys_share(tmp_path: Path) -> None:
+    _cfg, conn = _setup(tmp_path)
+    try:
+        # The only share held with this ticker is another company's, which used it before.
+        _add_holding(conn, isin="INE111A01011", symbol="ADANIPOWER", trade_date="2024-06-10")
+        # The price sync has read a file since, but the one for the ex-date can't be downloaded.
+        record_nse_bhavcopy_membership(
+            conn,
+            [BhavcopyRow(date(2025, 9, 23), "ADANIPOWER", "EQ", NEW_ISIN, Decimal("162.35"), None)],
+        )
+        _backfill(conn, 22, 22, no_price_file=("2025-09-22",))
+        assert _feed_isins(conn) == [(None, None)]
+        assert _pending_kinds(conn) == []
+
+        _backfill(conn, 15, 23)
+        assert _feed_isins(conn) == [(OLD_ISIN, NEW_ISIN)]
+        assert _pending_kinds(conn) == []
     finally:
         conn.close()

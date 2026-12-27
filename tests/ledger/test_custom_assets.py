@@ -35,6 +35,7 @@ from chavanni.core.ledger.engine import (
     replay_lots,
 )
 from chavanni.core.ledger.mutations import edit_event
+from chavanni.core.ledger.quality import MISSING_SPLIT_HINT
 from chavanni.core.tax.gains import realized_gains
 from chavanni.web.app import create_app
 from chavanni.web.auth import create_session, session_cookie_name
@@ -1260,7 +1261,8 @@ def _equivalence_snapshot(
                 s.sell_date,
                 s.units,
                 s.event_type,
-                s.cause,
+                # Only a share can be short because of a split.
+                s.cause.removesuffix(f" {MISSING_SPLIT_HINT}"),
             )
             for s in compute_unmatched_sales(ledger, rep)
         )

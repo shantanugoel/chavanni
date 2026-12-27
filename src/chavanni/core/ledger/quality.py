@@ -308,6 +308,11 @@ MERGER_NOTE = "Fund merger units: the outgoing scheme could not be linked, so th
 UNMATCHED_SALE_NOTE = (
     "No earlier purchase on record — an earlier statement may be missing."
 )
+MISSING_SPLIT_HINT = (
+    "If you've already imported the purchase, a split or ISIN change may not be recorded. Check the "
+    "Inbox, or run Backfill history in Settings → Sync & Backups for the weeks around it."
+)
+UNMATCHED_INDIAN_SHARE_SALE_NOTE = f"{UNMATCHED_SALE_NOTE} {MISSING_SPLIT_HINT}"
 UNMATCHED_FOREIGN_SALE_NOTE = (
     "No earlier purchase on record — an earlier statement may be missing, or a split may not be "
     "recorded."
@@ -2091,6 +2096,8 @@ def _nps_change_cause_reason(ledger, ev, mv, replay=None) -> QualityReason | Non
 
 def _unmatched_detail(note: str) -> str:
     """The note for a short sale, without what the reason's own explanation already says."""
+    if note == UNMATCHED_INDIAN_SHARE_SALE_NOTE:
+        return MISSING_SPLIT_HINT
     return "A split may also not be recorded." if note == UNMATCHED_FOREIGN_SALE_NOTE else note
 
 

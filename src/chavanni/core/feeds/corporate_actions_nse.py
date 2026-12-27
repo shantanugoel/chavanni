@@ -9,6 +9,7 @@ import re
 import sqlite3
 import time
 import zipfile
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
@@ -38,8 +39,10 @@ DEFAULT_CA_GAP_FILL_DAYS = 14
 MAX_BACKFILL_SPAN_DAYS = 366
 
 NO_DATA_DAYS_KEY = "feed_state_nse_ca_no_data_days"
-# A new name when a change here keeps rows that were dropped before, so recent files are read again.
-COVERED_DAYS_KEY = "feed_state_nse_ca_covered_days_2"
+# A new name when a change here reads a file better than before, so files already read are read again.
+COVERED_DAYS_KEY = "feed_state_nse_ca_covered_days_3"
+# The longest run of market holidays and weekends to step over to find the session before a day.
+_MAX_DAYS_BETWEEN_SESSIONS = 7
 
 # Equity / ETF / SME series to keep; debt/bond/block series are ignored.
 ALLOWED_EQUITY_SERIES = frozenset({"EQ", "BE", "BZ", "SM", "ST"})
@@ -294,12 +297,167 @@ def _fetch_bundle_bhavcopy(
     try:
         csv_text = _extract_csv_from_zip(resp.content)
         rows = parse_bhavcopy_csv(csv_text)
-        return rows, None
+        return rows, None if rows else "no usable rows"
     except (zipfile.BadZipFile, ValueError) as exc:
         return [], str(exc)
 
 
+class _DayShares:
+    """The shares in one day's price file, by symbol."""
+
+    def __init__(self, rows: list[BhavcopyRow]) -> None:
+        self.rows = rows
+        self._by_series = {(r.symbol, r.series): r for r in rows}
+        self._by_symbol: dict[str, dict[str, BhavcopyRow]] = {}
+        for r in rows:
+            if r.series in ALLOWED_EQUITY_SERIES:
+                self._by_symbol.setdefault(r.symbol, {}).setdefault(r.isin, r)
+
+    def find(self, symbol: str, series: str) -> tuple[BhavcopyRow, str] | None:
+        """The share and how it matched. A share can move between series such as EQ and BE."""
+        exact = self._by_series.get((symbol, series))
+        if exact is not None:
+            return exact, "bundle_bhavcopy_exact"
+        same_symbol = list(self._by_symbol.get(symbol, {}).values())
+        return (same_symbol[0], "bundle_bhavcopy_symbol") if len(same_symbol) == 1 else None
+
+
+class _PriceFiles:
+    """NSE's daily price files for one run. It keeps the last few, as neighbouring days share them."""
+
+    def __init__(self, client: httpx.Client) -> None:
+        self._client = client
+        self._read: dict[date, _DayShares | None] = {}
+        self.errors: list[str] = []
+
+    def _get(self, day: date) -> tuple[_DayShares | None, str | None]:
+        if day in self._read:
+            return self._read[day], None if self._read[day] else "HTTP 404"
+        rows, error = _fetch_bundle_bhavcopy(self._client, day)
+        if error is not None and error != "HTTP 404":
+            return None, error
+        while len(self._read) >= _MAX_DAYS_BETWEEN_SESSIONS + 1:
+            self._read.pop(next(iter(self._read)))
+        self._read[day] = _DayShares(rows) if error is None else None
+        return self._read[day], error
+
+    def on(self, day: date) -> _DayShares | None:
+        shares, error = self._get(day)
+        if error is not None:
+            self.errors.append(f"{day.isoformat()}: price file: {error}")
+        return shares
+
+    def session_before(self, day: date) -> _DayShares | None:
+        for back in range(1, _MAX_DAYS_BETWEEN_SESSIONS + 1):
+            earlier = day - timedelta(days=back)
+            if earlier.weekday() >= 5:
+                continue
+            shares, error = self._get(earlier)
+            if shares is not None:
+                return shares
+            if error != "HTTP 404":
+                self.errors.append(f"{earlier.isoformat()}: price file: {error}")
+                return None
+        self.errors.append(f"{day.isoformat()}: no price file for the session before")
+        return None
+
+
+@dataclass(frozen=True, slots=True)
+class _ResolvedRow:
+    row: NseBcRow
+    isin: str | None
+    new_isin: str | None
+    share: BhavcopyRow | None
+    match_method: str
+    # How the ISIN before the ex-date is known. None when it isn't, and `isin` may be the new one.
+    old_isin_from: str | None
+
+
 _SAME_ACTION = "source = 'nse_pr_bc' AND symbol = ? AND raw_purpose = ?"
+
+
+def _isins_from_saved_announcement(
+    conn: sqlite3.Connection, row: NseBcRow, isin: str
+) -> tuple[str, str] | None:
+    """The (old, new) ISINs of `row`, from the same action in the file of another day."""
+    saved = [
+        (r, json.loads(str(r["detail_json"])))
+        for r in conn.execute(
+            f"SELECT * FROM corporate_action_feed WHERE {_SAME_ACTION} AND ex_date = ? "
+            "AND isin IS NOT NULL",
+            (row.symbol, row.raw_purpose, row.ex_date.isoformat()),
+        )
+    ]
+    from_price_file = [
+        r
+        for r, detail in saved
+        if str(detail.get("isin_match_method")).startswith("bundle_bhavcopy")
+        and not detail.get("ex_date_from_record_date")
+    ]
+    ex_iso = row.ex_date.isoformat()
+    if row.trade_date < row.ex_date:
+        # Only the new ISIN of a saved pair was in that day's price file. Its old one can be wrong.
+        new = {str(r["new_isin"] or r["isin"]) for r in from_price_file if r["trade_date"] >= ex_iso}
+        new.discard(isin)
+        return (isin, new.pop()) if len(new) == 1 else None
+    old = {
+        str(r["isin"])
+        for r, detail in saved
+        if r["new_isin"] == isin and detail.get("old_isin_from")
+    } or {
+        str(r["isin"])
+        for r in from_price_file
+        if not r["new_isin"] and r["trade_date"] < ex_iso and r["isin"] != isin
+    }
+    return (old.pop(), isin) if len(old) == 1 else None
+
+
+def _replace_worse_rows(conn: sqlite3.Connection, entry: _ResolvedRow) -> None:
+    """Fix rows saved for this action before both of its ISINs were known.
+
+    Both ISINs are in the table's unique key, so saving the action again would only add a row.
+    """
+    row = entry.row
+    current = entry.new_isin or entry.isin
+    same_action = (row.symbol, row.raw_purpose, row.ex_date.isoformat())
+    worse = [
+        int(r["id"])
+        for r in conn.execute(
+            f"""
+            SELECT id FROM corporate_action_feed
+            WHERE {_SAME_ACTION} AND ex_date = ?
+              AND NOT (isin IS ? AND new_isin IS ?)
+              AND (
+                new_isin = ? OR (new_isin IS NULL AND (isin IS NULL OR isin IN (?, ?)))
+                OR json_extract(detail_json, '$.isin_match_method') = 'instruments_dated'
+              )
+            ORDER BY close_price IS NULL, trade_date DESC, id
+            """,
+            (*same_action, entry.isin, entry.new_isin, current, entry.isin, current),
+        )
+    ]
+    if not worse:
+        return
+    right = conn.execute(
+        f"SELECT 1 FROM corporate_action_feed WHERE {_SAME_ACTION} AND ex_date = ? "
+        "AND series = ? AND isin IS ? AND new_isin IS ?",
+        (*same_action, row.series, entry.isin, entry.new_isin),
+    ).fetchone()
+    if right is None:
+        conn.execute(
+            "UPDATE corporate_action_feed SET series = ?, isin = ?, new_isin = ? WHERE id = ?",
+            (row.series, entry.isin, entry.new_isin, worse.pop(0)),
+        )
+    conn.executemany("DELETE FROM corporate_action_feed WHERE id = ?", [(i,) for i in worse])
+
+
+def ticker_is_another_companys(conn: sqlite3.Connection, symbol: str, isin: str) -> bool:
+    """Whether NSE's latest price file has `symbol` for a company other than the one of `isin`."""
+    listed = conn.execute(
+        "SELECT isin FROM nse_bhavcopy_isins WHERE symbol = ?", (symbol.strip().upper(),)
+    ).fetchall()
+    # The first 7 characters name the company. A split changes only the ones after them.
+    return bool(listed) and all(str(r["isin"])[:7] != isin[:7] for r in listed)
 
 
 def _dated_instrument_isin_for_symbol(
@@ -332,7 +490,11 @@ def _dated_instrument_isin_for_symbol(
         drow = conn.execute("SELECT isin FROM instruments WHERE id = ?", (dated_id,)).fetchone()
         if drow is not None and drow["isin"]:
             cleaned = clean_isin(str(drow["isin"]))
-            if valid_isin_format(cleaned) and is_indian_isin(cleaned):
+            if (
+                valid_isin_format(cleaned)
+                and is_indian_isin(cleaned)
+                and not ticker_is_another_companys(conn, symbol, cleaned)
+            ):
                 resolved_isins.add(cleaned)
     if len(resolved_isins) == 1:
         return next(iter(resolved_isins))
@@ -347,85 +509,52 @@ def _resolve_and_store_bc_rows(
     source_file: str,
     source_url: str,
     bhavcopy_rows: list[BhavcopyRow] | None = None,
+    session_before: Callable[[date], _DayShares | None] | None = None,
 ) -> dict[str, int]:
     """Resolve `(symbol, series) -> ISIN` using bundle-date bhavcopy, collapse agreed series, and upsert."""
-    by_sym_series: dict[tuple[str, str], BhavcopyRow] = {}
-    by_sym: dict[str, list[BhavcopyRow]] = {}
-    if bhavcopy_rows:
-        for br in bhavcopy_rows:
-            by_sym_series[(br.symbol, br.series)] = br
-            by_sym.setdefault(br.symbol, []).append(br)
+    shares = _DayShares(bhavcopy_rows or [])
+    sessions_before: dict[date, _DayShares | None] = {}
 
     # Step 1: Resolve each bc row BEFORE deduplicating repeated series.
-    resolved_entries: list[tuple[NseBcRow, str | None, str | None, BhavcopyRow | None, str]] = []
+    resolved_entries: list[_ResolvedRow] = []
     for row in bc_rows:
-        bhav_match = by_sym_series.get((row.symbol, row.series))
-        match_method = "bundle_bhavcopy_exact"
-        resolved_isin: str | None = bhav_match.isin if bhav_match is not None else None
-
-        if resolved_isin is None and row.symbol in by_sym:
-            eq_candidates = {
-                br.isin for br in by_sym[row.symbol] if br.series in ALLOWED_EQUITY_SERIES
-            }
-            if len(eq_candidates) == 1:
-                resolved_isin = next(iter(eq_candidates))
-                bhav_match = next(
-                    br for br in by_sym[row.symbol] if br.isin == resolved_isin
-                )
-                match_method = "bundle_bhavcopy_symbol"
-
-        if resolved_isin is None:
-            resolved_isin = _dated_instrument_isin_for_symbol(conn, row.symbol, row.ex_date)
-            match_method = "instruments_dated" if resolved_isin else "unresolved"
-
-        # Dated ISIN transition check around ex_date:
-        # If this observation is on/after ex_date and resolves to `resolved_isin`, check whether
-        # an earlier observation for the same (symbol, series) before ex_date (or a held instrument
-        # on ex_date - 1) had a different ISIN.
-        old_isin = resolved_isin
-        new_isin: str | None = None
-        if resolved_isin is not None and trade_date >= row.ex_date:
-            prior_feed = conn.execute(
-                """
-                SELECT isin FROM corporate_action_feed
-                WHERE source = 'nse_pr_bc'
-                  AND symbol = ?
-                  AND series = ?
-                  AND trade_date < ?
-                  AND isin IS NOT NULL
-                  AND isin != ?
-                ORDER BY trade_date DESC, id DESC
-                LIMIT 1
-                """,
-                (row.symbol, row.series, row.ex_date.isoformat(), resolved_isin),
-            ).fetchone()
-            if prior_feed is not None and prior_feed["isin"]:
-                old_isin = str(prior_feed["isin"])
-                new_isin = resolved_isin
-            else:
-                pre_ex_isin = _dated_instrument_isin_for_symbol(
-                    conn, row.symbol, row.ex_date - timedelta(days=1)
-                )
-                if pre_ex_isin is not None and pre_ex_isin != resolved_isin:
-                    old_isin = pre_ex_isin
-                    new_isin = resolved_isin
-
-        resolved_entries.append((row, old_isin, new_isin, bhav_match, match_method))
+        found = shares.find(row.symbol, row.series)
+        if found is None:
+            held_isin = _dated_instrument_isin_for_symbol(conn, row.symbol, row.ex_date)
+            method = "instruments_dated" if held_isin else "unresolved"
+            resolved_entries.append(_ResolvedRow(row, held_isin, None, None, method, None))
+            continue
+        share, method = found
+        old_isin, new_isin, old_isin_from = share.isin, None, None
+        # The record date can be some days after the ISIN changed, so it says nothing about it.
+        if not row.ex_date_from_record_date:
+            if (
+                session_before is not None
+                and trade_date >= row.ex_date
+                and row.ex_date not in sessions_before
+            ):
+                sessions_before[row.ex_date] = session_before(row.ex_date)
+            earlier = sessions_before.get(row.ex_date)
+            before = earlier.find(row.symbol, row.series) if earlier is not None else None
+            if before is not None:
+                old_isin, old_isin_from = before[0].isin, "previous_session"
+                new_isin = share.isin if share.isin != old_isin else None
+            elif pair := _isins_from_saved_announcement(conn, row, share.isin):
+                old_isin, new_isin = pair
+                old_isin_from = "same_announcement"
+        resolved_entries.append(
+            _ResolvedRow(row, old_isin, new_isin, share, method, old_isin_from)
+        )
 
     # Step 2: Collapse repeated series ONLY when resolved identities (isin, new_isin) agree.
-    grouped: dict[
-        tuple[str, str, str, str, str],
-        list[tuple[NseBcRow, str | None, str | None, BhavcopyRow | None, str]],
-    ] = {}
+    grouped: dict[tuple[str, str, str, str, str], list[_ResolvedRow]] = {}
     for entry in resolved_entries:
-        row, old_isin, new_isin, _br, _method = entry
-        norm_purpose = " ".join(row.raw_purpose.upper().split())
         gkey = (
-            row.symbol,
-            row.ex_date.isoformat(),
-            norm_purpose,
-            old_isin or "",
-            new_isin or "",
+            entry.row.symbol,
+            entry.row.ex_date.isoformat(),
+            " ".join(entry.row.raw_purpose.upper().split()),
+            entry.isin or "",
+            entry.new_isin or "",
         )
         grouped.setdefault(gkey, []).append(entry)
 
@@ -438,18 +567,22 @@ def _resolve_and_store_bc_rows(
         if bhavcopy_rows:
             record_nse_bhavcopy_membership(conn, bhavcopy_rows, in_tx=True)
         for entries in grouped.values():
-            entries.sort(key=lambda e: (_SERIES_PRIORITY.get(e[0].series, 99), e[0].series))
-            primary_row, old_isin, new_isin, bhav_match, match_method = entries[0]
-            deduped_series = [e[0].series for e in entries[1:]]
-            if old_isin is not None:
+            entries.sort(key=lambda e: (_SERIES_PRIORITY.get(e.row.series, 99), e.row.series))
+            primary = entries[0]
+            primary_row, bhav_match = primary.row, primary.share
+            deduped_series = [e.row.series for e in entries[1:]]
+            if primary.isin is not None:
                 resolved_count += 1
             detail: dict[str, Any] = {
-                "isin_match_method": match_method,
-                "original_series": [e[0].series for e in entries],
+                "isin_match_method": primary.match_method,
+                "original_series": [e.row.series for e in entries],
             }
+            if primary.old_isin_from is not None:
+                detail["old_isin_from"] = primary.old_isin_from
+                _replace_worse_rows(conn, primary)
             if deduped_series:
                 detail["deduped_series"] = deduped_series
-            only_record_date = all(e[0].ex_date_from_record_date for e in entries)
+            only_record_date = all(e.row.ex_date_from_record_date for e in entries)
             same_action = (
                 primary_row.symbol,
                 primary_row.raw_purpose,
@@ -534,8 +667,8 @@ def _resolve_and_store_bc_rows(
                     primary_row.record_date.isoformat() if primary_row.record_date else None,
                     primary_row.symbol,
                     primary_row.series,
-                    old_isin,
-                    new_isin,
+                    primary.isin,
+                    primary.new_isin,
                     primary_row.raw_purpose,
                     primary_row.event_category,
                     prev_close_str,
@@ -592,6 +725,7 @@ def save_feed_date_set(
 def _fetch_and_ingest_pr_day(
     conn: sqlite3.Connection,
     client: httpx.Client,
+    price_files: _PriceFiles,
     day: date,
     *,
     record_404_as_holiday: bool,
@@ -615,18 +749,24 @@ def _fetch_and_ingest_pr_day(
     if resp.status_code != 200:
         errors.append(f"{key}: HTTP {resp.status_code}")
         return None, False
+    price_files.errors.clear()
     try:
-        day_bhav, _ = _fetch_bundle_bhavcopy(client, day)
+        shares = price_files.on(day)
         day_res = ingest_nse_pr_zip_bytes(
             conn,
             trade_date=day,
             pr_zip_bytes=resp.content,
-            bhavcopy_rows=day_bhav,
+            bhavcopy_rows=shares.rows if shares is not None else None,
+            session_before=price_files.session_before,
         )
     except ValueError as exc:
         errors.append(f"{key}: {exc}")
         return None, True
-    added_covered.add(key)
+    if price_files.errors:
+        # The actions are saved, but an ISIN change can be missing. Read the day again next time.
+        errors.extend(price_files.errors)
+    else:
+        added_covered.add(key)
     return int(day_res["rows_upserted"]), True
 
 
@@ -637,6 +777,7 @@ def ingest_nse_pr_zip_bytes(
     pr_zip_bytes: bytes,
     bhavcopy_rows: list[BhavcopyRow] | None = None,
     source_url: str | None = None,
+    session_before: Callable[[date], _DayShares | None] | None = None,
 ) -> dict[str, Any]:
     """Parse an NSE PR zip in memory and store resolved structural rows in `corporate_action_feed`."""
     bc_filename, csv_text = extract_bc_csv_from_pr_zip(pr_zip_bytes)
@@ -650,6 +791,7 @@ def ingest_nse_pr_zip_bytes(
         source_file=source_file,
         source_url=url,
         bhavcopy_rows=bhavcopy_rows,
+        session_before=session_before,
     )
     return {
         "trade_date": trade_date.isoformat(),
@@ -708,13 +850,12 @@ def sync_nse_corporate_actions(
                 f"days of {target_date.isoformat()}."
             )
 
-        # Gap-fill recent weekdays strictly BEFORE latest_date FIRST (strictly oldest-first),
-        # then ingest latest_date LAST so prior_feed ISIN-transition detection on ex_date sees
-        # ex_date - 1 before ex_date!
+        # Oldest first, so the price file of the session before an ex-date is usually already read.
         no_data = load_feed_date_set(conn, NO_DATA_DAYS_KEY)
         covered = load_feed_date_set(conn, COVERED_DAYS_KEY)
         added_no_data: set[str] = set()
-        added_covered: set[str] = {latest_date.isoformat()}
+        added_covered: set[str] = set()
+        price_files = _PriceFiles(client)
         gaps_filled: list[str] = []
         gap_errors: list[str] = []
         total_rows_upserted = 0
@@ -731,6 +872,7 @@ def sync_nse_corporate_actions(
             upserted, _ = _fetch_and_ingest_pr_day(
                 conn,
                 client,
+                price_files,
                 day,
                 record_404_as_holiday=True,
                 no_data=no_data,
@@ -742,15 +884,18 @@ def sync_nse_corporate_actions(
                 total_rows_upserted += upserted
                 gaps_filled.append(key)
 
-        # Ingest latest_date last (after all prior gap days) so ISIN transitions resolve cleanly.
-        latest_bhav, bhav_err = _fetch_bundle_bhavcopy(client, latest_date)
+        price_files.errors.clear()
+        latest_shares = price_files.on(latest_date)
         latest_res = ingest_nse_pr_zip_bytes(
             conn,
             trade_date=latest_date,
             pr_zip_bytes=latest_zip,
-            bhavcopy_rows=latest_bhav,
+            bhavcopy_rows=latest_shares.rows if latest_shares is not None else None,
             source_url=latest_url,
+            session_before=price_files.session_before,
         )
+        if not price_files.errors:
+            added_covered.add(latest_date.isoformat())
         total_rows_upserted += int(latest_res["rows_upserted"])
 
         prune_before = (latest_date - timedelta(days=max(gap_fill_days, 366))).isoformat()
@@ -764,8 +909,8 @@ def sync_nse_corporate_actions(
             "parsed_rows": latest_res["parsed_rows"],
             "rows_upserted": total_rows_upserted,
             "rows_resolved": latest_res["rows_resolved"],
-            "bhavcopy_matched": bool(latest_bhav),
-            "bhavcopy_warning": bhav_err,
+            "bhavcopy_matched": latest_shares is not None and bool(latest_shares.rows),
+            "bhavcopy_warning": "; ".join(price_files.errors) or None,
             "gaps_filled": gaps_filled,
             "gap_errors": gap_errors,
         }
@@ -810,6 +955,7 @@ def backfill_nse_corporate_actions(
 
     own_client = http is None
     client = http or httpx.Client(timeout=30.0, follow_redirects=True, headers=BROWSER_HEADERS)
+    price_files = _PriceFiles(client)
     try:
         d = start_date
         while d <= end_date:
@@ -822,6 +968,7 @@ def backfill_nse_corporate_actions(
             upserted, reached_ingest = _fetch_and_ingest_pr_day(
                 conn,
                 client,
+                price_files,
                 day,
                 record_404_as_holiday=(day < today),
                 no_data=no_data,

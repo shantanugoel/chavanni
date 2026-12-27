@@ -41,7 +41,11 @@ from chavanni.core.ledger.engine import (
 from chavanni.core.ledger.listing import set_company_share_batch
 from chavanni.core.ledger.models import Ledger
 from chavanni.core.ledger.mutations import edit_event
-from chavanni.core.ledger.quality import UNMATCHED_FOREIGN_SALE_NOTE, UNMATCHED_SALE_NOTE
+from chavanni.core.ledger.quality import (
+    MISSING_SPLIT_HINT,
+    UNMATCHED_FOREIGN_SALE_NOTE,
+    UNMATCHED_INDIAN_SHARE_SALE_NOTE,
+)
 from chavanni.core.pans import pan_ids
 from chavanni.core.rsu import RSU_EMPLOYER_TAX_INR_KEY
 from chavanni.core.tax import foreign
@@ -930,14 +934,14 @@ def test_a_short_foreign_sale_says_a_split_may_be_missing(book: Book) -> None:
     book.add(indian, "SELL", "2026-11-16", "10", "400", currency="INR")
     ledger = book.ledger()
     causes = {u.instrument_id: u.cause for u in compute_unmatched_sales(ledger)}
-    assert causes == {foreign: UNMATCHED_FOREIGN_SALE_NOTE, indian: UNMATCHED_SALE_NOTE}
+    assert causes == {foreign: UNMATCHED_FOREIGN_SALE_NOTE, indian: UNMATCHED_INDIAN_SHARE_SALE_NOTE}
     assert {r.instrument_id: r.note for r in book.gains().incomplete_rows} == causes
     details = {
         i["instrument_id"]: i["detail"]
         for i in build_data_health(ledger, book.conn, book.cfg, pan=PAN_A)["items"]
         if i["code"] == "unmatched_disposal"
     }
-    assert details == {foreign: "A split may also not be recorded.", indian: None}
+    assert details == {foreign: "A split may also not be recorded.", indian: MISSING_SPLIT_HINT}
 
 
 def test_the_residency_request_names_each_person_and_opens_their_tax_page(book: Book) -> None:
