@@ -64,8 +64,8 @@ On E\*TRADE's site, open **At Work → My Account** and download these Excel fil
 
 Upload them together, in any order. The files name no account, so each new upload asks whose they are.
 
-- **Shares for tax:** a vest adds the shares you received. If Benefit History shows tax paid but not the shares kept back for it, the preview says so: import the Gains & Losses file, or enter those sales by hand.
-- **Sales:** Benefit History lists your sales but not what you got for them, so import Gains & Losses for every year you sold. Until then, **Quality** says what's missing, and [later sales of that share are left out of gains](tax-rules.md#foreign-shares-and-dividends).
+- **Shares for tax:** a vest adds the shares you received. If Benefit History shows tax paid but not the shares kept back for it, the preview says so: if shares were sold for tax, import the Gains & Losses file or enter those sales by hand.
+- **Sales:** Benefit History lists your sales but not what you got for them, so import Gains & Losses too. Until then, **Quality** says what's missing, and [later sales of that share are left out of gains](tax-rules.md#foreign-shares-and-dividends).
 - **Dividends:** the cash file names the company, not the ticker, so the app may ask which holding it is. For a reinvested dividend, enter the shares it bought by hand. Wires and other cash movements are skipped.
 - **Not supported:** stock options. `ByBenefitType.xlsx`, statement PDFs and trade confirmations can't be imported, and the app says what to download instead.
 
@@ -85,7 +85,7 @@ For a US share or ETF, choose **Currency: USD ($)** and give its ticker, so its 
 
 - **Dividend:** enter the amount before foreign tax, then the tax withheld, its date and country.
 - **RSU vest** (asset kind **Stock**): enter **Shares vested** and **Market value per share**. Under **Tax at vest**, choose **Shares withheld for tax (never issued)** to add only the shares you received, or **Shares sold to cover tax** to add them all along with that sale.
-- **ESPP purchase:** add a **Buy** at the market value on the purchase date, not the discounted price. **Full market value per share used for salary tax (₹)** is optional.
+- **ESPP purchase:** add a **Buy** at the market value on the purchase date, not the discounted price. **Full market value per share used for salary tax (₹)** is optional, but without it Chavanni treats this as an ordinary purchase, and you may need to confirm **Company share** in **Quality**.
 - **Prices:** US closing prices are fetched daily unless **Per-holding price lookups** is off. To type one, open the holding and press **Set price** or **Enter price by hand**. This also works for Indian shares, ETFs, mutual funds and SGBs.
 
 To enter the same thing again, open the holding and press **Duplicate** on a transaction. The form opens with the account and amounts filled in, one month later. Prices are left blank, and so are a mutual fund's units, because those differ from day to day. For EPF, PPF and fixed deposits, **Repeat every month until** adds a contribution or interest on several dates in one go; press a date to leave it out. When you start from **Duplicate**, dates on which that account already has the same type of entry are skipped.
@@ -130,7 +130,7 @@ The **Tax** screen is per person and financial year, with three tabs, and a four
 - **Realized gains:** FIFO gains by section and rate (equity LTCG/STCG, specified funds, other assets) with grandfathering at 31 Jan 2018 and the 23 July 2024 rate split. Incomplete sales are listed separately with what is missing. The Schedule 112A CSV is downloadable from this tab.
 - **Tax harvesting:** gain and loss options to discuss, with offsetting and exemption headroom. Restricted or unverified items say why. Nothing is written to the ledger until you record a sale.
 - **Dividends & Interest:** dividend and interest income by the five Form ITR-2 periods, including EPF/PPF interest rules and years not yet covered by a checked form.
-- **Foreign assets:** shown when the person had foreign shares or dividends that year. It has Schedule FA table A3, by calendar year, and foreign dividends and tax by country for Form 67, or Form 44 from FY 2026-27. What's missing is listed. **Get missing prices** asks Yahoo Finance for them, including for shares you've sold. Everything here is marked **Not verified**; see [the rules](tax-rules.md#schedule-fa-and-foreign-tax-worksheets).
+- **Foreign assets:** shown when the person has foreign activity in the financial year or in the calendar year that Schedule FA covers. It has Schedule FA table A3, by calendar year, and foreign dividends and tax by country for Form 67, or Form 44 from FY 2026-27. What's missing is listed. **Get missing prices** asks Yahoo Finance for them, including for shares you've sold. Everything here is marked **Not verified**; see [the rules](tax-rules.md#schedule-fa-and-foreign-tax-worksheets).
 
 With foreign shares, the screen asks whether the person was resident and ordinarily resident in India that year. Foreign gains, dividends and Schedule FA figures are left out until you answer **Yes**, and each year is answered on its own. [Which of them are worked out](tax-rules.md#foreign-shares-and-dividends) is in the tax rules.
 

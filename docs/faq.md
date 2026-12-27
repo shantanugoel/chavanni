@@ -2,7 +2,7 @@
 
 ### Is Chavanni fully offline?
 
-Your ledger, statements, and PANs stay local, and there are no paid APIs. Chavanni downloads public market data from AMFI, NSE, BSE (only for shares that only BSE lists), mfapi.in, Yahoo Finance, and GitHub. Some requests name what you hold: fund codes go to mfapi.in, and Indian and US tickers to Yahoo Finance. **Get missing prices** in **Tax → Foreign assets** also sends tickers of US shares you've since sold. To stop all of these, turn off **Per-holding price lookups** in **Settings → Sync & Backups**; US share prices can then be typed by hand in Holdings. The NPS bulk NAV download is off by default. A phone webhook or a connected app sends out what you allow, once you set it up. Sample mode makes no network requests. See [What leaves your machine](operations.md#what-leaves-your-machine).
+Your ledger, statements, and PANs stay local, and there are no paid APIs. Chavanni downloads public market data from AMFI, NSE, BSE (only for shares that only BSE lists), mfapi.in, Yahoo Finance, and GitHub. Some requests name what you hold: fund codes go to mfapi.in, and Indian and US tickers to Yahoo Finance. Importing a statement, and **Get missing prices** in **Tax → Foreign assets**, can also send tickers of US shares you've since sold. To stop all of these, turn off **Per-holding price lookups** in **Settings → Sync & Backups**; US share prices can then be typed by hand in Holdings. The NPS bulk NAV download is off by default. A phone webhook or a connected app sends out what you allow, once you set it up. Sample mode makes no network requests. See [What leaves your machine](operations.md#what-leaves-your-machine).
 
 ### Why can't I create a passkey on `127.0.0.1` or `http://192.168.x.x`?
 

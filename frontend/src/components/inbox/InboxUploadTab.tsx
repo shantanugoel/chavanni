@@ -138,8 +138,8 @@ export const InboxUploadTab: React.FC<{
                   </span>
                   <span className="block text-xs">
                     Supports: CAMS / KFintech / MFCentral MF CAS PDF · NSDL / CDSL Demat CAS PDF · Zerodha
-                    Console CSV / XLSX · E*TRADE Stock Plan XLSX · Charles Schwab CSV · Groww, Kuvera and Upstox
-                    CSV · CDSL Easi transaction file or CSV · Chavanni CSV · any other CSV or Excel file,
+                    Console CSV / XLSX · E*TRADE Stock Plan XLSX · Charles Schwab CSV · Groww, Kotak Neo,
+                    Kuvera and Upstox CSV · CDSL Easi transaction file or CSV · Chavanni CSV · any other CSV or Excel file,
                     by matching its columns
                   </span>
                 </span>

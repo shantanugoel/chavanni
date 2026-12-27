@@ -105,7 +105,7 @@ A split that also changes the ISIN is two entries, `SPLIT` and `ISIN_CHANGE`. `e
 `propose_transaction_changes` and `POST /api/ext/propose/transaction-changes` take the same body: `changes`, and optional `evidence`, `retry_key` and `title`. Each entry in `changes` has `op` (`transaction_edit` or `transaction_delete`), `event_id` from `list_events`, `expected`, an optional `reason` and, for an edit, `changes`.
 
 - **`expected`** is the row as it is stored now. It needs `event_type`, `trade_date`, and `quantity`, `price`, `amount` and `fees` copied from `exact_quantity`, `exact_price`, `exact_amount` and `exact_fees`. It may also have `cost_known`, `acquired_on`, `employee_amount`, `employer_amount`, `voluntary_amount` and `taxable_corpus`.
-- **`changes`** takes any of these 20 fields. Fields left out stay as they are.
+- **`changes`** takes any of these 20 fields. Changing a trade's quantity, price or amount can recalculate its price or amount.
   - Can't be cleared: `event_type`, `trade_date`, `quantity`, `price`, `amount`, `fees`, `cost_known`.
   - `""` or `null` clears: `acquired_on`, `employee_amount`, `employer_amount`, `voluntary_amount`, `taxable_corpus`, `vested_shares`, `withheld_shares`, `salary_tax_withheld`, `employer_tax_inr_per_share`, `rsu_vest_key`, `linked_vest_key`, `grant_number`, `vest_date`.
 - A foreign dividend's tax (`foreign_tax_withheld`, `dividend_tax_date`, `dividend_tax_country`) can't be edited this way.
@@ -133,7 +133,7 @@ Token management is in **Settings → Connected apps & AI** or via `chavanni mcp
   > Check my holdings via `get_holdings` and `get_reconcile_status`. If a stock split or ISIN change explains a unit mismatch, call `propose_corporate_action` with the exact ratio, ex-date, and exchange announcement URL/quote so I can review the before/after impact in Inbox.
 
 - **Bulk transaction fixes or duplicate cleanup (via `propose_transaction_changes`)**:
-  > List my FY 2024-25 equity trades via `list_events`. For every trade missing brokerage fees, match it against my contract note and call `propose_transaction_changes` with `op: "transaction_edit"`, exact `expected` values from `exact_*`, and the updated `fees` so I can review each diff, untick any row I want to skip, and approve or undo the whole batch in Inbox.
+  > List my FY 2024-25 equity trades via `list_events`. For every trade missing brokerage fees, match it against my contract note and call `propose_transaction_changes` with `op: "transaction_edit"`, `expected` copied from the row (numbers from `exact_*`), and the updated `fees` so I can review each diff, untick any row I want to skip, and approve or undo the whole batch in Inbox.
 
 ### Use your own agent for corporate actions
 

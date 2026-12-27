@@ -3061,8 +3061,9 @@ def create_mcp_server(
           `taxable_corpus`)
         - `reason` (optional): short explanation shown to the owner
         - `changes` (required for `"transaction_edit"`): non-empty subset of the 20 editable fields.
-          Omitted fields stay unchanged. 7 can't be cleared (`event_type`, `trade_date`,
-          `quantity`, `price`, `amount`, `fees`, `cost_known`); pass `""` or `null` to clear the
+          Changing a trade's quantity, price or amount can recalculate its price or amount.
+          7 can't be cleared (`event_type`, `trade_date`, `quantity`, `price`, `amount`, `fees`,
+          `cost_known`); pass `""` or `null` to clear the
           other 13 (`acquired_on`, `employee_amount`, `employer_amount`, `voluntary_amount`,
           `taxable_corpus`, `vested_shares`, `withheld_shares`, `salary_tax_withheld`,
           `employer_tax_inr_per_share`, `rsu_vest_key`, `linked_vest_key`, `grant_number`,
