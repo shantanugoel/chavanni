@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Smoke-check a fresh install: health, sign-in, sample data and leaving sample data.
+"""Smoke-check a fresh install: health, sign-in, the first backup, and sample data in and out.
 
 Uses only the standard library so it also runs on the CI host against the Docker container.
 Usage: check_fresh_install.py <base-url> <session-cookie-value>
@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import sys
+import time
 import urllib.error
 import urllib.request
 
@@ -35,6 +36,27 @@ def request(
         raise SystemExit(f"{method} {path} failed with HTTP {exc.code}: {text}") from exc
 
 
+def wait_for_startup_backup(base: str, session: str) -> None:
+    """Wait for the backup the web server takes when it catches up on jobs at startup.
+
+    A `chavanni run backup` started while it runs is refused. Loading sample data before the
+    catch-up has begun would skip it.
+    """
+    # The catch-up runs the feed jobs first, one after another.
+    deadline = time.monotonic() + 300
+    while True:
+        _status, runs = request(base, "/api/jobs", session)
+        backup = next((run for run in runs if run["job_name"] == "backup"), None)
+        if backup and backup["status"] == "ok":
+            return
+        if backup and backup["status"] == "failed":
+            raise SystemExit(f"The startup backup failed: {backup['error']}")
+        if time.monotonic() > deadline:
+            state = backup["status"] if backup else "not started"
+            raise SystemExit(f"The startup backup had not finished after 5 minutes ({state}).")
+        time.sleep(0.5)
+
+
 def main() -> int:
     if len(sys.argv) != 3:
         raise SystemExit("Usage: check_fresh_install.py <base-url> <session-cookie-value>")
@@ -50,6 +72,8 @@ def main() -> int:
 
     status, holdings = request(base, "/api/holdings", session)
     assert status == 200 and holdings == [], f"fresh real install should be empty: {holdings}"
+
+    wait_for_startup_backup(base, session)
 
     status, entered = request(base, "/api/sample-data/enter", session, "POST")
     assert status == 200 and entered["data_mode"] == "sample", entered
