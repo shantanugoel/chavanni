@@ -52,7 +52,7 @@ Chavanni exposes 15 strictly read-only tools backed by `connect_ro` (`?mode=ro` 
 | `get_reconcile_status` | Statement reconciliation comparisons |
 | `get_job_status` | Recent feed/job status. PAN-limited tokens get each job's status and data date, without counts, tickers or error texts. |
 | `get_realized_gains` | Realized gains for a PAN and financial year. Foreign share sales add the currency figures, the rates used and the gain by the other common method |
-| `get_tax_harvesting` | Harvesting candidates and headroom |
+| `get_tax_harvesting` | Harvesting candidates, headroom and funds' published exit-load terms |
 | `get_look_through` | Look-through company exposure and coverage, and the plan audit with published expense ratios |
 | `get_income_summary` | Dividends and interest for a PAN and financial year |
 | `get_foreign_tax_worksheets` | Schedule FA rows by calendar year and foreign tax by country, for one person and financial year. Asks for a `pan` when the token can see more than one. `null` means not known; `missing` says what to add |

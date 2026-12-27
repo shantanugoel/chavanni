@@ -292,8 +292,8 @@ LEFT_OUT_COLUMNS: dict[str, dict[str, str]] = {
 REBUILT_FROM_FEED_TABLES: frozenset[str] = frozenset()
 LEFT_OUT_TABLES: dict[str, str] = {
     "fund_expense_ratios": (
-        "Public expense ratios for every mutual fund scheme; the next sync downloads them again "
-        "and they are not part of the user's ledger."
+        "Public expense ratios and exit-load terms for every mutual fund scheme; the next sync "
+        "downloads them again and they are not part of the user's ledger."
     ),
     "job_runs": "Operational job history; feeds and backups rebuild their own runs after import.",
     "secrets": (

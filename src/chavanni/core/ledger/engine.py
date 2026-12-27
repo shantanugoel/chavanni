@@ -37,6 +37,7 @@ from chavanni.core.ledger.account_links import (
 from chavanni.core.ledger.account_links import account_role as _account_role
 from chavanni.core.ledger.action_rows import ACTION_WORDS_RE, settle_replaced_share_rows
 from chavanni.core.ledger.cash import CASH_LEDGER_KINDS, FIXED_DEPOSIT_KIND, is_summary_deposit
+from chavanni.core.ledger.exit_loads import load_fund_exit_loads
 from chavanni.core.ledger.expense_ratios import load_fund_expense_ratios
 from chavanni.core.ledger.fmv_2018 import listed_fmv_for_isin
 from chavanni.core.ledger.isin_history import link_resolution
@@ -1601,6 +1602,7 @@ def load_ledger(
         mf_holdings=mf_holdings,
         import_latest_dates=import_latest_dates,
         fund_expense_ratios=load_fund_expense_ratios(conn, instruments.values()),
+        fund_exit_loads=load_fund_exit_loads(conn, instruments.values()),
         import_coverage=import_coverage,
         statement_account_lists=account_lists,
         source_events=final_source_events,

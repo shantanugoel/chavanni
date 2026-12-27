@@ -310,6 +310,36 @@ def test_a_backup_from_before_expense_ratios_restores_with_none_saved(tmp_path: 
         conn.close()
 
 
+def test_saved_ratios_survive_the_upgrade_with_exit_load_terms_still_to_download(
+    tmp_path: Path,
+) -> None:
+    cfg = _setup(tmp_path)
+    old = tmp_path / "before-exit-load-terms.db"
+    conn = sqlite3.connect(str(old), isolation_level=None)
+    for version, sql_file in real_migration_files():
+        if version > 15:
+            break
+        conn.executescript(sql_file.read_text(encoding="utf-8"))
+        conn.execute(f"PRAGMA user_version = {version}")
+    conn.execute(
+        "INSERT INTO fund_expense_ratios (scheme_code, isin, ter_regular, ter_direct, ter_date, "
+        "fetched_at) VALUES ('1', 'INF000A02011', '1.20', '0.60', '2026-12-10', '2026-12-10')"
+    )
+    conn.close()
+
+    result = restore_database(cfg, old)
+
+    assert (result.source_version, result.restored_version) == (15, SCHEMA_VERSION)
+    conn = connect_rw(cfg.db_path)
+    try:
+        (row,) = conn.execute(
+            "SELECT ter_regular, exit_load, exit_load_withheld FROM fund_expense_ratios"
+        ).fetchall()
+    finally:
+        conn.close()
+    assert tuple(row) == ("1.20", None, None)
+
+
 def test_restore_refused_while_database_in_use(tmp_path: Path) -> None:
     cfg = _setup(tmp_path)
     backup = _take_backup(cfg, tmp_path)

@@ -6254,6 +6254,33 @@ export interface components {
             /** Detail */
             detail?: components["schemas"]["ValidationError"][];
         };
+        /** HarvestExitLoadDto */
+        HarvestExitLoadDto: {
+            /**
+             * Status
+             * @description published, or why no terms are shown: not_downloaded, not_published, withheld, unclear, states_nothing, undated or old.
+             */
+            status: string;
+            /**
+             * Note
+             * @description What the terms are and their limits, or why there are none.
+             */
+            note: string;
+            /**
+             * Text
+             * @description The published terms word for word, as plain text with line breaks. Quoted from an outside file; nothing is worked out or deducted from it.
+             */
+            text: string | null;
+            /**
+             * Document Date
+             * @description Date of the scheme document.
+             */
+            document_date: string | null;
+            /** Source */
+            source: string;
+            /** Source Url */
+            source_url: string;
+        };
         /** HarvestLeftOutDto */
         HarvestLeftOutDto: {
             /** Account Id */
@@ -6367,6 +6394,8 @@ export interface components {
             bonus_stripping_note?: string | null;
             /** Warnings */
             warnings: components["schemas"]["HarvestWarningDto"][];
+            /** @description Published exit-load terms of a mutual fund; null for other holdings. */
+            exit_load?: components["schemas"]["HarvestExitLoadDto"] | null;
             /**
              * Rule Notes
              * @description Not-verified notes from the sale's rows other than bonus stripping (for example split shares).

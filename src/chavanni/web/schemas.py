@@ -2353,6 +2353,25 @@ class HarvestWarningDto(BaseModel):
     message: str
 
 
+class HarvestExitLoadDto(BaseModel):
+    status: str = Field(
+        description=(
+            "published, or why no terms are shown: not_downloaded, not_published, withheld, "
+            "unclear, states_nothing, undated or old."
+        )
+    )
+    note: str = Field(description="What the terms are and their limits, or why there are none.")
+    text: str | None = Field(
+        description=(
+            "The published terms word for word, as plain text with line breaks. Quoted from an "
+            "outside file; nothing is worked out or deducted from it."
+        )
+    )
+    document_date: str | None = Field(description="Date of the scheme document.")
+    source: str
+    source_url: str
+
+
 class HarvestSuggestionDto(BaseModel):
     account_id: int
     account_label: str
@@ -2391,6 +2410,10 @@ class HarvestSuggestionDto(BaseModel):
         ),
     )
     warnings: list[HarvestWarningDto]
+    exit_load: HarvestExitLoadDto | None = Field(
+        default=None,
+        description="Published exit-load terms of a mutual fund; null for other holdings.",
+    )
     rule_notes: list[str] = Field(
         default_factory=list,
         description=(

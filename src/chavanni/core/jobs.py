@@ -368,7 +368,15 @@ def _fund_costs_due(conn: sqlite3.Connection) -> bool:
     if get_app_settings(conn).get("sched_sync_fund_costs_enabled", "true") != "true":
         return False
     last = latest_feed_data_date(conn, "sync-fund-costs")
-    return last is None or (today_ist() - last).days >= _FUND_COSTS_REFRESH_DAYS
+    if last is None or (today_ist() - last).days >= _FUND_COSTS_REFRESH_DAYS:
+        return True
+    # Ratios saved before exit-load terms were kept: get the terms now rather than next week.
+    return (
+        conn.execute(
+            "SELECT 1 FROM fund_expense_ratios WHERE exit_load_withheld IS NULL LIMIT 1"
+        ).fetchone()
+        is not None
+    )
 
 
 def _run_sync_fund_costs(conn: sqlite3.Connection, _config: Config) -> dict[str, object]:

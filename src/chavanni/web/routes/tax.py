@@ -23,6 +23,7 @@ from chavanni.core.ledger.engine import (
     automatic_fund_class,
     load_ledger,
 )
+from chavanni.core.ledger.exit_loads import exit_load_payload
 from chavanni.core.ledger.fmv_2018 import USER_SOURCE as FMV_USER_SOURCE
 from chavanni.core.ledger.fmv_2018 import (
     clear_user_fmv_2018,
@@ -128,6 +129,7 @@ from chavanni.web.schemas import (
     ForeignWorksheetsResponse,
     GainSectionTotalDto,
     GainsResponse,
+    HarvestExitLoadDto,
     HarvestLeftOutDto,
     HarvestReasonDto,
     HarvestSuggestionDto,
@@ -1031,6 +1033,9 @@ def get_tax_harvest(
                 warnings=[
                     HarvestWarningDto(code=w.code, message=w.message) for w in c.warnings
                 ],
+                exit_load=(
+                    HarvestExitLoadDto(**exit_load_payload(c.exit_load)) if c.exit_load else None
+                ),
                 rule_notes=list(c.rule_notes),
                 rule_ids=list(c.rule_ids),
                 rules=[TaxRuleDto(**item) for item in rules_payload(c.rule_ids, res.fy)],

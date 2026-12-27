@@ -129,7 +129,7 @@ If an entry, edit, or delete would leave a sale larger than the recorded holding
 The **Tax** screen is per person and financial year, with three tabs, and a fourth for foreign shares:
 
 - **Realized gains:** FIFO gains by section and rate (equity LTCG/STCG, specified funds, other assets) with grandfathering at 31 Jan 2018 and the 23 July 2024 rate split. Incomplete sales are listed separately with what is missing. The Schedule 112A CSV is downloadable from this tab.
-- **Tax harvesting:** gain and loss options to discuss, with offsetting and exemption headroom. Restricted or unverified items say why. Nothing is written to the ledger until you record a sale.
+- **Tax harvesting:** gain and loss options to discuss, with offsetting and exemption headroom. Restricted or unverified items say why. Mutual fund options show the fund's published exit-load terms, which the estimate doesn't include. Nothing is written to the ledger until you record a sale.
 - **Dividends & Interest:** dividend and interest income by the five Form ITR-2 periods, including EPF/PPF interest rules and years not yet covered by a checked form.
 - **Foreign assets:** shown when the person has foreign activity in the financial year or in the calendar year that Schedule FA covers. It has Schedule FA table A3, by calendar year, and foreign dividends and tax by country for Form 67, or Form 44 from FY 2026-27. What's missing is listed. **Get missing prices** asks Yahoo Finance for them, including for shares you've sold. Everything here is marked **Not verified**; see [the rules](tax-rules.md#schedule-fa-and-foreign-tax-worksheets).
 

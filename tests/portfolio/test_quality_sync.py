@@ -433,6 +433,30 @@ def test_sync_all_downloads_expense_ratios_weekly_without_looking_at_holdings(
     assert ("sync_fund_costs" in res.summary) is downloads
 
 
+def test_sync_all_downloads_again_when_the_saved_ratios_came_without_exit_load_terms(
+    tmp_path: Path,
+) -> None:
+    cfg = _cfg(tmp_path)
+    conn = connect_rw(cfg.db_path)
+    with write_tx(conn):
+        conn.execute(
+            "INSERT INTO job_runs (job_name, status, started_at, finished_at, summary) "
+            "VALUES ('sync-fund-costs', 'ok', '2026-12-20', '2026-12-20', "
+            "'{\"data_date\": \"2026-12-20\"}')"
+        )
+        conn.execute(
+            "INSERT INTO fund_expense_ratios (scheme_code, fetched_at) VALUES ('1', '2026-12-20')"
+        )
+    conn.close()
+
+    assert _sync_all_with_fund_costs(cfg)[1] is True
+    conn = connect_rw(cfg.db_path)
+    with write_tx(conn):
+        conn.execute("UPDATE fund_expense_ratios SET exit_load_withheld = 0")
+    conn.close()
+    assert _sync_all_with_fund_costs(cfg)[1] is False
+
+
 def test_expense_ratios_are_not_downloaded_while_sample_data_is_showing(tmp_path: Path) -> None:
     cfg = _cfg(tmp_path)
     write_active_mode(cfg, "sample")

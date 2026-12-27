@@ -2,6 +2,7 @@ import type { components } from "../../api/schema";
 import { QualityBadge } from "../common/QualityBadge";
 import { Money } from "../money/Money";
 import { Badge, Card } from "../ui";
+import { ExitLoadTerms } from "./ExitLoadTerms";
 import { EvidenceBadge, RuleDetails } from "./RuleDetails";
 import { rowEvidence, unitsLabel } from "../../lib/tax";
 import { maskInrText } from "../../lib/privacy";
@@ -99,6 +100,7 @@ export function HarvestSuggestionCard({
           ))}
         </ul>
       )}
+      {c.exit_load && <ExitLoadTerms terms={c.exit_load} />}
     </Card>
   );
 }

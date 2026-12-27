@@ -1,9 +1,9 @@
-"""Matching the ledger's mutual funds to their published expense ratios."""
+"""Matching the ledger's mutual funds to their published rows, and their expense ratios."""
 
 from __future__ import annotations
 
 import sqlite3
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from datetime import date
 from decimal import Decimal
 
@@ -14,13 +14,15 @@ EXPENSE_RATIO_SOURCE = "TigZig, from AMFI filings"
 EXPENSE_RATIO_SOURCE_URL = "https://www.tigzig.com/apis/mf-nav"
 
 # Only rows for funds the ledger names, in a fixed order, so the report cache can hash the result.
-# `fetched_at` is left out: downloading the same figures again changes no report.
-LEDGER_EXPENSE_RATIOS_SQL = """
+# `fetched_at` is left out: downloading the same figures again changes no report. An INF ISIN is a
+# fund's, even where the ledger holds it as a share or ETF.
+LEDGER_FUND_ROWS_SQL = """
     WITH funds AS (
         SELECT upper(trim(isin)) AS isin, trim(amfi_code) AS code
-        FROM instruments WHERE kind = 'mutual_fund'
+        FROM instruments WHERE kind = 'mutual_fund' OR upper(trim(isin)) LIKE 'INF%'
     )
-    SELECT scheme_code, isin, isin2, ter_regular, ter_direct, ter_date
+    SELECT scheme_code, isin, isin2, ter_regular, ter_direct, ter_date,
+           is_active, exit_load, exit_load_withheld, document_date
     FROM fund_expense_ratios
     WHERE isin IN (SELECT isin FROM funds)
        OR isin2 IN (SELECT isin FROM funds)
@@ -29,27 +31,35 @@ LEDGER_EXPENSE_RATIOS_SQL = """
 """
 
 
-def load_fund_expense_ratios(
+def matched_fund_rows(
     conn: sqlite3.Connection, instruments: Iterable[Instrument]
-) -> dict[int, FundExpenseRatio]:
-    """Published ratios by instrument id. A fund with none published has no entry."""
+) -> Iterator[tuple[Instrument, list[sqlite3.Row]]]:
+    """Each instrument with the published rows that could be its own: by ISIN, or by AMFI code
+    only when it has no ISIN."""
     by_isin: dict[str, list[sqlite3.Row]] = {}
     by_code: dict[str, sqlite3.Row] = {}
-    for row in conn.execute(LEDGER_EXPENSE_RATIOS_SQL):
+    for row in conn.execute(LEDGER_FUND_ROWS_SQL):
         by_code[row["scheme_code"]] = row
         for isin in {row["isin"], row["isin2"]} - {None}:
             by_isin.setdefault(isin, []).append(row)
 
-    out: dict[int, FundExpenseRatio] = {}
     for inst in instruments:
-        if inst.kind != "mutual_fund":
-            continue
         isin = (inst.isin or "").strip().upper()
         if isin:
-            candidates = by_isin.get(isin, [])
+            yield inst, by_isin.get(isin, [])
         else:
             row = by_code.get((inst.amfi_code or "").strip())
-            candidates = [row] if row is not None else []
+            yield inst, [row] if row is not None else []
+
+
+def load_fund_expense_ratios(
+    conn: sqlite3.Connection, instruments: Iterable[Instrument]
+) -> dict[int, FundExpenseRatio]:
+    """Published ratios by instrument id. A fund with none published has no entry."""
+    out: dict[int, FundExpenseRatio] = {}
+    for inst, candidates in matched_fund_rows(conn, instruments):
+        if inst.kind != "mutual_fund":
+            continue
         published = {
             (
                 Decimal(r["ter_regular"]) if r["ter_regular"] else None,

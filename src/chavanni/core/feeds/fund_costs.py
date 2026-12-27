@@ -1,10 +1,11 @@
-"""Published mutual fund expense ratios (TigZig's copy of the AMFI filings).
+"""Published mutual fund expense ratios and exit-load terms (TigZig's copy of the filings).
 
 One public file covers every scheme. All of it is stored and matched on this machine, and the
 download never depends on what the ledger holds, so the request says nothing about it.
 
 A damaged, incomplete or much shorter file is refused as a whole and the saved ratios are kept.
-A single value that can't be read is stored as missing, never guessed.
+A single value that can't be read is stored as missing, never guessed. Exit-load terms are kept
+word for word, and a file without their columns still saves the ratios.
 """
 
 from __future__ import annotations
@@ -12,10 +13,11 @@ from __future__ import annotations
 import csv
 import gzip
 import io
+import re
 import sqlite3
 import tempfile
 import zlib
-from datetime import date
+from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 from typing import IO
 
@@ -32,6 +34,8 @@ MIN_SCHEMES = 5000
 # Far above any expense ratio SEBI allows, in percent: a larger value is a mistake in the file.
 _MAX_TER = Decimal("10")
 _COLUMNS = ("scheme_code", "isin", "isin2", "ter_date", "ter_regular", "ter_direct", "source")
+# Not required: without all of them there are no terms, and the ratios are unaffected.
+_TERMS_COLUMNS = ("is_active", "ssd_exit_load", "ssd_doc_date", "ssd_withheld_fields")
 _KEPT = "kept saved expense ratios."
 
 
@@ -96,14 +100,43 @@ def _past_date(raw: str, today: date) -> str | None:
     return value.isoformat() if value <= today else None
 
 
-def _parse(text: IO[str], today: date) -> list[tuple[str | None, ...]]:
-    """One row per mutual fund scheme: code, ISINs, Regular and Direct ratio, ratio date."""
-    rows: dict[str, tuple[str | None, ...]] = {}
+def _document_date(raw: str, today: date) -> str | None:
+    """The day of a scheme document's timestamp, such as `2026-09-01 13:54:38`."""
+    try:
+        value = datetime.fromisoformat(raw).date()
+    except ValueError:
+        return None
+    return value.isoformat() if value <= today else None
+
+
+def _terms(record: dict[str, str], today: date) -> tuple[int, str | None, int, str | None]:
+    """Whether the scheme is active, its exit-load text, whether that was withheld, and its date."""
+    cell = {c: (record[c] or "").strip() for c in _TERMS_COLUMNS}
+    # Written as `reason:field,field`.
+    withheld = "exit_load" in re.split(r"[:,\s]+", cell["ssd_withheld_fields"])
+    text = cell["ssd_exit_load"].replace("\r\n", "\n")
+    return (
+        int(cell["is_active"].lower() == "true"),
+        None if withheld else text or None,
+        int(withheld),
+        _document_date(cell["ssd_doc_date"], today),
+    )
+
+
+# Saved for a file without the terms columns: downloaded, with nothing filed.
+_NO_TERMS = (None, None, 0, None)
+
+
+def _parse(text: IO[str], today: date) -> list[tuple[str | int | None, ...]]:
+    """One row per mutual fund scheme: code, ISINs, Regular and Direct ratio, ratio date, then
+    the four values of `_terms`."""
+    rows: dict[str, tuple[str | int | None, ...]] = {}
     try:
         reader = csv.DictReader(text)
         missing = [c for c in _COLUMNS if c not in (reader.fieldnames or ())]
         if missing:
             raise _damaged(f"has no {', '.join(missing)} column")
+        has_terms = all(c in (reader.fieldnames or ()) for c in _TERMS_COLUMNS)
         for record in reader:
             cell = {c: (record[c] or "").strip() for c in _COLUMNS}
             # The file also lists SEBI's Specialised Investment Funds, which aren't mutual funds.
@@ -119,6 +152,7 @@ def _parse(text: IO[str], today: date) -> list[tuple[str | None, ...]]:
                 _ratio(cell["ter_regular"]),
                 _ratio(cell["ter_direct"]),
                 _past_date(cell["ter_date"], today),
+                *(_terms(record, today) if has_terms else _NO_TERMS),
             )
     except UnicodeDecodeError as exc:
         raise _damaged("is not valid UTF-8") from exc
@@ -128,7 +162,7 @@ def _parse(text: IO[str], today: date) -> list[tuple[str | None, ...]]:
 
 
 def sync_fund_costs(conn: sqlite3.Connection, http: httpx.Client | None = None) -> dict[str, object]:
-    """Download the expense ratio file and replace the saved ratios with it."""
+    """Download the fund costs file and replace the saved ratios and exit-load terms with it."""
     today = today_ist()
     raw = _download(http)
     with tempfile.TemporaryFile() as unpacked:
@@ -149,14 +183,16 @@ def sync_fund_costs(conn: sqlite3.Connection, http: httpx.Client | None = None) 
         conn.execute("DELETE FROM fund_expense_ratios")
         conn.executemany(
             "INSERT INTO fund_expense_ratios "
-            "(scheme_code, isin, isin2, ter_regular, ter_direct, ter_date, fetched_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?)",
+            "(scheme_code, isin, isin2, ter_regular, ter_direct, ter_date, is_active, exit_load, "
+            "exit_load_withheld, document_date, fetched_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             [(*row, fetched_at) for row in rows],
         )
 
     return {
         "schemes_saved": len(rows),
         "schemes_with_both_ratios": with_ratios,
+        "schemes_with_exit_load": sum(1 for r in rows if r[7]),
         # The day of this download: Data Health measures this feed's age from it. Each ratio
         # carries its own date.
         "data_date": today.isoformat(),
