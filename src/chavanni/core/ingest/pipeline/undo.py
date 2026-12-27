@@ -41,6 +41,7 @@ from chavanni.core.ingest.pipeline.common import (
 from chavanni.core.ingest.pipeline.preview import (
     preview_statement,
 )
+from chavanni.core.ledger.cash import CASH_LEDGER_KINDS
 from chavanni.core.ledger.isin_history import instrument_group_ids
 from chavanni.core.ledger.mutations import (
     _save_ignored_instruments,
@@ -58,6 +59,7 @@ from chavanni.core.ledger.user_actions import (
     row_values,
     saved_sets_off,
 )
+from chavanni.core.number_format import format_inr
 
 
 def _scratch_db(conn: sqlite3.Connection, scope: list[int]) -> sqlite3.Connection:
@@ -486,8 +488,20 @@ def _conflict_decision(
 ) -> UndoDecision:
     name = parsed.instruments[event.instrument_key].name
     other = partner["filename"] or "an entry made by hand"
-    mine = f"{filename}'s {event.event_type.lower()} of {_plain(event.quantity)} on {event.trade_date}"
-    theirs = f"{other}'s {partner['event_type'].lower()} of {_plain(partner['quantity'])} on {partner['trade_date']}"
+    # A balance's quantity can be the rupee amount, so it is written as money.
+    balance = parsed.instruments[event.instrument_key].kind in CASH_LEDGER_KINDS
+
+    def figure(quantity: object, amount: object) -> str:
+        return format_inr(Decimal(str(amount)), 2) if balance else _plain(quantity)
+
+    mine = (
+        f"{filename}'s {event.event_type.lower()} of {figure(event.quantity, event.amount)} "
+        f"on {event.trade_date}"
+    )
+    theirs = (
+        f"{other}'s {partner['event_type'].lower()} of "
+        f"{figure(partner['quantity'], partner['amount'])} on {partner['trade_date']}"
+    )
     if kept_both:
         what = f"Kept both {name} rows: {mine} and {theirs}. They look like one trade; you were not asked."
         wrong = "If they are one trade, delete one of the two rows in Holdings → Ledger events."
@@ -682,7 +696,7 @@ class _Replay:
                 continue
             # Against another row nobody was asked.
             partner = self.db.execute(
-                "SELECT le.origin, le.event_type, le.trade_date, le.quantity, "
+                "SELECT le.origin, le.event_type, le.trade_date, le.quantity, le.amount, "
                 "f.filename FROM ledger_events le LEFT JOIN import_files f ON f.id = le.import_file_id "
                 "WHERE le.id = ?",
                 (diff.conflicting_event_id,),

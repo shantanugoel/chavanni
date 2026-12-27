@@ -1212,6 +1212,10 @@ def preview_statement(
             inst_row_cache[key] = _find_existing_instrument(conn, inst)
         return inst_row_cache[key]
 
+    def _row_kind(inst: ParsedInstrument) -> str:
+        row = _cached_inst_row(inst)
+        return str(row["kind"]) if row is not None else inst.kind
+
     event_partners = parsed_event_partners(parsed.events)
     same_day_conflict_cache: dict[tuple[object, ...], list[sqlite3.Row]] = {}
     cross_source_conflict_cache: dict[tuple[object, ...], list[sqlite3.Row]] = {}
@@ -1542,6 +1546,7 @@ def preview_statement(
                     event=ev,
                     row_index=row_idx,
                     conflicting_event_id=None,
+                    instrument_kind=_row_kind(inst),
                 )
             )
             continue
@@ -1580,6 +1585,7 @@ def preview_statement(
                     event=ev,
                     row_index=row_idx,
                     conflicting_event_id=None,
+                    instrument_kind=_row_kind(inst),
                 )
             )
             continue
@@ -1680,17 +1686,20 @@ def preview_statement(
             )
             if from_own_account and inst.kind == FIXED_DEPOSIT_KIND:
                 reason = f"Same-day {ev.event_type} exists for this deposit (#{named['id']}: {format_inr(Decimal(str(named['amount'])), 2)})."
-            elif from_own_account:
-                reason = (
-                    f"Same-day {ev.event_type} exists (#{named['id']}: "
-                    f"{format_units(Decimal(str(named['quantity'])))} units, {_saved_amount(named)})"
-                )
             else:
-                other_lbl = redact_text(f"{named['institution']} · {named['external_id']}")
-                reason = (
-                    f"Cross-source match in {other_lbl} (#{named['id']} on {named['trade_date']}: "
-                    f"{format_units(Decimal(str(named['quantity'])))} units, {_saved_amount(named)})"
-                )
+                # A balance's quantity can be the rupee amount, which privacy mode only masks
+                # when it is written as money.
+                saved = _saved_amount(named)
+                if _row_kind(inst) not in CASH_LEDGER_KINDS:
+                    saved = f"{format_units(Decimal(str(named['quantity'])))} units, {saved}"
+                if from_own_account:
+                    reason = f"Same-day {ev.event_type} exists (#{named['id']}: {saved})"
+                else:
+                    other_lbl = redact_text(f"{named['institution']} · {named['external_id']}")
+                    reason = (
+                        f"Cross-source match in {other_lbl} "
+                        f"(#{named['id']} on {named['trade_date']}: {saved})"
+                    )
 
         if status == "conflict" and clashing:
             decision_pan = account_pans.get(ev.account_key) or ""
@@ -1736,6 +1745,7 @@ def preview_statement(
                 linked_duplicate=row_idx in linked_duplicate_rows,
                 held_event_id=held_id,
                 skipped_before=skipped_before_flag,
+                instrument_kind=_row_kind(inst),
             )
         )
         if status == "new":

@@ -20,6 +20,9 @@ Notable, user-readable changes for each Chavanni release, newest first. Each ver
 - **Prices:** filling a gap in a share's price history no longer replaces right prices with wrong ones when Yahoo Finance leaves out a consolidation (a reverse split). **Sync feeds** tries again next time, by [AjanRaj](https://github.com/ajanraj) (#467).
 - **Imports with a blank ISIN:** a file with the same symbol on rows with and without an ISIN no longer saves them as two shares. It's now refused before anything is saved, naming the symbol and ISIN to fill in. Reported by [pratts](https://github.com/pratts) (#479).
 - **US shares with an unrecorded split:** after you buy, sell or receive more, their value shows — until you record the split, instead of a figure several times too high, and the chart and returns no longer use it. Reported by [shikharvaish28](https://github.com/shikharvaish28) (#477).
+- **EPF, PPF and FD amounts in privacy mode:** file previews, **Read this file again** and undo no longer show these balances' amounts as units, and the sample rows in column matching are masked too (#472).
+- **Tiny unit changes:** a change in the fifth decimal place or beyond now shows before and after in **Inbox → To review** instead of **No change** (#472).
+- **Proposed edits on phones:** long field changes, such as an RSU's employer value, now wrap instead of running off the screen (#472).
 
 ## [0.7.0] - 2026-12-27
 

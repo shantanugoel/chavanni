@@ -5,6 +5,8 @@ All names and figures are made up; the expected units and costs are worked out b
 
 from __future__ import annotations
 
+import hashlib
+import json
 from datetime import date
 from decimal import Decimal
 from pathlib import Path
@@ -18,9 +20,16 @@ from chavanni.core.ingest.parsers import mapped_columns
 from chavanni.core.ingest.parsers.chavanni_csv import parse_chavanni_csv
 from chavanni.core.ingest.parsers.mapped import analyze_mapping
 from chavanni.core.ingest.parsers.zerodha import parse_zerodha_tradebook
-from chavanni.core.ingest.pipeline import commit_import, preview_import
+from chavanni.core.ingest.pipeline import (
+    commit_import,
+    preview_import,
+    reread_import_preview,
+    reverse_import,
+)
 from chavanni.core.ledger.account_links import set_account_link
 from chavanni.core.ledger.engine import compute_reconcile
+from chavanni.core.ledger.mutations import delete_events, edit_event
+from chavanni.core.review_queue import enqueue_statement, list_review_items
 from tests.ingest.test_csv_quotation_handling import (
     CH_HEAD,
     ZERODHA_HEADING,
@@ -50,6 +59,7 @@ from tests.ledger.test_same_day_units_and_part_settlement import (
     _total_units,
     chavanni_file,
 )
+from tests.support.app import client_for, fresh_db
 
 D = Decimal
 DEMAT = "1208160011111111"
@@ -543,3 +553,126 @@ def test_credit_question_says_whether_add_keeps_the_cost(
     # 8 bought for 8,000: all of the cost is still there after Add.
     assert _holding(conn).cost_basis == (D("8000.00") if cost_known else None)
     conn.close()
+
+
+# --------------------------------------------------- balances whose quantity is a rupee amount
+
+
+def _ppf_rows(*amounts: str, account: str = "PPF-1", quantity: str | None = None) -> dict:
+    """Same-day PPF contributions; `quantity` stands in for one that is only a placeholder."""
+    return {
+        "format": "statement-v1",
+        "events": [
+            {
+                "account": account,
+                "pan": PAN_A,
+                "institution": "Demo Bank",
+                "kind": "ppf",
+                "name": "Demo PPF",
+                "event_type": "CONTRIBUTION",
+                "trade_date": "2024-04-05",
+                "quantity": quantity or amount,
+                "price": amount if quantity else "1",
+                "amount": amount,
+            }
+            for amount in amounts
+        ],
+    }
+
+
+def _ppf_preview(cfg, conn, statement: dict, name: str):
+    raw = json.dumps(statement).encode()
+    (cfg.imports_dir / hashlib.sha256(raw).hexdigest()).write_bytes(raw)
+    return preview_import(conn, raw, f"{name}.statement-v1.json"), raw
+
+
+def _ppf_import(cfg, conn, statement: dict, name: str, choice: str | None = None) -> int:
+    preview, raw = _ppf_preview(cfg, conn, statement, name)
+    choices = {d.row_index: choice for d in preview.diff_events if d.status == "conflict"}
+    return commit_import(
+        conn, cfg, preview, raw, conflict_resolutions=choices if choice else None
+    ).import_file_id
+
+
+def test_a_clash_with_a_saved_balance_row_names_its_amount_only(tmp_path: Path) -> None:
+    cfg, conn = fresh_db(tmp_path)
+    _ppf_import(cfg, conn, _ppf_rows("100000.00"), "first")
+    preview, _raw = _ppf_preview(cfg, conn, _ppf_rows("120000.00"), "second")
+
+    [row] = preview.diff_events
+    assert row.status == "conflict"
+    assert row.reason == "Same-day CONTRIBUTION exists (#1: ₹1,00,000.00)"
+
+
+def test_lost_balance_edits_and_deletions_name_the_amount(tmp_path: Path) -> None:
+    cfg, conn = fresh_db(tmp_path)
+    file_id = _ppf_import(
+        cfg, conn, _ppf_rows("100000.00", "50000.00", "70000.00", quantity="1"), "year"
+    )
+    ids = {
+        D(r["amount"]): int(r["id"]) for r in conn.execute("SELECT id, amount FROM ledger_events")
+    }
+    edit_event(conn, ids[D("70000")], amount="75000", price="75000")
+    delete_events(conn, [ids[D("100000")], ids[D("50000")]])
+    conn.commit()
+
+    _preview, _raw, context = reread_import_preview(conn, cfg, file_id)
+
+    messages = sorted(edit.message for edit in context.lost_edits)
+    where = "Demo PPF in Demo Bank · PPF-1 on 2024-04-05"
+    assert messages == [
+        f"You deleted {where} (₹1,00,000.00). Reading the file again can bring it back.",
+        f"You deleted {where} (₹50,000.00). Reading the file again can bring it back.",
+        f"Your edit to {where} (₹75,000.00) would be lost: the file will be imported as parsed again.",
+    ]
+    assert [c.instrument_kind for c in context.holding_changes] == ["ppf"]
+
+
+def test_an_undo_that_decides_a_balance_clash_names_both_amounts(tmp_path: Path) -> None:
+    cfg, conn = fresh_db(tmp_path)
+    _ppf_import(cfg, conn, _ppf_rows("120000.00", quantity="1"), "older")
+    asked = _ppf_import(cfg, conn, _ppf_rows("100000.00", quantity="1"), "asked", "keep_both")
+    # The same row again, with something else beside it so that it is another file.
+    again = _ppf_rows("100000.00", quantity="1")
+    again["title"] = "Again"
+    _ppf_import(cfg, conn, again, "again")
+
+    [decision] = reverse_import(conn, asked).decisions
+
+    assert decision.kind == "kept_both"
+    assert "again.statement-v1.json's contribution of ₹1,00,000.00 on 2024-04-05" in decision.what_was_done
+    assert "older.statement-v1.json's contribution of ₹1,20,000.00 on 2024-04-05" in decision.what_was_done
+
+
+def test_balance_rows_say_their_kind_to_the_screens(tmp_path: Path) -> None:
+    cfg, conn = fresh_db(tmp_path)
+    file_id = _ppf_import(cfg, conn, _ppf_rows("100000.00"), "first")
+    event_id = conn.execute("SELECT id FROM ledger_events").fetchone()["id"]
+    enqueue_statement(
+        conn,
+        statement={**_ppf_rows("150000.00"), "title": "Queued"},
+        producer="mcp_stdio",
+        producer_label="Demo app",
+    )
+    item_id = list_review_items(conn, state="pending")["items"][0]["id"]
+    with client_for(cfg, conn) as client:
+        queued = client.post(
+            f"/api/review-items/{item_id}/preview",
+            json={},
+            headers={"origin": "https://localhost"},
+        ).json()["statement_preview"]
+        edit_event(conn, event_id, amount="110000", price="1", quantity="110000")
+        conn.commit()
+        reread = client.post(
+            f"/api/imports/{file_id}/reread",
+            headers={"origin": "https://localhost"},
+        ).json()
+
+    assert [row["instrument_kind"] for row in queued["diff_events"]] == ["ppf"]
+    assert [row["instrument_kind"] for row in reread["diff_events"]] == ["ppf"]
+    [change] = reread["reread"]["holding_changes"]
+    assert (change["instrument_kind"], change["units_before"], change["units_after"]) == (
+        "ppf",
+        "110000",
+        "100000",
+    )

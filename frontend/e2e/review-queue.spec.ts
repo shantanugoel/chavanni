@@ -7,7 +7,7 @@ import {
   test,
   type AppServer,
 } from "./fixtures";
-import { addAxeFailures } from "./uiChecks";
+import { addAxeFailures, addOverflowFailures } from "./uiChecks";
 
 let server: AppServer;
 
@@ -289,4 +289,66 @@ test("on a phone, results and the opened item are on the screen", async ({ page 
   await page.getByLabel(/Horizon/).fill("41");
   await page.getByRole("button", { name: "Save settings" }).click();
   await expect(page.getByRole("alert").filter({ hasText: /at most 40/ })).toBeInViewport({ ratio: 1 });
+});
+
+/** Imports a made-up RSU vest and queues a change of its employer value. */
+const QUEUE_EMPLOYER_VALUE_EDIT = `
+import hashlib, json
+from chavanni.core.config import Config
+from chavanni.core.db.connect import connect_rw, write_tx
+from chavanni.core.ingest.pipeline import commit_import, preview_import
+from chavanni.core.review_queue import enqueue_transaction_change_set
+
+cfg = Config.load()
+conn = connect_rw(cfg.db_path)
+with write_tx(conn):
+    conn.execute("INSERT INTO pans (pan, label, is_primary, created_at, pan_id) "
+                 "VALUES ('ABCDE1234F', 'Person A', 1, '2026-01-01', 'pan_a')")
+vest = {"account": "STOCK-1", "pan": "ABCDE1234F", "institution": "Demo Broker US", "kind": "equity",
+        "ticker": "ACME", "name": "Acme Corp", "currency": "USD", "event_type": "RSU_VEST",
+        "trade_date": "2025-05-15", "quantity": "6", "price": "100.00", "amount": "600.00",
+        "vested_shares": "10", "withheld_shares": "4", "salary_tax_withheld": "400",
+        "employer_tax_inr_per_share": "5621.3", "grant_number": "GRANT-2024-000123",
+        "vest_date": "2025-05-15", "vest_period": "1"}
+raw = json.dumps({"format": "statement-v1", "events": [vest]}).encode()
+(cfg.imports_dir / hashlib.sha256(raw).hexdigest()).write_bytes(raw)
+commit_import(conn, cfg, preview_import(conn, raw, "vest.statement-v1.json"), raw)
+row = conn.execute("SELECT * FROM ledger_events").fetchone()
+fields = ("event_type", "trade_date", "quantity", "price", "amount", "fees")
+edit = {"op": "transaction_edit", "event_id": row["id"], "expected": {f: row[f] for f in fields},
+        "changes": {"employer_tax_inr_per_share": "5732.75"}}
+enqueue_transaction_change_set(conn, changes=[edit], producer="mcp_stdio",
+                               producer_label="Demo app", title="RSU employer value")
+conn.close()
+`;
+
+test("a long field of a proposed edit wraps on a 360px phone, in every theme", async ({ page }) => {
+  test.setTimeout(90_000);
+  const phone = await startServer({ dataset: "empty" });
+  try {
+    phone.runPython(["-c", QUEUE_EMPLOYER_VALUE_EDIT]);
+    await page.setViewportSize({ width: 360, height: 800 });
+    await signInWithCreateSession(phone, page.context());
+    await page.goto(`${phone.url}/#inbox`);
+    const failures: string[] = [];
+    for (const look of ["passbook", "graphite", "contrast", "quartz", "glaze", "lime", "sodium"]) {
+      await page.evaluate((l) => localStorage.setItem("chavanni_look", l), look);
+      await page.reload();
+      await expect(page.locator("html")).toHaveAttribute("data-look", look);
+      await page.getByRole("tab", { name: /To review/ }).click();
+      await page.getByRole("button", { name: /RSU employer value/ }).click();
+      const edits = page.getByRole("region", { name: "Proposed edits" });
+      await expect(edits.getByText("employer_tax_inr_per_share:")).toBeVisible();
+      const privacy = page.getByRole("button", { name: /^(Privacy|Masked)/ }).first();
+      for (const masked of [false, true]) {
+        if ((await privacy.getAttribute("aria-pressed")) !== String(masked)) await privacy.click();
+        await expect(edits).toContainText(masked ? "₹ ••••• → ₹ •••••" : "5,621.3 → 5,732.75");
+        await addOverflowFailures(page, `${look}, privacy ${masked ? "on" : "off"}`, failures);
+      }
+    }
+    expect(failures).toEqual([]);
+    phone.assertNoOutside("during the phone review check");
+  } finally {
+    await disposeServer(phone);
+  }
 });

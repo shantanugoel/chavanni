@@ -5138,6 +5138,8 @@ export interface components {
             instrument_key: string;
             /** Instrument Name */
             instrument_name: string;
+            /** Instrument Kind */
+            instrument_kind: string;
             /** Fd Reference Masked */
             fd_reference_masked?: string | null;
             /** Isin */
@@ -6439,6 +6441,8 @@ export interface components {
             account: string;
             /** Name */
             name: string;
+            /** Instrument Kind */
+            instrument_kind: string;
             /** Units Before */
             units_before: string;
             /** Units After */
@@ -10514,6 +10518,8 @@ export interface components {
             account_label: string;
             /** Instrument Name */
             instrument_name: string;
+            /** Instrument Kind */
+            instrument_kind: string;
             /** Isin */
             isin?: string | null;
             /** Event Type */

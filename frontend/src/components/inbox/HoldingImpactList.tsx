@@ -79,8 +79,9 @@ export const BeforeAfter: React.FC<{
   // Two figures are needed for a difference, whatever the API sends for it.
   const known = b !== null && a !== null;
   const diff = !known ? null : delta != null ? Number(delta) : money ? rupeeDiff(b, a) : a - b;
-  // A difference too small to print is no change to the person reading it.
-  const same = b === a || diff === 0;
+  // A difference too small to print is no change to the person reading it. Every unit digit is
+  // printed, and a JS number loses the last of many, so units are compared as the server's text.
+  const same = money ? b === a || diff === 0 : before === after;
   const decimals = currentOnly ? 0 : moneyDecimals(b, a, diff);
   const show = (value: string | null | undefined) =>
     money ? <Money value={value} privacy={privacy} decimals={decimals} /> : groupDigits(value ?? "—");
@@ -153,12 +154,13 @@ export const HoldingImpactList: React.FC<{
         const cash = imp.impact_kind === "cash";
         const custom = imp.impact_kind === "custom" && Boolean(imp.before_value || imp.after_value);
         // A flat or a painting is always "1 unit": say so only when that changes.
-        const showUnits = !custom || num(imp.before_units) !== num(imp.after_units);
+        const showUnits = !custom || imp.before_units !== imp.after_units;
         const columns = !(custom && showUnits);
         const figure = { privacy, currentOnly, columns };
         const moves = (before: string | null | undefined, after: string | null | undefined) =>
           currentOnly || num(before) !== num(after);
-        const unitsMove = showUnits && moves(imp.before_units, imp.after_units);
+        // As text, not numbers: see `BeforeAfter`.
+        const unitsMove = showUnits && (currentOnly || imp.before_units !== imp.after_units);
         const beforeValue = statedValue(imp.before_value, imp.before_units);
         const afterValue = statedValue(imp.after_value, imp.after_units);
         const valueMoves = custom && moves(beforeValue, afterValue);

@@ -15,6 +15,7 @@ import { ApiError, apiBlob, apiJson } from "../../lib/api";
 import { downloadBlob } from "../../lib/download";
 import { formatDayMonth, formatIst } from "../../lib/istDate";
 import { isBalanceAsset } from "../../lib/manualAccounts";
+import { hidesEventUnitsAndPrice } from "../../lib/holdingsPanel";
 import { maskPan, maskPanText } from "../../lib/pan";
 import { maskInrText } from "../../lib/privacy";
 import { sourceKindLabel } from "../../lib/sourceLabels";
@@ -1230,7 +1231,11 @@ const InboxReviewTab: React.FC<{
                                     {(op.field_diffs ?? []).length > 0 && (
                                       <div className="pl-6 flex flex-wrap gap-2 text-sm">
                                         {(op.field_diffs ?? []).map((d, di) => (
-                                          <Badge key={di} code>
+                                          // Not a Badge: a badge never wraps, and these are long on a phone.
+                                          <span
+                                            key={di}
+                                            className="min-w-0 max-w-full wrap-anywhere rounded-badge border border-rule bg-surface-sunken px-1.5 py-0.5 font-mono text-xs text-ink-muted"
+                                          >
                                             <span className="text-ink-muted">
                                               {d.field}:
                                             </span>{" "}
@@ -1246,7 +1251,7 @@ const InboxReviewTab: React.FC<{
                                                 (derived)
                                               </span>
                                             )}
-                                          </Badge>
+                                          </span>
                                         ))}
                                       </div>
                                     )}
@@ -1846,7 +1851,9 @@ const InboxReviewTab: React.FC<{
                                 )}
                               </td>
                               <td>{ev.account_label}</td>
-                              <td className="num font-mono-code">{formatUnits(ev.quantity)}</td>
+                              <td className="num font-mono-code">
+                                {hidesEventUnitsAndPrice(ev) ? "—" : formatUnits(ev.quantity)}
+                              </td>
                               <td className="num">
                                 <div className="inline-flex flex-col items-end gap-0.5">
                                   <Money

@@ -379,6 +379,7 @@ def api_preview_review_item(
                     account_key=int_to_opq.get(d.account_key, opaque_account_key(d.account_key)),
                     account_label=d.account_label,
                     instrument_name=d.instrument_name,
+                    instrument_kind=d.instrument_kind,
                     isin=d.isin,
                     event_type=d.event_type,
                     trade_date=d.trade_date.isoformat(),

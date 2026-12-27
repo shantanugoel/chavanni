@@ -11,6 +11,7 @@ import {
 import type { InboxImportState } from "../../hooks/useInboxImport";
 import { sourceKindLabel } from "../../lib/sourceLabels";
 import { maskPanText } from "../../lib/pan";
+import { screenText } from "../../lib/privacy";
 import { Badge, Button, Callout, Card, Input } from "../ui";
 
 function isPasswordRequired(err: unknown): boolean {
@@ -24,10 +25,11 @@ function isPasswordRequired(err: unknown): boolean {
 export const InboxHistoryTab: React.FC<{
   s: InboxImportState;
   imports: ImportFileDto[];
+  privacy: boolean;
   onEditsLostByReverse: (importId: number) => Promise<LostEditDetail[]>;
   onReverseImport: (importId: number) => Promise<UndoResult>;
   onShowUpload?: () => void;
-}> = ({ s, imports, onEditsLostByReverse, onReverseImport, onShowUpload }) => {
+}> = ({ s, imports, privacy, onEditsLostByReverse, onReverseImport, onShowUpload }) => {
   const {
     error,
     setError,
@@ -103,8 +105,8 @@ export const InboxHistoryTab: React.FC<{
               <ul className="space-y-2">
                 {undoResult.decisions.map((d, i) => (
                   <li key={`${d.import_file_id}-${i}`} className="break-words">
-                    <span>{maskPanText(d.what_was_done)}</span>{" "}
-                    <span className="text-ink-muted">{maskPanText(d.if_wrong)}</span>
+                    <span>{screenText(d.what_was_done, privacy)}</span>{" "}
+                    <span className="text-ink-muted">{screenText(d.if_wrong, privacy)}</span>
                   </li>
                 ))}
               </ul>
@@ -311,7 +313,7 @@ export const InboxHistoryTab: React.FC<{
                         <Callout tone="warning" title="These changes you made by hand will be lost:">
                           <ul className="list-disc pl-5 space-y-0.5">
                             {lostEdits.map((edit, idx) => (
-                              <li key={idx}>{edit.message}</li>
+                              <li key={idx}>{screenText(edit.message, privacy)}</li>
                             ))}
                           </ul>
                         </Callout>

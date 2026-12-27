@@ -381,6 +381,7 @@ def _reread_dto(
                 person=change.person,
                 account=change.account,
                 name=change.name,
+                instrument_kind=change.instrument_kind,
                 units_before=plain_decimal(change.units_before),
                 units_after=plain_decimal(change.units_after),
             )
@@ -494,6 +495,7 @@ def _cache_preview_response(
                 instrument_key=fd_previews.get(d.instrument_key, (d.instrument_key, None))[0],
                 fd_reference_masked=fd_previews.get(d.instrument_key, (d.instrument_key, None))[1],
                 instrument_name=d.instrument_name,
+                instrument_kind=d.instrument_kind,
                 isin=d.isin,
                 event_type=d.event_type,
                 trade_date=d.trade_date.isoformat(),

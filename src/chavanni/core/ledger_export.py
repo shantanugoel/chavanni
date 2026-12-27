@@ -2138,6 +2138,7 @@ def build_export_preview(
                 dedup_key=parsed_event.dedup_key,
                 occurrence_index=parsed_event.occurrence_index,
                 event=parsed_event,
+                instrument_kind=inst["kind"],
                 row_index=row_index,
                 conflicting_event_id=None,
             )

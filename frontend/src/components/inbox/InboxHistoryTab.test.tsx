@@ -53,6 +53,7 @@ function Harness({
   return (
     <InboxHistoryTab
       s={state({ error, setError, ...overrides })}
+      privacy={false}
       imports={imports}
       onEditsLostByReverse={onEditsLostByReverse}
       onReverseImport={onReverseImport}
@@ -77,6 +78,41 @@ describe("InboxHistoryTab", () => {
     expect(onReverseImport).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
     expect(screen.queryByText(message)).toBeNull();
+  });
+
+  it("masks amounts in the lost edits and in what an undo decided in privacy mode", async () => {
+    const decided = {
+      import_file_id: 7,
+      filename: "statement.csv",
+      instrument: "Demo PPF",
+      kind: "replaced",
+      what_was_done: "Demo PPF: a contribution of ₹1,00,000.00 replaced one of ₹1,20,000.00.",
+      if_wrong: "If both ₹1,00,000.00 and ₹1,20,000.00 are real, import it again.",
+    };
+    render(
+      <InboxHistoryTab
+        s={state({
+          undoResult: { reversed_events: 1, restored_events: 1, decisions: [decided] },
+        })}
+        imports={imports}
+        privacy
+        onEditsLostByReverse={async () => [
+          {
+            kind: "delete",
+            instrument: "Demo PPF",
+            account: "Demo Bank",
+            message: "You deleted Demo PPF on 2024-04-05 (₹50,000.00).",
+          },
+        ]}
+        onReverseImport={vi.fn()}
+      />
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Reverse" }));
+    expect((await screen.findByRole("alert")).textContent).toContain("on 2024-04-05 (₹••••).");
+    const undone = screen.getByRole("status").textContent ?? "";
+    expect(undone).toContain("a contribution of ₹•••• replaced one of ₹••••.");
+    expect(undone).toContain("If both ₹•••• and ₹•••• are real");
+    expect(document.body.textContent).not.toMatch(/₹\s*[\d,]/);
   });
 
   it("does not offer to confirm a reverse that would be refused", async () => {
@@ -117,6 +153,7 @@ describe("InboxHistoryTab", () => {
     const { rerender } = render(
       <InboxHistoryTab
         s={current}
+        privacy={false}
         imports={imports}
         onEditsLostByReverse={noLostEdits}
         onReverseImport={onReverseImport}
@@ -130,6 +167,7 @@ describe("InboxHistoryTab", () => {
     rerender(
       <InboxHistoryTab
         s={current}
+        privacy={false}
         imports={imports}
         onEditsLostByReverse={noLostEdits}
         onReverseImport={onReverseImport}
@@ -158,6 +196,7 @@ describe("InboxHistoryTab", () => {
     render(
       <InboxHistoryTab
         s={state({ startReread })}
+        privacy={false}
         imports={imports}
         onEditsLostByReverse={noLostEdits}
         onReverseImport={vi.fn()}
@@ -185,6 +224,7 @@ describe("InboxHistoryTab", () => {
     render(
       <InboxHistoryTab
         s={state({ startReread, setError })}
+        privacy={false}
         imports={imports}
         onEditsLostByReverse={noLostEdits}
         onReverseImport={vi.fn()}
@@ -198,6 +238,7 @@ describe("InboxHistoryTab", () => {
     render(
       <InboxHistoryTab
         s={state()}
+        privacy={false}
         imports={[
           {
             ...imports[0],
@@ -219,6 +260,7 @@ describe("InboxHistoryTab", () => {
     render(
       <InboxHistoryTab
         s={state()}
+        privacy={false}
         imports={[
           {
             ...imports[0],

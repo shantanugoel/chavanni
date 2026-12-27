@@ -298,6 +298,9 @@ class DiffEvent:
     statement_explained: Decimal | None = None
     # A conflict remembered from an earlier skip with unchanged fingerprints.
     skipped_before: bool = False
+    # The kind of the saved instrument this row belongs to, or else the file's. It decides whether
+    # the quantity is a number of units or a placeholder that may hold the amount.
+    instrument_kind: str = ""
 
 
 @dataclass(frozen=True, slots=True)

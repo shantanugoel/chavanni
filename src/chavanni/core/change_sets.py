@@ -1492,9 +1492,9 @@ def _build_account_impacts(
             a_u_txt = f"{to_paisa(a_units):.2f}"
             d_u_txt = f"{to_paisa(a_units - b_units):.2f}"
         else:
-            b_u_txt = corp_actions.units_text(b_units)
-            a_u_txt = corp_actions.units_text(a_units)
-            d_u_txt = corp_actions.units_text(a_units - b_units)
+            b_u_txt = plain_decimal(b_units)
+            a_u_txt = plain_decimal(a_units)
+            d_u_txt = plain_decimal(a_units - b_units)
         b_v_txt = f"{to_paisa(b_val):.2f}" if b_val is not None else None
         a_v_txt = f"{to_paisa(a_val):.2f}" if a_val is not None else None
         d_v_txt = (
@@ -2141,7 +2141,7 @@ def preview_change_set(
                     if acc is not None
                     else f"Account #{acc_id}"
                 )
-                u_txt = corp_actions.units_text(entry["units"])
+                u_txt = plain_decimal(entry["units"])
                 c_txt = _paisa_text(entry["cost"])
                 account_impacts.append(
                     {

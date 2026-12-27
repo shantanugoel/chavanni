@@ -2750,6 +2750,7 @@ class DiffEventDto(BaseModel):
     account_label: str
     instrument_key: str
     instrument_name: str
+    instrument_kind: str
     fd_reference_masked: str | None = None
     isin: str | None
     event_type: str
@@ -3260,6 +3261,7 @@ class HoldingChangeDto(BaseModel):
     person: str = Field(description="Person label and masked PAN, or No PAN.")
     account: str
     name: str
+    instrument_kind: str
     units_before: str
     units_after: str
 
@@ -4172,6 +4174,7 @@ class ReviewStatementDiffEventDto(BaseModel):
     account_key: str
     account_label: str
     instrument_name: str
+    instrument_kind: str
     isin: str | None = None
     event_type: str
     trade_date: str

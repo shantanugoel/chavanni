@@ -44,11 +44,11 @@ from chavanni.core.ingest.pipeline.undo import (
     _load_commit,
     reverse_import_in_transaction,
 )
-from chavanni.core.ledger.cash import FIXED_DEPOSIT_KIND
+from chavanni.core.ledger.cash import CASH_LEDGER_KINDS, FIXED_DEPOSIT_KIND
 from chavanni.core.ledger.engine import load_ledger, replay_lots
 from chavanni.core.ledger.fixed_deposits import deposit_terms, find_deposit
 from chavanni.core.nps import nps_change_id
-from chavanni.core.number_format import plain_decimal
+from chavanni.core.number_format import format_inr, plain_decimal
 from chavanni.core.rounding import without_noise
 from chavanni.core.secrets import mask_pan
 from chavanni.core.statement_files import store_statement
@@ -90,6 +90,7 @@ class HoldingChange:
     name: str
     units_before: Decimal
     units_after: Decimal
+    instrument_kind: str
 
 
 @dataclass(slots=True)
@@ -121,7 +122,7 @@ class _LedgerView:
     snapshots: tuple[tuple[object, ...], ...]
     account_lists: tuple[tuple[object, ...], ...]
     accounts: dict[int, tuple[str | None, str, str, str]]
-    instruments: dict[int, str]
+    instruments: dict[int, tuple[str, str]]  # id -> (name, kind)
     pan_labels: dict[str, str]
 
     def semantic(self) -> tuple[object, ...]:
@@ -301,8 +302,8 @@ def _ledger_view(conn: sqlite3.Connection) -> _LedgerView:
         for r in conn.execute("SELECT id, owner_pan, kind, institution, external_id FROM accounts")
     }
     instruments = {
-        int(r["id"]): str(r["name"])
-        for r in conn.execute("SELECT id, name FROM instruments")
+        int(r["id"]): (str(r["name"]), str(r["kind"]))
+        for r in conn.execute("SELECT id, name, kind FROM instruments")
     }
     pan_labels = {
         str(r["pan"]): str(r["label"]) for r in conn.execute("SELECT pan, label FROM pans")
@@ -385,6 +386,20 @@ def _account_instrument_text(
 REREAD_LOSES_EDIT = " would be lost: the file will be imported as parsed again."
 
 
+def _row_figure(conn: sqlite3.Connection, row: sqlite3.Row) -> str:
+    """What tells a saved row apart: its quantity, or for a balance the rupee amount.
+
+    A balance's quantity can be the amount or a placeholder 1, and privacy mode only masks it
+    when it is written as money.
+    """
+    kind = conn.execute(
+        "SELECT kind FROM instruments WHERE id = ?", (int(row["instrument_id"]),)
+    ).fetchone()
+    if kind is not None and kind["kind"] in CASH_LEDGER_KINDS:
+        return format_inr(Decimal(str(row["amount"])), 2)
+    return f"quantity {plain_decimal(Decimal(str(row['quantity'])))}"
+
+
 def _edit_effects(
     conn: sqlite3.Connection, ending: str = REREAD_LOSES_EDIT
 ) -> dict[int, LostEdit]:
@@ -419,7 +434,7 @@ def _edit_effects(
         by_text = f" (proposed by {proposed_by})" if proposed_by else ""
         message = (
             f"Your edit{by_text} to {instrument} in {account} on {row['trade_date']} "
-            f"(quantity {plain_decimal(Decimal(str(row['quantity'])))}){ending}"
+            f"({_row_figure(conn, row)}){ending}"
         )
         effects[seq] = LostEdit(kind="edit", instrument=instrument, account=account, message=message)
     return effects
@@ -503,7 +518,7 @@ def _deletions_at_risk(
         by_text = f" (proposed by {proposed_by})" if proposed_by else ""
         message = (
             f"You deleted{by_text} {instrument} in {account} on {row['trade_date']} "
-            f"(quantity {plain_decimal(Decimal(str(row['quantity'])))}). "
+            f"({_row_figure(conn, row)}). "
             "Reading the file again can bring it back."
         )
         found[message] = LostEdit(
@@ -539,9 +554,9 @@ def _holding_changes(before: _LedgerView, after: _LedgerView) -> tuple[HoldingCh
             account = account_label(meta[2], meta[3], meta[1])
         else:
             account = f"account #{account_id}"
-        name = after.instruments.get(instrument_id) or before.instruments.get(
+        name, kind = after.instruments.get(instrument_id) or before.instruments.get(
             instrument_id
-        ) or f"instrument #{instrument_id}"
+        ) or (f"instrument #{instrument_id}", "")
         labels = {**before.pan_labels, **after.pan_labels}
         if pan:
             label = labels.get(pan)
@@ -555,6 +570,7 @@ def _holding_changes(before: _LedgerView, after: _LedgerView) -> tuple[HoldingCh
                 name=name,
                 units_before=units_before,
                 units_after=units_after,
+                instrument_kind=kind,
             )
         )
     changes.sort(key=lambda c: (c.person, c.account, c.name))

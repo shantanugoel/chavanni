@@ -219,3 +219,37 @@ def test_the_title_names_the_option_that_was_approved(world: World) -> None:
     item_id = _propose(world, {**split, "ratio_num": "2"}, producer="mcp_token:2")
     approved = _approve(world, _preview(world, item_id, selected_option_id="option-2"))
     assert "2:1" in approved["title"] and "5:1" not in approved["title"]
+
+
+@pytest.mark.parametrize(
+    ("held", "edited", "moved"),
+    [
+        ("10", "10.00001", "0.00001"),
+        # Beyond what a JavaScript number holds, so the text has to be exact.
+        ("1000000000", "1000000000.00000001", "0.00000001"),
+    ],
+)
+def test_a_tiny_change_in_units_shows_every_digit(
+    world: World, held: str, edited: str, moved: str
+) -> None:
+    buy = world.buy(world.acc_a, world.instrument(isin=ALPHA), "2025-05-05", held, "1000")
+    fields = ("event_type", "trade_date", "quantity", "price", "amount", "fees")
+    row = world.conn.execute("SELECT * FROM ledger_events WHERE id = ?", (buy,)).fetchone()
+    op = {
+        "op": "transaction_edit",
+        "event_id": buy,
+        "expected": {f: row[f] for f in fields},
+        "changes": {"quantity": edited},
+    }
+    enqueue_transaction_change_set(
+        world.conn, changes=[op], producer="mcp_token:1", producer_label="Agent"
+    )
+    item_id = int(list_review_items(world.conn, state="pending")["items"][0]["id"])
+
+    [impact] = _preview(world, item_id)["change_set_preview"]["account_impacts"]
+
+    assert (impact["before_units"], impact["after_units"], impact["delta_units"]) == (
+        held,
+        edited,
+        moved,
+    )

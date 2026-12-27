@@ -108,6 +108,29 @@ describe("ColumnMappingPanel", () => {
     ).toBe(true);
   });
 
+  it("masks every number of the sample rows in privacy mode, as a quantity can be an amount", async () => {
+    apiJson.mockResolvedValue(plan());
+    render(
+      <ColumnMappingPanel
+        file={new File(["a,b\n1,2\n"], "unknown.csv", { type: "text/csv" })}
+        fileName="unknown.csv"
+        privacy
+        onContinue={vi.fn()}
+        onClose={vi.fn()}
+      />
+    );
+    const row = (await screen.findByText("10 Apr 2026")).closest("tr")!;
+    expect(Array.from(row.cells, (c) => c.textContent)).toEqual([
+      "10 Apr 2026",
+      "Buy",
+      "Made Up Ltd",
+      "•••••",
+      "•••••",
+      "•••••",
+      "•••••",
+    ]);
+  });
+
   it("sends a changed column meaning back to the plan and enables Continue when ready", async () => {
     apiJson.mockResolvedValueOnce(plan());
     const ready = plan({

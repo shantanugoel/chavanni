@@ -133,6 +133,7 @@ export const InboxPage: React.FC<InboxPageProps> = ({
         <InboxHistoryTab
           s={s}
           imports={imports}
+          privacy={privacy}
           onEditsLostByReverse={onEditsLostByReverse}
           onReverseImport={onReverseImport}
           onShowUpload={() => setSubTab("upload")}

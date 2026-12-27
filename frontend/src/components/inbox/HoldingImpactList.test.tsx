@@ -231,3 +231,17 @@ describe("noneHeld", () => {
     expect(noneHeld(undefined, "after_units")).toBe(false);
   });
 });
+
+describe("a tiny change in units", () => {
+  it.each([
+    ["10", "10.00001", "0.00001", "10 → 10.00001 +0.00001"],
+    [
+      "1000000000",
+      "1000000000.00000001",
+      "0.00000001",
+      "1,00,00,00,000 → 1,00,00,00,000.00000001 +0.00000001",
+    ],
+  ])("shows %s becoming %s as a change", (before_units, after_units, delta_units, shown) => {
+    expect(figures({ before_units, after_units, delta_units }).Units).toBe(shown);
+  });
+});

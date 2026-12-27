@@ -1,6 +1,8 @@
 import React, { useState } from "react";
 import { maskPan, maskPanText } from "../../lib/pan";
-import { maskInrText } from "../../lib/privacy";
+import { maskInrText, screenText } from "../../lib/privacy";
+import { hidesEventUnitsAndPrice } from "../../lib/holdingsPanel";
+import { isBalanceAsset } from "../../lib/manualAccounts";
 import { Money } from "../money/Money";
 import type { InboxImportState } from "../../hooks/useInboxImport";
 import type { BatchItem, DiffFilter } from "../../lib/inbox";
@@ -8,7 +10,7 @@ import { UnknownFileGuidance } from "./UnknownFileGuidance";
 import { ColumnMappingPanel } from "./ColumnMappingPanel";
 import { Badge, Button, Callout, SegmentedControl, Select } from "../ui";
 import { recipeStatusLabel, recipeStatusTone } from "../../lib/recipeStatus";
-import { formatUnits } from "../../lib/units";
+import { formatUnits, groupDigits } from "../../lib/units";
 import { eventTypeLabel } from "../../lib/labels";
 
 export const InboxPreviewItem: React.FC<{
@@ -38,6 +40,9 @@ export const InboxPreviewItem: React.FC<{
 }) => {
   const [mappingOpen, setMappingOpen] = useState(false);
   const prev = item.preview;
+  /** A holding's units before or after a re-read; for EPF, PPF and FDs they are its balance. */
+  const holdingFigure = (value: string, kind: string) =>
+    isBalanceAsset(kind) ? <Money value={value} privacy={privacy} decimals={2} /> : groupDigits(value);
   const leftOut = prev ? prev.conflict_count + (prev.skipped_before_count ?? 0) : 0;
   const existingImportId = prev?.existing_import_id ?? null;
                   const activeDiffFilter = diffFilter[item.id] || "all";
@@ -170,6 +175,7 @@ export const InboxPreviewItem: React.FC<{
                             )}
                           {mappingOpen && previewWithMapping && (
                             <ColumnMappingPanel
+                              privacy={privacy}
                               file={item.file}
                               fileName={maskPanText(item.fileName ?? item.file.name)}
                               initialMapping={
@@ -354,8 +360,8 @@ export const InboxPreviewItem: React.FC<{
                                               {c.person} · {c.account}
                                             </div>
                                           </td>
-                                          <td className="num">{formatUnits(c.units_before)}</td>
-                                          <td className="num">{formatUnits(c.units_after)}</td>
+                                          <td className="num">{holdingFigure(c.units_before, c.instrument_kind)}</td>
+                                          <td className="num">{holdingFigure(c.units_after, c.instrument_kind)}</td>
                                         </tr>
                                       ))}
                                     </tbody>
@@ -378,8 +384,8 @@ export const InboxPreviewItem: React.FC<{
                                   <ul className="list-disc pl-5 space-y-0.5">
                                     {prev.reread.undo_decisions.map((d, idx) => (
                                       <li key={`${d.import_file_id}-${idx}`}>
-                                        {maskPanText(d.what_was_done)}{" "}
-                                        <span className="text-ink-muted">{maskPanText(d.if_wrong)}</span>
+                                        {screenText(d.what_was_done, privacy)}{" "}
+                                        <span className="text-ink-muted">{screenText(d.if_wrong, privacy)}</span>
                                       </li>
                                     ))}
                                   </ul>
@@ -389,7 +395,7 @@ export const InboxPreviewItem: React.FC<{
                                 <Callout tone="warning" title="These changes you made by hand will be lost:">
                                   <ul className="list-disc pl-5 space-y-0.5">
                                     {prev.reread.lost_edits.map((edit, idx) => (
-                                      <li key={idx}>{edit.message}</li>
+                                      <li key={idx}>{screenText(edit.message, privacy)}</li>
                                     ))}
                                   </ul>
                                 </Callout>
@@ -603,7 +609,9 @@ export const InboxPreviewItem: React.FC<{
                                           <td className="text-sm text-ink-muted">
                                             {d.account_label}
                                           </td>
-                                          <td className="num">{formatUnits(d.quantity, 4)}</td>
+                                          <td className="num">
+                                            {hidesEventUnitsAndPrice(d) ? "—" : formatUnits(d.quantity, 4)}
+                                          </td>
                                           <td className="num">
                                             {alreadyCounted ? (
                                               <span className="text-ink-muted">—</span>

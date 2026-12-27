@@ -100,7 +100,10 @@ export const ColumnMappingPanel: React.FC<{
   onContinue: (mapping: Record<string, unknown>) => Promise<unknown>;
   onClose: () => void;
   previewBusy?: boolean;
-}> = ({ file, fileName, initialMapping, onContinue, onClose, previewBusy = false }) => {
+  privacy?: boolean;
+}> = ({ file, fileName, initialMapping, onContinue, onClose, previewBusy = false, privacy = false }) => {
+  // Sample rows carry no kind of holding, so a quantity can be a rupee amount too.
+  const figure = (value: string) => (privacy && value ? "•••••" : value);
   const [plan, setPlan] = useState<ColumnMappingPlan | null>(null);
   const [draft, setDraft] = useState<MappingDraft | null>(null);
   const [sheet, setSheet] = useState<string>("");
@@ -906,10 +909,10 @@ export const ColumnMappingPanel: React.FC<{
                     <td className="whitespace-nowrap">{row.date}</td>
                     <td>{eventTypeLabel(row.event_type)}</td>
                     <td className="whitespace-normal">{row.name}</td>
-                    <td className="num">{row.quantity}</td>
-                    <td className="num">{row.price}</td>
-                    <td className="num">{row.amount}</td>
-                    <td className="num">{row.fees}</td>
+                    <td className="num">{figure(row.quantity)}</td>
+                    <td className="num">{figure(row.price)}</td>
+                    <td className="num">{figure(row.amount)}</td>
+                    <td className="num">{figure(row.fees)}</td>
                   </tr>
                 ))}
               </tbody>

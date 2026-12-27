@@ -496,3 +496,102 @@ describe("InboxPreviewItem foreign currency conversion display", () => {
     expect(text).toContain("Rate not fetched yet");
   });
 });
+
+describe("InboxPreviewItem balances kept in rupees", () => {
+  function balanceItem(): BatchItem {
+    const item = batchItem("Same-day CONTRIBUTION exists (#1: ₹1,00,000.00)");
+    const [row] = item.preview!.diff_events;
+    item.preview!.diff_events = [
+      {
+        ...row,
+        instrument_kind: "ppf",
+        instrument_name: "Demo PPF",
+        event_type: "CONTRIBUTION",
+        quantity: "150000.0000",
+        amount: "150000.00",
+      },
+    ];
+    const holding = { person: "A (******234F)", account: "Demo Bank · PPF-1" };
+    item.preview!.reread = {
+      import_file_id: 4,
+      undo_decisions: [
+        {
+          import_file_id: 4,
+          filename: "year.json",
+          instrument: "Demo PPF",
+          kind: "kept_both",
+          what_was_done: "Kept both Demo PPF rows: a contribution of ₹1,20,000.00.",
+          if_wrong: "If they are one payment of ₹1,20,000.00, delete one.",
+        },
+      ],
+      lost_edits: [
+        {
+          kind: "delete",
+          instrument: "Demo PPF",
+          account: "Demo Bank · PPF-1",
+          message: "You deleted Demo PPF on 2024-04-05 (₹50,000.00).",
+        },
+      ],
+      holding_changes: [
+        {
+          ...holding,
+          name: "Demo PPF",
+          instrument_kind: "ppf",
+          units_before: "110000",
+          units_after: "100000.5",
+        },
+        {
+          ...holding,
+          name: "Demo Shares",
+          instrument_kind: "equity",
+          units_before: "1000000000",
+          units_after: "1000000000.00000001",
+        },
+      ],
+      nothing_changes: false,
+      unanswered: false,
+    } as unknown as NonNullable<typeof item.preview>["reread"];
+    return item;
+  }
+
+  const show = (privacy: boolean) =>
+    render(
+      <InboxPreviewItem
+        item={balanceItem()}
+        privacy={privacy}
+        setAnswers={noop}
+        setDiffFilter={setDiffFilter}
+        diffFilter={{}}
+      />
+    );
+
+  const cells = (name: string) =>
+    Array.from(screen.getByRole("cell", { name }).closest("tr")!.cells, (c) => c.textContent);
+
+  it("shows no units for a balance row, and its holding before and after as money", () => {
+    show(false);
+    const rows = screen.getAllByRole("row").map((tr) => tr.textContent ?? "");
+    const added = rows.find((t) => t.includes("Contribution"))!;
+    expect(added).toContain("—");
+    expect(added.match(/1,50,000/g)).toHaveLength(1);
+    expect(rows.find((t) => t.startsWith("Demo PPFA"))).toContain("₹1,10,000.00₹1,00,000.50");
+    expect(cells("Demo Shares A (******234F) · Demo Bank · PPF-1").slice(1)).toEqual([
+      "1,00,00,00,000",
+      "1,00,00,00,000.00000001",
+    ]);
+  });
+
+  it("masks every amount of a balance in privacy mode, in each place it is told", () => {
+    const { container } = show(true);
+    const text = container.textContent ?? "";
+    for (const amount of ["1,00,000", "1,50,000", "1,20,000", "50,000", "1,10,000"]) {
+      expect(text).not.toContain(amount);
+    }
+    expect(text).toContain("Same-day CONTRIBUTION exists (#1: ₹••••)");
+    expect(text).toContain("a contribution of ₹••••.");
+    expect(text).toContain("one payment of ₹••••,");
+    expect(text).toContain("on 2024-04-05 (₹••••).");
+    // Share units stay readable.
+    expect(text).toContain("1,00,00,00,000.00000001");
+  });
+});

@@ -191,6 +191,7 @@ describe("InboxPreview reread", () => {
             person: "Aarav (******234F)",
             account: "Zerodha · ZERODHA-PRIMARY",
             name: "HDFC Bank Ltd",
+            instrument_kind: "equity",
             units_before: "50",
             units_after: "60",
           },

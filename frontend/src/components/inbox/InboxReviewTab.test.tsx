@@ -207,6 +207,56 @@ describe("InboxReviewTab", () => {
     expect(screen.queryByText(/1,234\.56/)).toBeNull();
   });
 
+  it("shows no units for a queued balance row, whose quantity can be the amount", async () => {
+    const item = {
+      id: 7,
+      kind: "statement",
+      state: "pending",
+      producer: "mcp_token:2",
+      producer_label: "Submitter",
+      title: "Cash file",
+      summary: "1 event",
+      source_count: 1,
+      created_at: new Date(2026, 0, 10).toISOString(),
+      updated_at: new Date(2026, 0, 10).toISOString(),
+      sources: [],
+      filename: "cash.xlsx",
+    };
+    mockApiJson.mockImplementation(async (url: string) => {
+      if (url.startsWith("/api/review-items?state=all"))
+        return { items: [item], pending_count: 1, review_queue_version: "v1" };
+      if (url === "/api/review-items/7") return item;
+      return {
+        kind: "statement",
+        statement_preview: {
+          unconfirmed_accounts: [],
+          diff_events: [
+            ["ppf", "Demo PPF", "CONTRIBUTION", "150000.0000"],
+            ["equity", "Demo Shares", "BUY", "12.5000"],
+          ].map(([instrument_kind, instrument_name, event_type, quantity], row_index) => ({
+            row_index,
+            status: "new",
+            account_label: "Demo",
+            instrument_kind,
+            instrument_name,
+            event_type,
+            trade_date: "2024-04-05",
+            quantity,
+            amount: "150000.00",
+            currency: "INR",
+          })),
+          warnings: [],
+        },
+      };
+    });
+
+    render(<InboxReviewTab pans={PANS} privacy={true} />);
+    const quantity = async (name: string) =>
+      (await screen.findByText(name)).closest("tr")!.cells[5].textContent;
+    expect(await quantity("Demo PPF")).toBe("—");
+    expect(await quantity("Demo Shares")).toBe("12.5");
+  });
+
   it("shows Transcribed by an agent badge and out-of-scope PAN warning on statement items", async () => {
     const item = {
       id: 7,
