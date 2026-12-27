@@ -2347,7 +2347,8 @@ class GainsResponse(BaseModel):
 class HarvestWarningDto(BaseModel):
     code: str = Field(
         description=(
-            "Warning code: exit_load_unknown, short_term_part or uses_tax_free_room."
+            "Warning code: exit_load_unknown, short_term_part, split_not_recorded "
+            "or uses_tax_free_room."
         )
     )
     message: str

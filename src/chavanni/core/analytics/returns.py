@@ -36,6 +36,7 @@ from chavanni.core.ledger.engine import (
     replay_lots,
     splits_over_held_units,
     statement_balance_adds_nothing,
+    units_added_by_split,
     unrecorded_split_instruments,
     unrecorded_splits,
 )
@@ -1610,7 +1611,7 @@ def _inflow_value(ledger: Ledger, ev: LedgerEvent, *, pan: str | None = None) ->
                 ledger, ev.instrument_id, ev.trade_date, pan=pan, account_id=ev.account_id
             )
         if pt is not None:
-            return abs(ev.quantity) * pt.price
+            return (abs(ev.quantity) - units_added_by_split(ledger, ev)) * pt.price
         if no_money_arrival:
             return ZERO
     return ev.amount + ev.fees

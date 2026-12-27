@@ -35,7 +35,7 @@ from chavanni.core.tax.bonus_stripping import (
     statement_bonus_difference_notes,
     unlinked_statement_bonus_credits,
 )
-from chavanni.core.tax.gains import realized_gains, tax_harvesting
+from chavanni.core.tax.gains import has_approaching_ltcg_lot, realized_gains, tax_harvesting
 from tests.support.corporate_action_world import PAN_A, World
 
 D = Decimal
@@ -1068,14 +1068,16 @@ _SPLIT_DAY = date(2025, 6, 16)
 _AS_OF = date(2026, 12, 10)
 
 
-def _listed_split(w: World, purpose: str = "FV SPLT FRM RS 10 TO RS 5") -> None:
+def _listed_split(
+    w: World, purpose: str = "FV SPLT FRM RS 10 TO RS 5", day: str = "2025-06-16"
+) -> None:
     with write_tx(w.conn):
         w.conn.execute(
             "INSERT INTO corporate_action_feed (source, exchange, trade_date, ex_date, symbol, "
             "isin, raw_purpose, event_category, source_file, source_url, fetched_at) "
-            "VALUES ('nse_pr_bc', 'NSE', '2025-06-16', '2025-06-16', 'ALPHA', 'INE000A01011', ?, "
+            "VALUES ('nse_pr_bc', 'NSE', ?, ?, 'ALPHA', 'INE000A01011', ?, "
             "'split', 'f', 'u', '2026-01-01')",
-            (purpose,),
+            (day, day, purpose),
         )
 
 
@@ -1174,6 +1176,63 @@ def test_a_credit_to_the_linked_demat_counts_a_brokers_shares(world: World) -> N
     assert _value(world, inst) == (20, 2000, False)
 
 
+@pytest.mark.parametrize("arrives_as", ["balance", "credit"])
+@pytest.mark.parametrize("demats", [1, 2])
+def test_a_statement_counts_the_shares_of_brokers_whose_demat_is_not_known(
+    world: World, arrives_as: str, demats: int
+) -> None:
+    first = [world.account(PAN_A, f"D{n}", "CDSL") for n in range(demats)][0]
+    brokers = [world.account(PAN_A, f"BRK{n}", "Zerodha") for n in range(2)]
+    with write_tx(world.conn):
+        world.conn.executemany(
+            "UPDATE accounts SET kind = 'broker' WHERE id = ?", [(b,) for b in brokers]
+        )
+    inst = _split_holding(world, "0")
+    world.buy(brokers[0], inst, "2025-01-08", "10", "2000")
+    if arrives_as == "balance":
+        _balance(world, first, inst, "2025-09-30", "20")
+    else:
+        _bonus_credit(world, first, inst, "2025-06-18", "10", narration="Corporate Action")
+    assert _value(world, inst) == (20, 2000, False)
+
+
+@pytest.mark.parametrize(
+    ("event_type", "moved", "units"), [("TRANSFER_IN", "5", 25), ("TRANSFER_OUT", "4", 16)]
+)
+def test_a_credit_counts_the_split_whatever_moved_in_the_demat_before_it(
+    world: World, event_type: str, moved: str, units: int
+) -> None:
+    inst = _split_holding(world, "0")
+    _balance(world, world.acc_a, inst, "2025-03-31", "10")
+    world.event(
+        world.acc_a,
+        inst,
+        event_type,
+        "2025-06-17",
+        moved,
+        "0",
+        detail={"cdsl_depository_txn": True, "narration": "Market trade"},
+    )
+    _bonus_credit(world, world.acc_a, inst, "2025-06-18", "10", narration="Corporate Action")
+    assert _value(world, inst) == (units, units * 100, False)
+
+
+@pytest.mark.parametrize("arrives_as", ["balance", "credit"])
+def test_units_a_statement_adds_for_the_split_are_not_money_put_in(
+    world: World, arrives_as: str
+) -> None:
+    inst = _split_holding(world)
+    world.price(inst, "100", "2025-06-16")
+    if arrives_as == "balance":
+        _balance(world, world.acc_a, inst, "2025-09-30", "20")
+    else:
+        _bonus_credit(world, world.acc_a, inst, "2025-06-18", "10", narration="Corporate Action")
+    ledger = load_ledger(world.conn, as_of=_AS_OF)
+    series = twr_and_series(ledger, start=date(2025, 1, 8), end=_AS_OF)
+    assert series.twr_pct == 0
+    assert {p.portfolio_value for p in series.points} == {D("2000")}
+
+
 def test_a_credit_that_does_not_match_the_ratio_explains_nothing(world: World) -> None:
     inst = _split_holding(world)
     _bonus_credit(world, world.acc_a, inst, "2025-06-18", "1", narration="Corporate Action")
@@ -1226,3 +1285,26 @@ def test_harvesting_prices_each_account_by_its_own_count(world: World) -> None:
         for row in (*report.gain_suggestions, *report.loss_suggestions)
     }
     assert prices == {world.acc_a: D("200"), world.acc_b: D("100")}
+    warned = {
+        row.account_id: "split_not_recorded" in {w.code for w in row.warnings}
+        for report in reports
+        for row in (*report.gain_suggestions, *report.loss_suggestions)
+    }
+    assert warned == {world.acc_a: True, world.acc_b: False}
+
+
+@pytest.mark.parametrize(("cost", "listed"), [("4000", 0), ("8000", 1)])
+def test_a_lot_nearing_long_term_is_priced_by_its_accounts_count(
+    world: World, cost: str, listed: int
+) -> None:
+    inst = world.instrument()
+    world.price(inst, "300", "2026-06-12")
+    world.price(inst, "150", "2026-12-09")
+    _split(world, inst, "2026-02-02", "2", "1")
+    _listed_split(world, day="2026-06-16")
+    # 20 after the recorded split, at 200 or 400 each. The term depends on a gain or loss, judged
+    # at the 300 that fits this account and not at the 150 that fits the other.
+    world.buy(world.acc_a, inst, "2025-12-20", "10", cost)
+    world.buy(world.acc_b, inst, "2026-09-01", "20", "3000")
+    ledger = load_ledger(world.conn, as_of=_AS_OF)
+    assert len(has_approaching_ltcg_lot(ledger)) == listed

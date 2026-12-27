@@ -9903,7 +9903,7 @@ def _split_holders(ledger: Ledger) -> dict[int, dict[date, dict[int, _SplitHolde
         inst_id: {day: {} for day in days} for inst_id, days in splits.items()
     }
     if not out:
-        ledger.memo["split_holders"] = (ledger.events, out)
+        ledger.memo["split_holders"] = (ledger.events, out, {})
         return out
     # The rows that can show an Indian share's units are already counted as after its split.
     counts = [
@@ -9919,7 +9919,8 @@ def _split_holders(ledger: Ledger) -> dict[int, dict[date, dict[int, _SplitHolde
     ]
     # One replay for every share and split: a replay each would grow with their number.
     days_wanted = {day - timedelta(days=1) for days in splits.values() for day in days}
-    days_wanted |= {ev.trade_date for _i, _s, rows in counts for ev in rows}
+    row_days = {ev.trade_date for _i, _s, rows in counts for ev in rows}
+    days_wanted |= row_days | {day - timedelta(days=1) for day in row_days}
     checkpoints = sorted(days_wanted | {ledger.as_of})
     replay, held = _replay(ledger, checkpoints[-1], checkpoints)
     held_by_share: dict[int, dict[int, list[Checkpoint]]] = defaultdict(dict)
@@ -9948,10 +9949,11 @@ def _split_holders(ledger: Ledger) -> dict[int, dict[date, dict[int, _SplitHolde
                     holder.changed_on is None or changed_on < holder.changed_on
                 ):
                     holders[account_id] = replace(holder, changed_on=changed_on)
+    units_added: dict[int, Decimal] = {}
     for inst_id, split, rows in counts:
         holders = out[inst_id][split.day]
         _count_by_own_trades(ledger, inst_id, split, holders)
-        _count_by_statements(
+        units_added |= _count_by_statements(
             ledger, inst_id, split, holders, rows, held_by_share[inst_id], checkpoints
         )
     for inst_id in {count[0] for count in counts}:
@@ -9959,7 +9961,7 @@ def _split_holders(ledger: Ledger) -> dict[int, dict[date, dict[int, _SplitHolde
         out[inst_id] = {day: holders for day, holders in out[inst_id].items() if holders}
         if not out[inst_id]:
             del out[inst_id]
-    ledger.memo["split_holders"] = (ledger.events, out)
+    ledger.memo["split_holders"] = (ledger.events, out, units_added)
     return out
 
 
@@ -10007,6 +10009,23 @@ def _count_by_own_trades(
             holders[account_id] = _SplitHolder(restate=factor)
 
 
+def _settled_together(ledger: Ledger, accounts: Iterable[int]) -> dict[int, int]:
+    """One key per group of accounts that hold the same shares.
+
+    A broker goes with the demat it settles into. When that isn't known, it goes with every demat
+    it may be, as the replay sets a balance on any of them against the broker's units.
+    """
+    links = account_links(ledger)
+    keys = {a: links.demat_of(a) or a for a in accounts}
+    for broker in accounts:
+        if links.demat_of(broker) is not None:
+            continue
+        for demat in links.possible_demats(broker):
+            old, new = keys.setdefault(demat, demat), keys[broker]
+            keys = {a: new if key == old else key for a, key in keys.items()}
+    return keys
+
+
 def _count_by_statements(
     ledger: Ledger,
     instrument_id: int,
@@ -10015,27 +10034,24 @@ def _count_by_statements(
     rows: Sequence[LedgerEvent],
     held: Mapping[int, Sequence[Checkpoint]],
     checkpoints: Sequence[date],
-) -> None:
+) -> dict[int, Decimal]:
     """Finds the day from which a statement shows the units are counted as after the split.
 
-    Either a credit or balance brings the units held before up to the split's factor, or a balance
-    long enough after it is all the units held, whatever trades are missing. A broker and the demat
-    it settles into hold the same shares, so they are counted together.
+    Either a credit or balance adds the units the split gives, or a balance long enough after it is
+    all the units held, whatever trades are missing. Returns the units each such row adds for the
+    split, by event id.
     """
-    links = account_links(ledger)
-
-    def queue(account_id: int) -> int:
-        return links.demat_of(account_id) or account_id
-
+    keys = _settled_together(ledger, held)
     queues: dict[int, list[int]] = defaultdict(list)
     for account_id in held:
-        queues[queue(account_id)].append(account_id)
+        queues[keys[account_id]].append(account_id)
     trades = [
         ev
         for ev in events_for_instrument(ledger, instrument_id)
         if ev.trade_date >= split.day and _is_market_trade(ev)
     ]
     whole = uses_whole_units(ledger.instruments[instrument_id])
+    units_added: dict[int, Decimal] = {}
 
     for key, accounts in queues.items():
 
@@ -10049,32 +10065,52 @@ def _count_by_statements(
         after = before * split.factor.numerator / split.factor.denominator
         if whole:
             after = after.to_integral_value(rounding=ROUND_FLOOR)
-        for ev in sorted(rows, key=attrgetter("trade_date")):
-            if queue(ev.account_id) != key:
-                continue
-            days_on = (ev.trade_date - split.day).days
-            balance = _is_statement_opening(ev)
-            traded = sum(
-                (
-                    t.quantity.copy_abs() * (1 if t.event_type == "BUY" else -1)
-                    for t in trades
-                    if t.trade_date <= ev.trade_date and queue(t.account_id) == key
-                ),
-                ZERO,
-            )
-            units = units_on(ev.trade_date)
+        rows_by_day: dict[date, list[LedgerEvent]] = defaultdict(list)
+        for ev in rows:
+            if keys.get(ev.account_id) == key:
+                rows_by_day[ev.trade_date].append(ev)
+        for day, arrived in sorted(rows_by_day.items()):
+            days_on = (day - split.day).days
+            traded = traded_today = ZERO
+            for t in trades:
+                if t.trade_date <= day and keys.get(t.account_id) == key:
+                    signed = t.quantity.copy_abs() * (1 if t.event_type == "BUY" else -1)
+                    traded += signed
+                    traded_today += signed if t.trade_date == day else ZERO
+            units = units_on(day)
+            balances: dict[int, Decimal] = {}
+            for ev in arrived:
+                if _is_statement_opening(ev):
+                    stated = ev.quantity if ev.statement_units is None else ev.statement_units
+                    balances[ev.account_id] = max(stated, balances.get(ev.account_id, ZERO))
+            # The day's own rise is enough: a depository's row for a sale since the split has no
+            # amount to tell it from a gift or a transfer.
+            added = units - units_on(day - timedelta(days=1)) - traded_today
             credited = (
-                units - traded == after != before and (balance or days_on <= SAME_ACTION_DAYS)
+                after != before
+                and (units - traded == after or added == after - before)
+                and (bool(balances) or days_on <= SAME_ACTION_DAYS)
             )
-            stated = ev.quantity if ev.statement_units is None else ev.statement_units
-            confirmed = balance and days_on >= SAME_ACTION_DAYS and stated == units
-            if credited or confirmed:
-                for account_id in accounts:
-                    if account_id in holders:
-                        holders[account_id] = replace(
-                            holders[account_id], counted_from=ev.trade_date
-                        )
-                break
+            confirmed = days_on >= SAME_ACTION_DAYS and sum(balances.values(), ZERO) == units
+            if not credited and not confirmed:
+                continue
+            for account_id in accounts:
+                if account_id in holders:
+                    holders[account_id] = replace(holders[account_id], counted_from=day)
+            left = after - before if credited else ZERO
+            for ev in arrived:
+                share = min(left, ev.quantity)
+                if share > ZERO:
+                    units_added[ev.id] = share
+                    left -= share
+            break
+    return units_added
+
+
+def units_added_by_split(ledger: Ledger, ev: LedgerEvent) -> Decimal:
+    """Units a statement row adds only because it counts an unrecorded split: nothing came in."""
+    _split_holders(ledger)
+    return ledger.memo["split_holders"][2].get(ev.id, ZERO)
 
 
 def unrecorded_splits(ledger: Ledger, instrument_id: int) -> tuple[date, ...]:
