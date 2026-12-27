@@ -10,7 +10,7 @@ import {
   test,
   type AppServer,
 } from "./fixtures";
-import { addAxeFailures, addOverflowFailures } from "./uiChecks";
+import { addAxeFailures, addOverflowFailures, choose } from "./uiChecks";
 
 let server: AppServer;
 let fixtureDir: string;
@@ -169,8 +169,7 @@ test("a second person's stock plan files wait for one owner choice", async ({ pa
   await expect(page.getByText(/covers all 2 files/)).toBeVisible();
   await expect(page.getByRole("button", { name: "Fix 1 missing point first" })).toBeDisabled();
 
-  await page.getByRole("combobox", { name: "PAN for E*TRADE STOCK-PLAN" }).click();
-  await page.getByRole("option", { name: "Other PAN…" }).click();
+  await choose(page.getByRole("combobox", { name: "PAN for E*TRADE STOCK-PLAN" }), "Other PAN…");
   let previewed = 0;
   page.on("response", (response) => {
     if (response.url().endsWith("/api/imports/preview")) previewed += 1;

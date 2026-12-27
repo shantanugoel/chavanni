@@ -107,8 +107,16 @@ export async function addAxeFailures(
   }
 }
 
-/** The words of every option in one of our dropdowns. Opens it, reads it and closes it again. */
+/** Some of our dropdowns are the browser's own select, whose options are in the page already. */
+async function isNativeSelect(dropdown: Locator): Promise<boolean> {
+  return dropdown.evaluate((el) => el instanceof HTMLSelectElement);
+}
+
+/** The words of every option in one of our dropdowns. A popup one is opened, read and closed. */
 export async function optionNames(dropdown: Locator): Promise<string[]> {
+  if (await isNativeSelect(dropdown)) {
+    return (await dropdown.locator("option").allTextContents()).map((name) => name.trim());
+  }
   const options = dropdown.page().getByRole("listbox").getByRole("option");
   await dropdown.click();
   await options.first().waitFor();
@@ -120,6 +128,17 @@ export async function optionNames(dropdown: Locator): Promise<string[]> {
 
 /** Picks an option in one of our dropdowns by its words or its position, as a person does. */
 export async function choose(dropdown: Locator, option: string | RegExp | number): Promise<void> {
+  if (await isNativeSelect(dropdown)) {
+    const index =
+      typeof option === "number"
+        ? option
+        : (await optionNames(dropdown)).findIndex((name) =>
+            typeof option === "string" ? name.includes(option) : option.test(name)
+          );
+    if (index < 0) throw new Error(`The dropdown has no option ${String(option)}.`);
+    await dropdown.selectOption({ index });
+    return;
+  }
   const options = dropdown.page().getByRole("listbox").getByRole("option");
   await dropdown.click();
   await (typeof option === "number"

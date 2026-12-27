@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { apiJson } from "../../lib/api";
 import type { ColumnMappingPlan } from "../../lib/inbox";
-import { Button, Callout, Checkbox, Field, Input, Select } from "../ui";
+import { Button, Callout, Checkbox, Field, Input, NativeSelect } from "../ui";
 import { eventTypeLabel } from "../../lib/labels";
 
 interface InstrumentChoice {
@@ -420,22 +420,24 @@ export const ColumnMappingPanel: React.FC<{
       <fieldset className="border-0 p-0 m-0 min-w-0 space-y-5">
       {plan.sheets.length > 1 && (
         <Field label="Which sheet should I read?" className="max-w-md">
-          <Select
-            label="Which sheet should I read?"
+          <NativeSelect
+            aria-label="Which sheet should I read?"
             value={sheet}
-            onValueChange={(next) => {
+            onChange={(e) => {
+              const next = e.target.value;
               setSheet(next);
               sheetRef.current = next;
               queuePlan(next, null);
             }}
-            options={[
-              { value: "", label: "Choose a sheet…" },
-              ...plan.sheets.map((s) => ({
-                value: s.name,
-                label: `${s.name}${s.hidden ? " (hidden)" : ""}`,
-              })),
-            ]}
-          />
+          >
+            <option value="">Choose a sheet…</option>
+            {plan.sheets.map((s) => (
+              <option key={s.name} value={s.name}>
+                {s.name}
+                {s.hidden ? " (hidden)" : ""}
+              </option>
+            ))}
+          </NativeSelect>
         </Field>
       )}
 
@@ -477,14 +479,19 @@ export const ColumnMappingPanel: React.FC<{
                   <span className="block text-xs text-ink-muted mt-0.5">
                     What this column means
                   </span>
-                  <Select
-                    label={`Meaning for ${c.name}`}
+                  <NativeSelect
+                    aria-label={`Meaning for ${c.name}`}
                     size="sm"
                     value={draft.fields[c.index] ?? "ignore"}
-                    onValueChange={(value) => setField(c.index, value)}
+                    onChange={(e) => setField(c.index, e.target.value)}
                     className="mt-2"
-                    options={FIELD_OPTIONS.map(([value, label]) => ({ value, label }))}
-                  />
+                  >
+                    {FIELD_OPTIONS.map(([value, label]) => (
+                      <option key={value} value={value}>
+                        {label}
+                      </option>
+                    ))}
+                  </NativeSelect>
                 </div>
               ))}
             </div>
@@ -492,11 +499,11 @@ export const ColumnMappingPanel: React.FC<{
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <Field label="What kind of holdings are in this file?">
-              <Select
-                label="What kind of holdings are in this file?"
+              <NativeSelect
+                aria-label="What kind of holdings are in this file?"
                 value={draft.kind ?? ""}
-                onValueChange={(value) => {
-                  const next = value || null;
+                onChange={(e) => {
+                  const next = e.target.value || null;
                   const current = draftRef.current ?? draft;
                   const instruments: Record<string, InstrumentChoice> = {};
                   for (const [key, value] of Object.entries(current.instruments)) {
@@ -504,12 +511,11 @@ export const ColumnMappingPanel: React.FC<{
                   }
                   refresh({ ...current, kind: next, instruments });
                 }}
-                options={[
-                  { value: "", label: "Choose…" },
-                  { value: "shares_etf", label: "Shares or ETFs" },
-                  { value: "mutual_fund", label: "Mutual funds" },
-                ]}
-              />
+              >
+                <option value="">Choose…</option>
+                <option value="shares_etf">Shares or ETFs</option>
+                <option value="mutual_fund">Mutual funds</option>
+              </NativeSelect>
             </Field>
             <Field label="Account name">
               <Input
@@ -526,21 +532,20 @@ export const ColumnMappingPanel: React.FC<{
 
           {amountQuestion.needed && (
             <Field label="The amount is:" className="max-w-md">
-              <Select
-                label="The amount is"
+              <NativeSelect
+                aria-label="The amount is"
                 value={draft.amount_basis ?? ""}
-                onValueChange={(value) =>
+                onChange={(e) =>
                   refresh({
                     ...(draftRef.current ?? draft),
-                    amount_basis: value || null,
+                    amount_basis: e.target.value || null,
                   })
                 }
-                options={[
-                  { value: "", label: "Choose…" },
-                  { value: "before_charges", label: "Before charges" },
-                  { value: "after_charges", label: "After charges" },
-                ]}
-              />
+              >
+                <option value="">Choose…</option>
+                <option value="before_charges">Before charges</option>
+                <option value="after_charges">After charges</option>
+              </NativeSelect>
               {amountQuestion.reason && (
                 <span className="block text-xs text-warning">
                   {amountQuestion.reason}
@@ -570,21 +575,20 @@ export const ColumnMappingPanel: React.FC<{
 
           {(dateQuestion.needed || dateQuestion.value) && (
             <Field label="How are dates written in this file?" className="max-w-md">
-              <Select
-                label="Date order"
+              <NativeSelect
+                aria-label="Date order"
                 value={draft.date_order ?? ""}
-                onValueChange={(value) =>
+                onChange={(e) =>
                   refresh({
                     ...(draftRef.current ?? draft),
-                    date_order: value || null,
+                    date_order: e.target.value || null,
                   })
                 }
-                options={[
-                  { value: "", label: "Choose the date order…" },
-                  { value: "dmy", label: "Day / Month / Year (10/04/2026 is 10 Apr 2026)" },
-                  { value: "mdy", label: "Month / Day / Year (04/10/2026 is 10 Apr 2026)" },
-                ]}
-              />
+              >
+                <option value="">Choose the date order…</option>
+                <option value="dmy">Day / Month / Year (10/04/2026 is 10 Apr 2026)</option>
+                <option value="mdy">Month / Day / Year (04/10/2026 is 10 Apr 2026)</option>
+              </NativeSelect>
               {dateQuestion.reason && (
                 <span className="block text-xs text-warning">
                   {dateQuestion.reason}
@@ -595,25 +599,23 @@ export const ColumnMappingPanel: React.FC<{
 
           {(typeQuestion.needed || (typeQuestion.value && typeQuestion.value !== "column")) && (
             <Field label="How do we tell a buy from a sell?" className="max-w-md">
-              <Select
-                label="How do we tell a buy from a sell?"
+              <NativeSelect
+                aria-label="How do we tell a buy from a sell?"
                 value={draft.type_source ?? ""}
-                onValueChange={(value) =>
+                onChange={(e) =>
                   refresh({
                     ...(draftRef.current ?? draft),
-                    type_source: value || null,
+                    type_source: e.target.value || null,
                   })
                 }
-                options={[
-                  { value: "", label: "Choose…" },
-                  {
-                    value: "quantity_sign",
-                    label: "The sign of the Quantity column (a negative quantity is a sell)",
-                  },
-                  { value: "buy_sell_columns", label: "Separate Buy and Sell quantity columns" },
-                  { value: "all_purchases", label: "All rows are purchases" },
-                ]}
-              />
+              >
+                <option value="">Choose…</option>
+                <option value="quantity_sign">
+                  The sign of the Quantity column (a negative quantity is a sell)
+                </option>
+                <option value="buy_sell_columns">Separate Buy and Sell quantity columns</option>
+                <option value="all_purchases">All rows are purchases</option>
+              </NativeSelect>
               <span className="block text-xs text-ink-muted">
                 If a column says buy or sell, choose “Buy or Sell (type)” for that column above instead.
               </span>
@@ -637,11 +639,12 @@ export const ColumnMappingPanel: React.FC<{
                         </>
                       }
                     >
-                      <Select
-                        label={`Meaning of ${w.word}`}
+                      <NativeSelect
+                        aria-label={`Meaning of ${w.word}`}
                         size="sm"
                         value={draft.words[w.word] ?? ""}
-                        onValueChange={(value) => {
+                        onChange={(e) => {
+                          const value = e.target.value;
                           const current = draftRef.current ?? draft;
                           const words = { ...current.words };
                           if (value) words[w.word] = value;
@@ -649,13 +652,16 @@ export const ColumnMappingPanel: React.FC<{
                           refresh({ ...current, words });
                         }}
                         className="max-w-md"
-                        options={[
-                          ...(!w.restricted ? [{ value: "", label: "Choose a meaning…" }] : []),
-                          ...(w.allowed.includes("buy") ? [{ value: "buy", label: "Buy" }] : []),
-                          ...(w.allowed.includes("sell") ? [{ value: "sell", label: "Sell" }] : []),
-                          { value: "leave_out", label: "Leave these rows out" },
-                        ]}
-                      />
+                      >
+                        {/* Without this the browser would show "Leave these rows out" as chosen
+                            when nothing is. A restricted word can't be set back to unanswered. */}
+                        <option value="" disabled={w.restricted}>
+                          Choose a meaning…
+                        </option>
+                        {w.allowed.includes("buy") && <option value="buy">Buy</option>}
+                        {w.allowed.includes("sell") && <option value="sell">Sell</option>}
+                        <option value="leave_out">Leave these rows out</option>
+                      </NativeSelect>
                     </Field>
                     {w.restricted && (
                       <div className="text-xs text-ink-muted">{w.note}</div>
@@ -685,18 +691,17 @@ export const ColumnMappingPanel: React.FC<{
                         </>
                       }
                     >
-                      <Select
-                        label={`Meaning of status ${w.word} in ${col.column}`}
+                      <NativeSelect
+                        aria-label={`Meaning of status ${w.word} in ${col.column}`}
                         size="sm"
                         value={draft.status_words[col.column]?.[w.word] ?? ""}
-                        onValueChange={(value) => setStatusMeaning(col.column, w.word, value)}
+                        onChange={(e) => setStatusMeaning(col.column, w.word, e.target.value)}
                         className="max-w-md"
-                        options={[
-                          { value: "", label: "Choose a meaning…" },
-                          { value: "use", label: "Use these rows" },
-                          { value: "leave_out", label: "Leave these rows out" },
-                        ]}
-                      />
+                      >
+                        <option value="">Choose a meaning…</option>
+                        <option value="use">Use these rows</option>
+                        <option value="leave_out">Leave these rows out</option>
+                      </NativeSelect>
                     </Field>
                   ))}
                 </div>
@@ -741,11 +746,12 @@ export const ColumnMappingPanel: React.FC<{
                       </div>
                       {q.candidates.length > 0 && (
                         <Field label="Closest matches in your catalogue">
-                          <Select
-                            label={`Instrument for ${q.label}`}
+                          <NativeSelect
+                            aria-label={`Instrument for ${q.label}`}
                             size="sm"
                             value={selectedValue}
-                            onValueChange={(value) => {
+                            onChange={(e) => {
+                              const value = e.target.value;
                               const currentDraft = draftRef.current ?? draft;
                               const instruments = { ...currentDraft.instruments };
                               if (!value) {
@@ -791,19 +797,16 @@ export const ColumnMappingPanel: React.FC<{
                               }
                               refresh({ ...currentDraft, instruments });
                             }}
-                            options={[
-                              { value: "", label: "Choose an instrument…" },
-                              ...q.candidates.map((c) => ({
-                                value: candidateValue(c),
-                                label: `${c.name}${c.ticker ? ` (${c.ticker})` : ""}${c.isin ? ` · ${c.isin}` : ""}`,
-                              })),
-                              {
-                                value: "__different__",
-                                label: "Save as a different share (no ISIN)",
-                              },
-                              { value: "__new__", label: "Enter an ISIN instead…" },
-                            ]}
-                          />
+                          >
+                            <option value="">Choose an instrument…</option>
+                            {q.candidates.map((c) => (
+                              <option key={candidateValue(c)} value={candidateValue(c)}>
+                                {`${c.name}${c.ticker ? ` (${c.ticker})` : ""}${c.isin ? ` · ${c.isin}` : ""}`}
+                              </option>
+                            ))}
+                            <option value="__different__">Save as a different share (no ISIN)</option>
+                            <option value="__new__">Enter an ISIN instead…</option>
+                          </NativeSelect>
                         </Field>
                       )}
                       {q.candidates.length === 0 && (

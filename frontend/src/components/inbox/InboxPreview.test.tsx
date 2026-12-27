@@ -1,10 +1,10 @@
 import { fireEvent, render, screen, within } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import type { components } from "../../api/schema";
 import type { BatchItem } from "../../lib/inbox";
 import type { InboxImportState } from "../../hooks/useInboxImport";
 import { InboxPreview } from "./InboxPreview";
+import { pickOption } from "../../test/select";
 
 type ImportPreviewResponse = components["schemas"]["ImportPreviewResponse"];
 
@@ -726,8 +726,7 @@ describe("InboxPreview actionable preview states", () => {
     s.repreviewWithPanMap = repreviewWithPanMap;
     s.setCustomPanAccounts = setCustomPanAccounts;
     render(<InboxPreview s={s} pans={pans} accounts={[]} privacy={false} />);
-    await userEvent.click(screen.getByLabelText("PAN for Manual MANUAL"));
-    await userEvent.click(await screen.findByRole("option", { name: /Other PAN/ }));
+    await pickOption(screen.getByLabelText("PAN for Manual MANUAL"), /Other PAN/);
     expect(setCustomPanAccounts).toHaveBeenCalled();
     expect(choosePan).not.toHaveBeenCalled();
     expect(repreviewWithPanMap).not.toHaveBeenCalled();

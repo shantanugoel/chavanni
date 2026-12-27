@@ -314,12 +314,12 @@ test("matches the columns of an unknown CSV by keyboard and imports it", async (
   await kind.focus();
   await expect(kind).toBeFocused();
   await page.keyboard.type("Shares");
-  await expect(kind).toHaveText("Shares or ETFs");
+  await expect(kind).toHaveValue("shares_etf");
   const dateOrder = page.getByLabel("How are dates written in this file?");
   await dateOrder.focus();
   await expect(dateOrder).toBeFocused();
   await page.keyboard.type("Day");
-  await expect(dateOrder).toHaveText(/^Day/);
+  await expect(dateOrder).toHaveValue("dmy");
 
   await expect(page.getByText("First rows as Chavanni reads them")).toBeVisible();
   await expect(panel).toContainText("5 Jun 2026");
@@ -341,8 +341,8 @@ test("matches the columns of an unknown CSV by keyboard and imports it", async (
   const reopened = page.getByRole("region", { name: "Match the columns yourself" });
   await expect(reopened).toBeVisible();
   await expect(page.getByLabel("Account name")).toHaveValue("Made Up Broker");
-  await expect(page.getByLabel("What kind of holdings are in this file?")).toHaveText(
-    "Shares or ETFs"
+  await expect(page.getByLabel("What kind of holdings are in this file?")).toHaveValue(
+    "shares_etf"
   );
   await reopened.getByRole("button", { name: "Close" }).focus();
   await page.keyboard.press("Enter");
@@ -354,7 +354,8 @@ test("matches the columns of an unknown CSV by keyboard and imports it", async (
   expect(firstPanLabel.length).toBeGreaterThan(0);
   await panSelect.focus();
   await page.keyboard.type(firstPanLabel.slice(0, 6));
-  await expect(panSelect).not.toHaveText("Select PAN…");
+  // An empty value is "Select PAN…".
+  await expect(panSelect).toHaveValue(/^p\d{12}$/);
   await expect(page.getByText("Before you can commit:")).toHaveCount(0);
 
   const commit = page.getByRole("button", { name: /Commit 2 transactions/ });

@@ -6,7 +6,7 @@ import { cardKey, hasUnfinishedPreview, type AccountDto, type PanDto } from "../
 import { InboxPreviewItem } from "./InboxPreviewItem";
 import { sourceKindLabel } from "../../lib/sourceLabels";
 import { maskPanText } from "../../lib/pan";
-import { Badge, Button, Callout, Card, Checkbox, IconButton, Input, Select } from "../ui";
+import { Badge, Button, Callout, Card, Checkbox, IconButton, Input, NativeSelect, Select } from "../ui";
 
 export const InboxPreview: React.FC<{
   s: InboxImportState;
@@ -412,12 +412,13 @@ export const InboxPreview: React.FC<{
                                 Change
                               </Button>
                             ) : !isCustom ? (
-                              <Select
-                                label={`PAN for ${acc.institution} ${acc.external_id}`}
+                              <NativeSelect
+                                aria-label={`PAN for ${acc.institution} ${acc.external_id}`}
                                 size="sm"
                                 disabled={previewing || committing}
                                 value={panIdFor(panMap[key] || "")}
-                                onValueChange={(value) => {
+                                onChange={(e) => {
+                                  const value = e.target.value;
                                   if (value === "__custom__") {
                                     setCustomPanAccounts((p) => ({
                                       ...p,
@@ -437,12 +438,15 @@ export const InboxPreview: React.FC<{
                                 }}
                                 mono
                                 className="max-w-40"
-                                options={[
-                                  { value: "", label: "Select PAN…" },
-                                  ...pans.map((p) => ({ value: p.pan_id, label: panOptionLabel(p) })),
-                                  { value: "__custom__", label: "Other PAN…" },
-                                ]}
-                              />
+                              >
+                                <option value="">Select PAN…</option>
+                                {pans.map((p) => (
+                                  <option key={p.pan_id} value={p.pan_id}>
+                                    {panOptionLabel(p)}
+                                  </option>
+                                ))}
+                                <option value="__custom__">Other PAN…</option>
+                              </NativeSelect>
                             ) : (
                               <div className="flex items-center gap-1">
                                 <div className="w-28 shrink-0">

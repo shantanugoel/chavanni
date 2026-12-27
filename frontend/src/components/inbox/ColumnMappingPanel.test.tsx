@@ -95,8 +95,8 @@ describe("ColumnMappingPanel", () => {
       />
     );
     await waitFor(() => expect(screen.getByLabelText("Meaning for Trade Date")).toBeTruthy());
-    expect(screen.getByLabelText("Meaning for Trade Date").textContent).toBe("Date");
-    expect(screen.getByLabelText("Meaning for Stock Name").textContent).toBe("Name");
+    expect((screen.getByLabelText("Meaning for Trade Date") as HTMLSelectElement).value).toBe("date");
+    expect((screen.getByLabelText("Meaning for Stock Name") as HTMLSelectElement).value).toBe("name");
     expect(screen.getByLabelText("Account name")).toBeTruthy();
     expect(screen.getByLabelText("Date order")).toBeTruthy();
     expect(screen.getByLabelText("Meaning of Buy")).toBeTruthy();
@@ -151,6 +151,46 @@ describe("ColumnMappingPanel", () => {
 describe("ColumnMappingPanel edge cases", () => {
   beforeEach(() => {
     apiJson.mockReset();
+  });
+
+  it("shows a restricted word as unanswered until leaving it out is chosen", async () => {
+    apiJson.mockResolvedValue(
+      plan({
+        mapping: { ...plan().mapping, words: {} },
+        questions: {
+          ...plan().questions,
+          words: [
+            {
+              word: "Dividend",
+              count: 1,
+              value: null,
+              suggested: "leave_out",
+              restricted: true,
+              allowed: ["leave_out"],
+              note: "Dividends can only be left out.",
+            },
+          ],
+        },
+      })
+    );
+    render(
+      <ColumnMappingPanel
+        file={new File(["a"], "unknown.csv", { type: "text/csv" })}
+        fileName="unknown.csv"
+        onContinue={vi.fn()}
+        onClose={vi.fn()}
+      />
+    );
+    const select = await screen.findByLabelText<HTMLSelectElement>(/Dividend/);
+    expect(select.value).toBe("");
+    expect(select.selectedOptions[0].textContent).toBe("Choose a meaning…");
+    expect(select.selectedOptions[0].disabled).toBe(true);
+    await pickOption(select, "Leave these rows out");
+    await waitFor(() => expect(apiJson).toHaveBeenCalledTimes(2));
+    const sent = JSON.parse(
+      String(((apiJson.mock.calls[1][1] as RequestInit).body as FormData).get("mapping"))
+    );
+    expect(sent.words).toEqual({ Dividend: "leave_out" });
   });
 
   it("keeps a partial ISIN visible and editable", async () => {
@@ -277,7 +317,7 @@ describe("ColumnMappingPanel edge cases", () => {
       />
     );
     await waitFor(() => expect(screen.getByLabelText("The amount is")).toBeTruthy());
-    expect(screen.getByLabelText("The amount is").textContent).toBe("After charges");
+    expect((screen.getByLabelText("The amount is") as HTMLSelectElement).value).toBe("after_charges");
     expect(screen.getByLabelText("Negative charges are credits")).toBeTruthy();
     expect(screen.getByLabelText("Meaning of status Rejected in Order Status")).toBeTruthy();
     const firstBody = (apiJson.mock.calls[0][1] as RequestInit).body as FormData;
@@ -362,13 +402,13 @@ describe("ColumnMappingPanel while the columns are checked", () => {
         onClose={vi.fn()}
       />
     );
-    const select = await screen.findByLabelText<HTMLButtonElement>("Meaning for Stock Name");
+    const select = await screen.findByLabelText<HTMLSelectElement>("Meaning for Stock Name");
     expect(select.disabled).toBe(false);
     await pickOption(select, "Ticker");
     await waitFor(() => expect(apiJson).toHaveBeenCalledTimes(2));
     await waitFor(() => expect(select.disabled).toBe(false));
     await waitFor(() => expect(document.activeElement).toBe(select));
-    expect((screen.getByLabelText("Date order") as HTMLButtonElement).disabled).toBe(false);
+    expect((screen.getByLabelText("Date order") as HTMLSelectElement).disabled).toBe(false);
     resolveSecond?.(
       plan({
         mapping: { ...plan().mapping, fields: ["date", "type", "ticker", "quantity", "price"] },
@@ -377,7 +417,7 @@ describe("ColumnMappingPanel while the columns are checked", () => {
         can_preview: true,
       })
     );
-    await waitFor(() => expect(select.textContent).toBe("Ticker"));
+    await waitFor(() => expect(select.value).toBe("ticker"));
     expect(select.disabled).toBe(false);
     expect(document.activeElement).toBe(select);
   });
@@ -465,6 +505,6 @@ describe("ColumnMappingPanel one plan read at a time", () => {
         (screen.getByRole("button", { name: "Continue to preview" }) as HTMLButtonElement).disabled
       ).toBe(false)
     );
-    expect(screen.getByLabelText("Meaning for Stock Name").textContent).toBe("Ticker");
+    expect((screen.getByLabelText("Meaning for Stock Name") as HTMLSelectElement).value).toBe("ticker");
   });
 });
