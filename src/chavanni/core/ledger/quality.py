@@ -3190,9 +3190,9 @@ def holding_quality(
 
 def _split_date_price_reason(ledger, instrument_id: int) -> QualityReason | None:
     """A missing price that entering one or syncing again isn't the first answer to."""
-    from chavanni.core.ledger.engine import split_date_conflicts
+    from chavanni.core.ledger.engine import latest_close_withheld_for_split
 
-    if not split_date_conflicts(ledger, instrument_id):
+    if not latest_close_withheld_for_split(ledger, instrument_id, ledger.as_of):
         return None
     return make_reason(
         PRICE_MISSING,

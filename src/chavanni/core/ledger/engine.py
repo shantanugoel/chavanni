@@ -9612,10 +9612,7 @@ def _convert_price_point(
       If the FX rate is missing, returns `(None, fx_target)` so callers distinguish a missing rate
       from a missing price.
     """
-    if pt.source == "yahoo_us" and any(
-        c.covers(pt.as_of, valuation_date)
-        for c in split_date_conflicts(ledger, pt.instrument_id)
-    ):
+    if _withheld_for_split(ledger, pt):
         return None, None
     adj = _per_unit_on(ledger, pt, valuation_date) if adjust_per_unit else pt
     pt_ccy = normalize_currency(adj.currency)
@@ -9750,18 +9747,19 @@ _SPLIT_DATE_SLACK_DAYS = 7
 
 @dataclass(frozen=True, slots=True)
 class SplitDateConflict:
-    """A split Yahoo lists that is recorded on another day, so prices around it can't be trusted."""
+    """A split Yahoo lists that is recorded on another day, so closes between the two can't be used."""
 
     listed_on: date
     recorded_on: date
     ratio_known: bool  # False when Yahoo's ratio wasn't saved, so it can't be compared
 
-    def started(self, on: date) -> bool:
-        return on >= min(self.listed_on, self.recorded_on)
+    def covers(self, price_date: date) -> bool:
+        """Whether a Yahoo close dated `price_date` counts shares differently from the ledger.
 
-    def covers(self, price_date: date, on: date) -> bool:
-        """Whether a Yahoo close of `price_date` can't give the value on `on`."""
-        return self.started(on) and price_date < max(self.listed_on, self.recorded_on)
+        Outside the two days, the recorded split adjusts a close as it should.
+        """
+        first, second = sorted((self.listed_on, self.recorded_on))
+        return first <= price_date < second
 
 
 def split_date_conflicts(ledger: Ledger, instrument_id: int) -> list[SplitDateConflict]:
@@ -9803,6 +9801,21 @@ def split_date_conflicts(ledger: Ledger, instrument_id: int) -> list[SplitDateCo
                 continue
             out.append(SplitDateConflict(day, ca.ex_date, ratio_known=factor is not None))
     return out
+
+
+def _withheld_for_split(ledger: Ledger, pt: PricePoint) -> bool:
+    return pt.source == "yahoo_us" and any(
+        c.covers(pt.as_of) for c in split_date_conflicts(ledger, pt.instrument_id)
+    )
+
+
+def latest_close_withheld_for_split(ledger: Ledger, instrument_id: int, on: date) -> bool:
+    """Whether the newest stored price by `on` is one that a split-date conflict withholds."""
+    series = ledger.prices_by_inst.get(instrument_id)
+    if not series:
+        return False
+    idx = bisect_right(_price_dates(ledger, instrument_id, series), on) - 1
+    return idx >= 0 and _withheld_for_split(ledger, series[idx])
 
 
 def per_unit_factor(ledger: Ledger, instrument_id: int, start: date, target: date) -> Decimal:

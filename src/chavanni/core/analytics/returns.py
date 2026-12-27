@@ -20,6 +20,7 @@ from chavanni.core.ledger.engine import (
     acquisition_date,
     event_facts,
     events_for_instrument,
+    latest_close_withheld_for_split,
     latest_price,
     latest_price_status,
     price_after,
@@ -28,7 +29,6 @@ from chavanni.core.ledger.engine import (
     price_on_status,
     replay_checkpoints,
     replay_lots,
-    split_date_conflicts,
     statement_balance_adds_nothing,
 )
 from chavanni.core.ledger.models import (
@@ -1627,7 +1627,7 @@ def _portfolio_values_on_dates(
                 if (
                     pt is None
                     and fx_missing is None
-                    and any(c.started(d) for c in split_date_conflicts(ledger, inst_id))
+                    and latest_close_withheld_for_split(ledger, inst_id, d)
                 ):
                     if split_unsafe is not None:
                         split_unsafe.add(i)
