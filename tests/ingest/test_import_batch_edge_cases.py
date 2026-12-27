@@ -717,6 +717,9 @@ def test_a_new_stock_plan_file_asks_whose_it_is_even_with_one_person_saved(
     assert commit_blockers(prev) == [f"Choose whose file this is: {prev.diff_events[0].account_label}."]
     with pytest.raises(CommitBlockedError):
         commit_import(conn, cfg, prev, partners)
+    # The unanswered preview was checked against the first person's rows, so it isn't the partner's.
+    with pytest.raises(PreviewOutdatedError, match="Preview the file again"):
+        commit_import(conn, cfg, prev, partners, pan_confirmations={card.account_key: OTHER_PAN})
     assert _saved_rows(conn) == mine
     assert conn.execute("SELECT count(*) FROM accounts").fetchone()[0] == 1
     assert conn.execute("SELECT count(*) FROM import_files").fetchone()[0] == 1

@@ -749,17 +749,22 @@ def test_undoing_the_other_file_after_skipping_a_conflict_loses_no_trade(files: 
 
 
 @pytest.mark.parametrize(
-    ("first", "later"),
+    ("first", "later", "saved"),
     [
-        ([trade("05/06/2025", "Buy", "50", "$10.00", "-$500.00")], [trade("05/06/2025", "Buy", "250", "$2.00", "-$500.00")]),
+        (
+            [trade("05/06/2025", "Buy", "50", "$10.00", "-$500.00")],
+            [trade("05/06/2025", "Buy", "250", "$2.00", "-$500.00")],
+            "$500.00)",
+        ),
         (
             [trade("03/28/2025", "Cash Dividend", amount="$10.00")],
             [trade("03/28/2025", "NRA Tax Adj", amount="-$2.50"), trade("03/28/2025", "Cash Dividend", amount="$10.00")],
+            "$10.00)",
         ),
     ],
 )
 def test_a_row_that_changed_since_the_last_file_is_asked_about(
-    files: Files, first: list[dict[str, str]], later: list[dict[str, str]]
+    files: Files, first: list[dict[str, str]], later: list[dict[str, str]], saved: str
 ) -> None:
     files.add(brokerage_csv(first))
     before = files.events()
@@ -767,7 +772,7 @@ def test_a_row_that_changed_since_the_last_file_is_asked_about(
     assert (files.preview(raw).conflict_count, files.preview(raw).new_count) == (1, 0)
     (asked,) = [d for d in files.preview(raw).diff_events if d.status == "conflict"]
     assert "₹" not in asked.reason
-    assert asked.reason.endswith(("$500.00)", "$10.00)"))
+    assert asked.reason.endswith(saved)
     files.add(raw)
     assert files.events() == before
 

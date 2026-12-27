@@ -198,6 +198,8 @@ test("a sale waits for the earlier E*TRADE sales, then for the employer's value"
 
     await page.locator('input[type="file"]').setInputFiles(missingFile);
     await page.getByRole("button", { name: /^Preview/i }).click();
+    await page.getByRole("combobox", { name: "PAN for E*TRADE STOCK-PLAN" }).click();
+    await page.getByRole("option", { name: /789K/ }).click();
     const commit = page.getByRole("button", { name: /Commit/i }).first();
     await expect(commit).toBeEnabled({ timeout: 10_000 });
     await commit.click();

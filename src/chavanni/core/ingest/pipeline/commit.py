@@ -557,11 +557,13 @@ def prepare_commit(
         # Without the previewed PAN the file would go to whoever holds the made-up account.
         for u in preview.unconfirmed_accounts:
             linked = u.account_key in overrides or u.account_key in preview.account_pins
-            if linked or not u.confirmed_pan:
+            # An unanswered question was previewed against the account's present owner.
+            shown = u.confirmed_pan or (u.existing_pan if u.owner_choice_required else None)
+            if linked or not shown:
                 continue
-            if confirmations.setdefault(u.account_key, u.confirmed_pan) != u.confirmed_pan:
+            if confirmations.setdefault(u.account_key, shown) != shown:
                 raise PreviewOutdatedError(
-                    "Whose file this is changed since the preview. Preview the file again."
+                    "This file was previewed for another person. Preview the file again."
                 )
     return resolutions, group_answers, overrides, confirmations
 
