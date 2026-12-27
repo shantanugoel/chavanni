@@ -15,7 +15,7 @@ from chavanni.core.config import Config
 from chavanni.core.data_mode import write_active_mode
 from chavanni.core.db.connect import connect_rw, write_tx
 from chavanni.core.feeds.mf_portfolios import last_mf_sync_finished, mf_portfolios_need_sync
-from chavanni.core.jobs import clear_interrupted_job_runs, run_job
+from chavanni.core.jobs import clear_interrupted_job_runs, latest_feed_run, run_job
 from chavanni.core.scheduler import (
     IST,
     SCHEDULED_JOBS,
@@ -442,6 +442,10 @@ def test_expense_ratios_are_not_downloaded_while_sample_data_is_showing(tmp_path
     assert "sync_fund_costs" not in res.summary
 
     with patch("chavanni.core.jobs.sync_fund_costs") as costs:
-        own = run_job(cfg, "sync-fund-costs")
+        with pytest.raises(RuntimeError, match="while sample data is showing"):
+            run_job(cfg, "sync-fund-costs")
     assert costs.called is False
-    assert own.summary["skipped"] is True
+    conn = connect_rw(cfg.db_path)
+    # No run is recorded, so this week's download is still due and an earlier failure still shows.
+    assert latest_feed_run(conn, "sync-fund-costs").status is None
+    conn.close()

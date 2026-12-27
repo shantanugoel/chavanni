@@ -1344,14 +1344,14 @@ def _plan_audit_row(
             note = f"The published ratio is from {said}, over {_TER_MAX_AGE_DAYS} days old."
         else:
             regular, direct, on = published.regular, published.direct, published.ter_date
-            if regular is None:
+            if plan_type == "direct":
+                note = "Already a Direct plan."
+            elif regular is None:
                 note = "Only the Direct ratio is published."
             elif direct is None:
                 note = "Only the Regular ratio is published."
             elif regular < direct:
                 note = "The published Regular ratio is below the Direct ratio."
-            elif plan_type == "direct":
-                note = "Already a Direct plan."
             elif plan_type == "unknown":
                 note = "The fund's plan isn't known."
             elif value is None:

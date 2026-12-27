@@ -237,11 +237,12 @@ def compute_risk_notes(
                     if left_out
                     else ""
                 )
-                cost = (
-                    f"about {_fmt_inr_compact(total)}/yr more than Direct"
-                    if total
-                    else "no extra cost over Direct at published ratios"
-                )
+                if not total:
+                    cost = "no extra cost over Direct at published ratios"
+                elif total < 1:
+                    cost = "under ₹1/yr more than Direct"
+                else:
+                    cost = f"about {_fmt_inr_compact(total)}/yr more than Direct"
                 held += f"; {cost}{part}."
             if unpriced:
                 funds, them = (

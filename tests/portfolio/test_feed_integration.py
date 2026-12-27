@@ -960,6 +960,18 @@ def test_expense_ratio_sync_refuses_a_damaged_file_and_keeps_saved_ratios(
     conn.close()
 
 
+def test_expense_ratio_sync_refuses_a_first_file_with_hardly_any_ratios(tmp_path: Path) -> None:
+    conn = _cost_db(tmp_path)
+    blank = [
+        _cost_row(str(i), ter_regular="", ter_direct="", ter_date="")
+        for i in range(fund_costs.MIN_SCHEMES)
+    ]
+    with pytest.raises(RuntimeError, match="dated ratios for only 1 schemes"):
+        fund_costs.sync_fund_costs(conn, http=_cost_http(_cost_file(blank, filler=1)))
+    assert _saved_costs(conn) == []
+    conn.close()
+
+
 def test_expense_ratio_sync_refuses_a_file_under_half_of_what_is_saved_or_too_large(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -974,6 +986,9 @@ def test_expense_ratio_sync_refuses_a_file_under_half_of_what_is_saved_or_too_la
             patched.setattr(fund_costs, limit, 1024)
             with pytest.raises(RuntimeError, match=why):
                 fund_costs.sync_fund_costs(conn, http=_cost_http(_cost_file([])))
+    blank = [_cost_row(str(100_000 + i), ter_regular="", ter_direct="", ter_date="") for i in range(12_000)]
+    with pytest.raises(RuntimeError, match="dated ratios for only 5000"):
+        fund_costs.sync_fund_costs(conn, http=_cost_http(_cost_file(blank)))
     assert _saved_costs(conn) == before
 
     fund_costs.sync_fund_costs(conn, http=_cost_http(_cost_file([], filler=6000)))

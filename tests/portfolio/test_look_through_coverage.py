@@ -2124,9 +2124,13 @@ def test_plan_audit_uses_published_ratios_for_the_yearly_extra_cost(tmp_path: Pa
     _ratios(conn, "3", "INF000A02013", "0.50", "0.50")
     _ratios(conn, "4", "INF000A02014", "0.90", "0.40", on="2026-12-15")
 
+    _fund(conn, acc, "INF000A02015", "Lone Fund - Direct Plan", price="10000")
+    _ratios(conn, "5", "INF000A02015", None, "0.37", on="2026-12-15")
+
     lt = _report(conn)
     rows = _plan_rows(lt)
     assert {isin: (p.estimated_annual_drag, p.ter, p.cost_note) for isin, p in rows.items()} == {
+        "INF000A02015": (None, Decimal("0.37"), "Already a Direct plan."),
         "INF000A02011": (Decimal("600.00"), Decimal("1.20"), None),
         "INF000A02012": (Decimal("734.50"), Decimal("1.2345"), None),
         "INF000A02013": (Decimal("0.00"), Decimal("0.50"), None),

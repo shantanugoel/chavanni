@@ -738,6 +738,10 @@ def test_regular_plan_note_gives_the_published_extra_cost(tmp_path: Path) -> Non
 
     _regular_fund("INF999Z01AB1", "Example Level Fund - Regular Growth", ("0.5", "0.5"))
     assert _body() == "₹1.00 L in Regular plans; no extra cost over Direct at published ratios."
+    for regular, said in (("0.5003", "under ₹1/yr more than Direct"), ("0.5", "no extra cost over")):
+        with write_tx(conn):
+            conn.execute("UPDATE fund_expense_ratios SET ter_regular = ?", (regular,))
+        assert said in _body()
 
     _regular_fund("INF999Z01CD2", "Example Flexi Cap Fund - Regular Growth", ("1.2", "0.6"))
     assert _body() == "₹2.00 L in Regular plans; about ₹600/yr more than Direct."

@@ -136,11 +136,16 @@ def sync_fund_costs(conn: sqlite3.Connection, http: httpx.Client | None = None) 
         unpacked.seek(0)
         rows = _parse(io.TextIOWrapper(unpacked, encoding="utf-8-sig", newline=""), today)
 
+    with_ratios = sum(1 for r in rows if r[3] and r[4] and r[5])
     fetched_at = now_utc().isoformat()
     with write_tx(conn):
-        saved = conn.execute("SELECT COUNT(*) FROM fund_expense_ratios").fetchone()[0]
+        saved, saved_with_ratios = conn.execute(
+            "SELECT COUNT(*), COUNT(ter_regular || ter_direct || ter_date) FROM fund_expense_ratios"
+        ).fetchone()
         if len(rows) < MIN_SCHEMES or len(rows) * 2 < saved:
             raise _damaged(f"lists only {len(rows)} mutual fund schemes")
+        if with_ratios * 2 < max(MIN_SCHEMES, saved_with_ratios):
+            raise _damaged(f"has dated ratios for only {with_ratios} schemes")
         conn.execute("DELETE FROM fund_expense_ratios")
         conn.executemany(
             "INSERT INTO fund_expense_ratios "
@@ -151,7 +156,7 @@ def sync_fund_costs(conn: sqlite3.Connection, http: httpx.Client | None = None) 
 
     return {
         "schemes_saved": len(rows),
-        "schemes_with_both_ratios": sum(1 for r in rows if r[3] and r[4]),
+        "schemes_with_both_ratios": with_ratios,
         # The day of this download: Data Health measures this feed's age from it. Each ratio
         # carries its own date.
         "data_date": today.isoformat(),

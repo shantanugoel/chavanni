@@ -371,13 +371,7 @@ def _fund_costs_due(conn: sqlite3.Connection) -> bool:
     return last is None or (today_ist() - last).days >= _FUND_COSTS_REFRESH_DAYS
 
 
-def _run_sync_fund_costs(conn: sqlite3.Connection, config: Config) -> dict[str, object]:
-    if _sample_data_showing(config):
-        return {
-            "skipped": True,
-            "reason": "Sample data is showing, so nothing was downloaded.",
-            "data_date": None,
-        }
+def _run_sync_fund_costs(conn: sqlite3.Connection, _config: Config) -> dict[str, object]:
     return sync_fund_costs(conn)
 
 
@@ -1073,6 +1067,10 @@ def run_job(config: Config, job_name: str) -> JobResult:
         raise RuntimeError(
             "Feeds and sync jobs do not run for sample data; sample mode makes no network requests."
         )
+    if job_name == "sync-fund-costs" and _sample_data_showing(config):
+        # Refused before a run is recorded: one marked "ok" would hide an earlier failure and
+        # count as this week's download.
+        raise RuntimeError("Expense ratios are not downloaded while sample data is showing.")
     return _execute_locked_job(
         config,
         job_name,
