@@ -8667,6 +8667,12 @@ export interface components {
              * @default 0
              */
             market_cap_unpriced_count: number;
+            /**
+             * Market Cap Rate Missing Count
+             * @description Those of market_cap_unpriced_count left without a value because an exchange rate is missing.
+             * @default 0
+             */
+            market_cap_rate_missing_count: number;
             /** Sector Mix */
             sector_mix?: components["schemas"]["BreakdownSliceDto"][];
             /** Top Holdings */

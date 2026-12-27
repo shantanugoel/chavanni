@@ -22,7 +22,7 @@ import calendar
 import re
 from collections import defaultdict
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date
 from decimal import ROUND_HALF_UP, Decimal, localcontext
 
@@ -58,7 +58,6 @@ from chavanni.core.ledger.quality import (
     NO_DISCLOSURE,
     NOT_EQUITY,
     PARTIAL_DISCLOSURE,
-    PRICE_MISSING,
     PRICE_STALE,
     UNKNOWN_CLASS,
     Quality,
@@ -68,6 +67,8 @@ from chavanni.core.ledger.quality import (
     price_is_stale,
     quality_payload,
     reason_label,
+    reason_spec,
+    unvalued_reason,
 )
 from chavanni.core.rounding import to_paisa
 
@@ -283,6 +284,8 @@ class _BaseAnalysis:
     uncovered: list[UncoveredHolding]
     exposures: dict[tuple[object, ...], _ExposureAcc]
     stale_reasons: list[QualityReason] = field(default_factory=list)
+    # Instrument -> why it has no value, with the link that fixes it.
+    unvalued: dict[int, QualityReason] = field(default_factory=dict)
 
 
 def overlap(
@@ -527,10 +530,12 @@ def _fund_opens_lookthrough(asset_class: str) -> bool:
 
 def equity_market_cap_eligibility(
     ledger: Ledger, holdings_list: list[HoldingSummary]
-) -> tuple[int, int]:
-    """Return (eligible_count, unpriced_count) for holdings eligible for equity market-cap mix."""
+) -> tuple[int, int, int]:
+    """(eligible, unpriced, rate_missing) counts for the equity market-cap mix; the last is the
+    unpriced ones that only an exchange rate leaves without a value."""
     eligible = 0
     unpriced = 0
+    rate_missing = 0
     for h in holdings_list:
         if h.kind == "equity":
             if not _is_company_share(h):
@@ -544,7 +549,8 @@ def equity_market_cap_eligibility(
         eligible += 1
         if h.market_value is None:
             unpriced += 1
-    return eligible, unpriced
+            rate_missing += h.fx_missing_date is not None
+    return eligible, unpriced, rate_missing
 
 
 def _classify_disclosure_row(row: MfHoldingRow) -> str:
@@ -673,6 +679,7 @@ def _analyze_base(
     uncovered: list[UncoveredHolding] = []
     exposures: dict[tuple[object, ...], _ExposureAcc] = {}
     stale_reasons: list[QualityReason] = []
+    unvalued: dict[int, QualityReason] = {}
     base_count = 0
     priced_total = ZERO
     has_priced = False
@@ -759,24 +766,13 @@ def _analyze_base(
             continue
         base_count += 1
         if h.market_value is None:
-            from chavanni.core.ledger.quality import FX_RATE_MISSING
-
-            fx_missing_d = getattr(h, "fx_missing_date", None)
-            if fx_missing_d is not None:
-                inst_obj = ledger.instruments.get(h.instrument_id)
-                inst_ccy = getattr(inst_obj, "currency", "USD") if inst_obj is not None else "USD"
-                unpriced_reason = FX_RATE_MISSING
-                unpriced_detail = (
-                    f"No {inst_ccy} to INR exchange rate is available for "
-                    f"{fx_missing_d.isoformat()}, so its market value is unknown and it "
-                    "is not counted in the base total."
-                )
-            else:
-                unpriced_reason = PRICE_MISSING
-                unpriced_detail = (
-                    "This holding has no price that can be used, so its market value is unknown "
-                    "and it is not counted in the base total."
-                )
+            why = unvalued_reason(ledger, h)
+            unpriced_reason = why.code
+            unpriced_detail = (
+                f"{why.detail or reason_spec(why.code).explanation} "
+                "It is not counted in the base total."
+            )
+            unvalued[h.instrument_id] = replace(why, detail=unpriced_detail)
             if h.kind in ("etf", "mutual_fund"):
                 asset_class, source, _detail = _fund_asset_class(ledger, h)
                 funds.append(
@@ -1144,6 +1140,7 @@ def _analyze_base(
         uncovered=uncovered,
         exposures=exposures,
         stale_reasons=stale_reasons,
+        unvalued=unvalued,
     )
 
 
@@ -1278,20 +1275,17 @@ def _merge_analyses(analyses: list[_BaseAnalysis]) -> _BaseAnalysis:
         uncovered=uncovered,
         exposures=exposures,
         stale_reasons=[r for a in analyses for r in a.stale_reasons],
+        unvalued={i: r for a in analyses for i, r in a.unvalued.items()},
     )
 
 
 def _coverage_quality(base: _BaseAnalysis) -> Quality:
     reasons: list[QualityReason] = []
     for u in base.uncovered:
-        reasons.append(
-            make_reason(
-                u.reason_code,
-                count=1,
-                value=u.value,
-                detail=u.reason_detail,
-            )
-        )
+        why = base.unvalued.get(u.instrument_id)
+        if why is None or why.code != u.reason_code:
+            why = make_reason(u.reason_code, count=1, value=u.value, detail=u.reason_detail)
+        reasons.append(why)
     reasons.extend(base.stale_reasons)
     if base.base_holding_count == 0:
         return figure_quality(

@@ -41,7 +41,7 @@ function getMarketCapEmptyState(
   const hasPricedEligible = eligibleCount > unpricedCount;
   // With only exchange rates missing, syncing prices cannot help.
   const onlyRatesMissing =
-    data.rate_missing_count > 0 && data.rate_missing_count === data.unpriced_count;
+    unpricedCount > 0 && unpricedCount === data.market_cap_rate_missing_count;
   const hasUnpricedEligible = unpricedCount > 0 && !onlyRatesMissing;
 
   if (allUnclassified) {

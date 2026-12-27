@@ -530,6 +530,9 @@ def test_nps_charge_and_known_contribution_then_change_has_one_cause(tmp_path: P
     assert "drew on a contribution whose cost or purchase date is unknown" not in (
         item.get("detail") or ""
     )
+    if item["code"] == "unmatched_disposal":
+        # Its own instruction stands alone.
+        assert item["explanation"] == "No matching purchase is on record."
 
 
 # --------------------------------------------------------------------------------------

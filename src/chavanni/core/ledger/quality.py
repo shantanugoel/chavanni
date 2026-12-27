@@ -712,7 +712,8 @@ _REASON_SPECS: dict[str, ReasonSpec] = {
         "Exchange rate missing",
         "No exchange rate is available for this date. Enter a rate in Settings.",
         UNKNOWN,
-        "/settings?tab=system",
+        # Only some currencies have a rate to enter, so each reason brings its own link.
+        None,
         "Enter exchange rate",
         detail_complete=True,
         statement="No exchange rate is available for this date.",
@@ -832,7 +833,7 @@ _REASON_SPECS: dict[str, ReasonSpec] = {
         INCOMPLETE,
         "/holdings",
         "Add earlier purchase",
-        detail_complete=True,
+        statement="No matching purchase is on record.",
     ),
     CORPORATE_ACTION_SIDE: ReasonSpec(
         CORPORATE_ACTION_SIDE,
@@ -1320,7 +1321,7 @@ class Quality:
 
 def _reason_link(code: str) -> tuple[str | None, str | None]:
     spec = _REASON_SPECS[code]
-    return spec.link_path, spec.link_label
+    return spec.link_path, spec.link_label if spec.link_path else None
 
 
 def reason_label(code: str) -> str:
@@ -2139,16 +2140,40 @@ def _nps_change_cause_reason(ledger, ev, mv, replay=None) -> QualityReason | Non
     return make_reason(
         UNMATCHED_DISPOSAL,
         detail=detail,
+        complete=True,
         link_path=f"/holdings?instrument={ev.instrument_id}",
         link_label=label,
     )
 
 
-def _unmatched_detail(note: str) -> str:
-    """The note for a short sale, without what the reason's own explanation already says."""
-    if note == UNMATCHED_INDIAN_SHARE_SALE_NOTE:
-        return MISSING_SPLIT_HINT
-    return "A split may also not be recorded." if note == UNMATCHED_FOREIGN_SALE_NOTE else note
+def _unmatched_reason(note: str, *, count: int = 1) -> QualityReason:
+    """A short sale. A hint adds to the explanation; a note with its own instruction replaces it."""
+    from chavanni.core.rsu import LINKED_VEST_SHORTAGE_NOTE
+
+    hints = {
+        UNMATCHED_SALE_NOTE: None,
+        UNMATCHED_INDIAN_SHARE_SALE_NOTE: MISSING_SPLIT_HINT,
+        UNMATCHED_FOREIGN_SALE_NOTE: "A split may also not be recorded.",
+        LINKED_VEST_SHORTAGE_NOTE: LINKED_VEST_SHORTAGE_NOTE,
+    }
+    return make_reason(
+        UNMATCHED_DISPOSAL,
+        count=count,
+        detail=hints.get(note, note),
+        complete=note not in hints,
+    )
+
+
+def _undated_fx_reason(currency: str | None, *, value: Decimal | None = None) -> QualityReason:
+    """A missing rate whose date isn't known: it links to the rates only where one can be entered."""
+    from chavanni.core.fx import SUPPORTED_FX_BASES
+
+    enterable = (currency or "USD").strip().upper() in SUPPORTED_FX_BASES
+    return make_reason(
+        FX_RATE_MISSING,
+        value=value,
+        link_path="/settings?tab=system" if enterable else None,
+    )
 
 
 def fx_missing_link(missing_date: date) -> str:
@@ -2330,7 +2355,7 @@ def event_quality(ledger, ev, *, replay=None) -> Quality:
             else award_sale_request(ledger, replay, ev)
         )
         if note is not None:
-            reasons.append(make_reason(UNMATCHED_DISPOSAL, detail=_unmatched_detail(note)))
+            reasons.append(_unmatched_reason(note))
     if ev.event_type == "DIVIDEND" and inst is not None and inst.currency != "INR":
         from chavanni.core.ledger.reported_sales import unheld_dividend_request
 
@@ -2339,6 +2364,7 @@ def event_quality(ledger, ev, *, replay=None) -> Quality:
                 make_reason(
                     UNMATCHED_DISPOSAL,
                     detail=note,
+                    complete=True,
                     link_path=f"/holdings?instrument={ev.instrument_id}",
                     link_label="Open holding",
                 )
@@ -2662,7 +2688,7 @@ def event_reason_breakdowns(
         if ud.instrument_id not in unmatched_notes:
             note = unmatched_sale_note(ledger, rep, ud)
             if note != UNMATCHED_SALE_NOTE:
-                unmatched_notes[ud.instrument_id] = _unmatched_detail(note)
+                unmatched_notes[ud.instrument_id] = note
     out: dict[int, dict[str, QualityReason]] = {}
     for inst_id, codes in left.reasons.items():
         code_set = set(codes)
@@ -2682,11 +2708,9 @@ def event_reason_breakdowns(
                 value=None,
             )
         if UNMATCHED_DISPOSAL in code_set:
-            item[UNMATCHED_DISPOSAL] = make_reason(
-                UNMATCHED_DISPOSAL,
+            item[UNMATCHED_DISPOSAL] = _unmatched_reason(
+                unmatched_notes.get(inst_id, UNMATCHED_SALE_NOTE),
                 count=max(1, len(unmatched_ids.get(inst_id, ()))),
-                value=None,
-                detail=unmatched_notes.get(inst_id),
             )
         if COST_UNKNOWN in code_set and cost_ids.get(inst_id):
             item[COST_UNKNOWN] = make_reason(
@@ -2714,7 +2738,7 @@ def event_reason_breakdowns(
                     inst_ccy, first_missing, count=len(missing_set)
                 )
             else:
-                item[FX_RATE_MISSING] = make_reason(FX_RATE_MISSING, value=None)
+                item[FX_RATE_MISSING] = _undated_fx_reason(inst_ccy)
         out[inst_id] = item
     ledger.memo[key] = out
     return out
@@ -3116,16 +3140,10 @@ def holding_quality(
 
     lookups_on = getattr(ledger, "per_holding_lookups_enabled", True)
     can_enter_price = kind in _PRICE_BY_HAND_KINDS
-    h_fx_missing = getattr(h, "fx_missing_date", None)
     if price is None and market_value is None and (h.units > _ZERO or getattr(h, "pending_bonus_units", _ZERO) > _ZERO):
-        if h_fx_missing is not None:
-            reasons.append(fx_missing_reason(inst_ccy, h_fx_missing))
-        elif split_reason := _split_date_price_reason(
-            ledger, h.instrument_id, pan=pan, priced_part=getattr(h, "priced_part", None)
-        ):
-            reasons.append(split_reason)
-        else:
-            reasons.append(_price_missing_reason(ledger, h.instrument_id, kind, inst_ccy))
+        reasons.append(
+            unvalued_reason(ledger, h, pan=pan, priced_part=getattr(h, "priced_part", None))
+        )
     else:
         if kind == "custom" and price_date is not None and price_date < ledger.as_of:
             reasons.append(make_reason(CUSTOM_PRICE_OLD, value=market_value))
@@ -3217,6 +3235,8 @@ def holding_quality(
                     detail=_unquoted(reasons, getattr(h, "quality_note", None)),
                 )
             )
+        elif code == FX_RATE_MISSING:
+            reasons.append(_undated_fx_reason(inst_ccy, value=market_value))
         elif code in _REASON_SPECS:
             reasons.append(make_reason(code, value=market_value))
         covered.add(code)
@@ -3274,6 +3294,19 @@ def _price_missing_reason(
         link_path=f"/holdings?instrument={instrument_id}&fix=price",
         link_label="Enter price",
     )
+
+
+def unvalued_reason(
+    ledger, h, *, pan: str | None = None, priced_part: tuple[int, int, Decimal] | None = None
+) -> QualityReason:
+    """Why a holding has no value, and what to do about it."""
+    inst = ledger.instruments.get(h.instrument_id)
+    ccy = str(getattr(inst, "currency", None) or "INR").strip().upper()
+    fx_missing = getattr(h, "fx_missing_date", None)
+    if fx_missing is not None:
+        return fx_missing_reason(ccy, fx_missing)
+    split = _split_date_price_reason(ledger, h.instrument_id, pan=pan, priced_part=priced_part)
+    return split or _price_missing_reason(ledger, h.instrument_id, getattr(h, "kind", None), ccy)
 
 
 def _split_noun(listed: Mapping[date, ListedSplit], days: Sequence[date]) -> str:
@@ -3515,7 +3548,11 @@ def incomplete_row_quality(
                     if i == 0
                     else None
                 ),
-                complete=code == SALE_PRICE_UNKNOWN and i == 0 and sale_price_note is not None,
+                complete=(code == SALE_PRICE_UNKNOWN and i == 0 and sale_price_note is not None)
+                or (
+                    code == UNMATCHED_DISPOSAL
+                    and getattr(row, "missing_sales_request", None) is not None
+                ),
             )
         )
         for i, code in enumerate(row.reasons)
@@ -3854,7 +3891,14 @@ def returns_quality(
                 raw.append(fx_missing_reason(inst_ccy, extra_fx[inst_id], value=val))
             else:
                 val = holdings_by_id.get(inst_id).market_value if inst_id in holdings_by_id else None
-                raw.append(make_reason(code, count=1, value=None if code == PRICE_MISSING else val))
+                if code == FX_RATE_MISSING:
+                    inst_obj = ledger.instruments.get(inst_id)
+                    ccy = getattr(inst_obj, "currency", None)
+                    raw.append(_undated_fx_reason(ccy, value=val))
+                else:
+                    raw.append(
+                        make_reason(code, count=1, value=None if code == PRICE_MISSING else val)
+                    )
     # Doubtful inputs on what is counted (not what was left out).
     for inst_id, q in holding_qualities.items():
         if inst_id in excluded_ids:

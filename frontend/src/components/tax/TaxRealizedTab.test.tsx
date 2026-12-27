@@ -195,9 +195,10 @@ describe("TaxIncompleteSection privacy", () => {
 });
 
 describe("TaxIncompleteSection sale waiting on an exchange rate", () => {
-  it("links to the missing rate's date and offers no cost form", () => {
+  const path = "/settings?tab=system&fx_date=2019-03-01";
+
+  function renderRow(over: Record<string, unknown>) {
     const navigate = vi.fn();
-    const path = "/settings?tab=system&fx_date=2019-03-01";
     const row = {
       sell_event_id: 9,
       lot_id: 4,
@@ -218,6 +219,7 @@ describe("TaxIncompleteSection sale waiting on an exchange rate", () => {
           { code: "fx_rate_missing", count: 1, link_path: path, link_label: "Enter exchange rate" },
         ],
       },
+      ...over,
     } as unknown as IncompleteRow;
     render(
       <QualityUiContext.Provider value={{ navigate }}>
@@ -232,10 +234,31 @@ describe("TaxIncompleteSection sale waiting on an exchange rate", () => {
         />
       </QualityUiContext.Provider>
     );
+    return navigate;
+  }
 
+  it("links to the missing rate's date and offers no cost form", () => {
+    const navigate = renderRow({});
     expect(screen.queryByRole("button", { name: /Enter cost/ })).toBeNull();
     expect(screen.queryByText("Check this row")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Enter exchange rate" }));
     expect(navigate).toHaveBeenCalledWith(path);
+  });
+
+  it("asks only for the rate on a row with no entry to edit", () => {
+    renderRow({ lot_id: null, lot_event: null });
+    expect(screen.getByRole("button", { name: "Enter exchange rate" })).toBeTruthy();
+    expect(screen.queryByText("Enter it in Holdings")).toBeNull();
+  });
+
+  it("also says how to fix a missing purchase", () => {
+    renderRow({
+      lot_id: null,
+      lot_event: null,
+      quality_reasons: ["unmatched_disposal", "fx_rate_missing"],
+    });
+    expect(screen.getByRole("button", { name: "Enter exchange rate" })).toBeTruthy();
+    expect(screen.getByText("Import the earlier statement or add the purchase in Holdings")).toBeTruthy();
+    expect(screen.queryByText("Enter it in Holdings")).toBeNull();
   });
 });

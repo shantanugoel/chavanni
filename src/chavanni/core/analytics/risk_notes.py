@@ -191,9 +191,11 @@ def compute_risk_notes(
                 if unvalued == {FX_RATE_MISSING}
                 else "value"
             )
+            # A share can have a price and still no value, so this speaks of values.
             body = (
-                f"No priced shares, ETFs or funds. {n_unc} held holding"
-                f"{'s' if n_unc != 1 else ''} have no {missing} ({', '.join(reason_parts)})."
+                f"No share, ETF or fund counted in look-through has a rupee value. {n_unc} held "
+                f"holding{'s have' if n_unc != 1 else ' has'} no {missing} "
+                f"({', '.join(reason_parts)})."
             )
         scope_key = _safe_pan_id(pan, pan_ids) if pan else "family"
         band = _band(cov_pct, Decimal("5")) if cov_pct is not None else -1

@@ -1,6 +1,7 @@
 import type { components } from "../api/schema";
 import { manualFieldPlan } from "./manualEntry";
 
+type HoldingDto = components["schemas"]["HoldingDto"];
 type RecentEventDto = components["schemas"]["RecentEventDto"];
 
 /** Events whose purchase date can differ from the date the statement recorded them. */
@@ -66,3 +67,15 @@ export function holdingFixIn(params: URLSearchParams): HoldingFix | null {
   const fix = params.get("fix");
   return fix === "cost" || fix === "value" || fix === "price" ? fix : null;
 }
+
+/** What a holding's missing value or gain is waiting on. */
+export function missingFigureNeed(
+  h: Pick<HoldingDto, "market_value" | "fx_missing_date" | "quality">
+): "a price" | "an exchange rate" | "the cost" {
+  if (h.market_value === null) return h.fx_missing_date ? "an exchange rate" : "a price";
+  const codes = (h.quality.reasons ?? []).map((r) => r.code);
+  return codes.includes("fx_rate_missing") && !codes.includes("cost_unknown")
+    ? "an exchange rate"
+    : "the cost";
+}
+

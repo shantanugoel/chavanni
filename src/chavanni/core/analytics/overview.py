@@ -173,6 +173,7 @@ class OverviewData:
     market_cap_mix: list[BreakdownSliceData]
     market_cap_eligible_count: int
     market_cap_unpriced_count: int
+    market_cap_rate_missing_count: int
     sector_mix: list[BreakdownSliceData]
     top_holdings: list[OverviewHoldingData]
     top_gainers: list[OverviewHoldingData]
@@ -962,8 +963,8 @@ def compute_overview(
             if r.market_value is not None and r.pct is not None
         ]
 
-    market_cap_eligible_count, market_cap_unpriced_count = equity_market_cap_eligibility(
-        ledger, holdings_list
+    market_cap_eligible_count, market_cap_unpriced_count, market_cap_rate_missing_count = (
+        equity_market_cap_eligibility(ledger, holdings_list)
     )
 
     combined_twr_excluded_count, combined_left_out_counts = merge_twr_period_exclusions(
@@ -1014,6 +1015,7 @@ def compute_overview(
         ],
         market_cap_eligible_count=market_cap_eligible_count,
         market_cap_unpriced_count=market_cap_unpriced_count,
+        market_cap_rate_missing_count=market_cap_rate_missing_count,
         sector_mix=[
             BreakdownSliceData(label=s.label, value=_s(s.value) or "0.00", pct=f"{s.pct:.1f}")
             for s in lt.sector_allocation[:8]

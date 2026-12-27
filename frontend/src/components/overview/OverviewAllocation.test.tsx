@@ -317,10 +317,12 @@ describe("OverviewAllocation Equity Market Cap Mix states", () => {
 
 describe("OverviewAllocation with only exchange rates missing", () => {
   it("asks for the rates instead of offering a price sync", () => {
+    // The third unpriced holding is a debt fund, which the market-cap mix never counts.
     const data = makeOverview({
       market_cap_eligible_count: 2,
       market_cap_unpriced_count: 2,
-      unpriced_count: 2,
+      market_cap_rate_missing_count: 2,
+      unpriced_count: 3,
       rate_missing_count: 2,
       net_worth: null,
     });

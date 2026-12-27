@@ -921,6 +921,13 @@ class OverviewResponse(BaseModel):
             "valued for equity market-cap mix yet."
         ),
     )
+    market_cap_rate_missing_count: int = Field(
+        default=0,
+        description=(
+            "Those of market_cap_unpriced_count left without a value because an exchange rate "
+            "is missing."
+        ),
+    )
     sector_mix: list[BreakdownSliceDto] = Field(default_factory=list)
     top_holdings: list[OverviewHoldingDto] = Field(default_factory=list)
     top_gainers: list[OverviewHoldingDto] = Field(default_factory=list)

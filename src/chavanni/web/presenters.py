@@ -962,6 +962,7 @@ def overview_response(data, ledger: Ledger, *, replay=None) -> OverviewResponse:
         ],
         market_cap_eligible_count=data.market_cap_eligible_count,
         market_cap_unpriced_count=data.market_cap_unpriced_count,
+        market_cap_rate_missing_count=data.market_cap_rate_missing_count,
         sector_mix=[
             BreakdownSliceDto(label=s.label, value=s.value, pct=s.pct)
             for s in data.sector_mix

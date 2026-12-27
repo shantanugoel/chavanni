@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
+from chavanni.core import clock
 from chavanni.core.analytics.data_health import build_data_health
 from chavanni.core.analytics.income import compute_income
 from chavanni.core.analytics.lookthrough import compute_look_through
@@ -1768,6 +1769,16 @@ def test_missing_valuation_rate_is_told_apart_from_a_missing_price(
     assert "exchange rates" in lead and "Sync AMFI" not in lead
     assert "1 holding with no exchange rate is left out" in lead
     assert "with no price" not in lead
+    # A saved price with no rate is not "no priced shares".
+    (coverage,) = [
+        n
+        for n in client.get("/api/overview").json()["risk_notes"]
+        if n["note_key"].startswith("coverage:")
+    ]
+    assert coverage["body"].startswith(
+        "No share, ETF or fund counted in look-through has a rupee value. "
+        "1 held holding has no exchange rate"
+    )
 
     with write_tx(conn):
         unpriced = _add_instrument(conn, name="No Price", ticker="NOPR", isin="US0000000105")
@@ -1787,6 +1798,23 @@ def test_missing_valuation_rate_is_told_apart_from_a_missing_price(
     assert "1 holding with no exchange rate is left out" in overview["lead_sentence"]
     (row,) = overview["allocation_rows"]
     assert (row["unpriced_count"], row["rate_missing_count"]) == (3, 1)
+    assert (overview["market_cap_unpriced_count"], overview["market_cap_rate_missing_count"]) == (3, 1)
+    # Look-through replaces each general note with its own, which still says what to do.
+    look = client.get("/api/analytics/look-through").json()
+    left = {u["instrument_id"]: u["reason_detail"] for u in look["uncovered_holdings"]}
+    assert left[priced] == (
+        "No USD to INR exchange rate is available for 2019-07-01. Enter a rate in Settings. "
+        "It is not counted in the base total."
+    )
+    assert left[unpriced] == (
+        "No price stored. Run the US price sync, or enter a price by hand. "
+        "It is not counted in the base total."
+    )
+    coverage_reasons = {r["code"]: r for r in look["coverage_quality"]["reasons"]}
+    assert coverage_reasons[FX_RATE_MISSING]["link_path"] == (
+        "/settings?tab=system&fx_date=2019-07-01"
+    )
+    assert coverage_reasons[PRICE_MISSING]["note"].startswith("No price stored. Run the US")
     (coverage,) = [n for n in overview["risk_notes"] if n["note_key"].startswith("coverage:")]
     assert "3 held holdings have no value" in coverage["body"]
 
@@ -1878,3 +1906,54 @@ def test_moved_and_sold_shares_waiting_on_a_rate_ask_for_that_rate(
     (rate,) = [r for r in sale["quality"]["reasons"] if r["code"] == FX_RATE_MISSING]
     assert rate["link_label"] == "Enter exchange rate"
     assert rate["link_path"] == "/settings?tab=system&fx_date=2019-03-01"
+
+
+def test_a_currency_with_no_rate_to_enter_is_never_linked_to_the_rate_form(
+    tmp_path: Path,
+) -> None:
+    """Only dollar rates can be typed in, so euro rows say so and link nowhere."""
+    cfg, conn = _make_db(tmp_path)
+    with write_tx(conn):
+        acc = _add_account(conn)
+        held, sold = (
+            _add_instrument(
+                conn, name=name, ticker=name, isin=isin, currency="EUR", exchange="XETRA"
+            )
+            for name, isin in (("HELD", "DE0000000101"), ("SOLD", "DE0000000102"))
+        )
+        for inst in (held, sold):
+            _add_event(
+                conn, account_id=acc, instrument_id=inst, event_type="BUY",
+                trade_date="2024-06-14", quantity="10", price="50", amount="500",
+            )
+            _add_price(conn, instrument_id=inst, as_of="2026-12-24", price="80")
+        _add_event(
+            conn, account_id=acc, instrument_id=sold, event_type="SELL",
+            trade_date="2026-06-15", quantity="10", price="80", amount="800",
+        )
+
+    client = _signed_in(cfg, conn)
+    holding = client.get(f"/api/holdings/{held}").json()
+    reasons = holding["holding"]["quality"]["reasons"]
+    (rate,) = [r for r in reasons if r["code"] == FX_RATE_MISSING]
+    assert (rate["link_path"], rate["link_label"]) == (None, None)
+    (bought,) = holding["events"]
+    assert any("only USD rates are supported" in r["note"] for r in bought["quality"]["reasons"])
+
+    ledger = load_ledger(conn, as_of=clock.today_ist())
+    pan_id = pan_id_for(ledger, PAN_A)
+    pages = [
+        holding,
+        client.get(f"/api/holdings/{sold}").json(),
+        client.get("/api/overview").json(),
+        client.get("/api/analytics/look-through").json(),
+        client.get(f"/api/gains?fy=2026-27&pan_id={pan_id}").json(),
+        client.get("/api/events").json(),
+        [i for i in client.get("/api/data-health").json()["items"] if i["code"] == FX_RATE_MISSING],
+    ]
+    for page in pages:
+        said = json.dumps(page)
+        assert "fx_rate_missing" in said
+        assert "Enter exchange rate" not in said and "fx_date=" not in said
+    assert all(item["link_path"] is None for item in pages[-1])
+

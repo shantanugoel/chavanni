@@ -701,7 +701,6 @@ def test_split_shares_not_verified_rule_maps_to_holding_period_unverified(tmp_pa
         "unrecorded_us_split",
         "fx_rate_missing",
         "fd_balance_estimated",
-        "unmatched_disposal",
         "demat_link_unverified",
         "possible_double_count",
         "provident_invested_unknown",

@@ -18,6 +18,7 @@ from chavanni.core import clock
 from chavanni.core.analytics.data_health import build_data_health
 from chavanni.core.db.connect import write_tx
 from chavanni.core.ledger.engine import load_ledger, replay_lots
+from chavanni.core.ledger.quality import reason_spec
 from chavanni.core.ledger.reported_sales import missing_vests, unheld_dividends
 from chavanni.core.rsu import SOLD_AWARD_LOTS_KEY, check_vests_note
 from chavanni.core.settings import create_mcp_token, set_app_settings
@@ -464,6 +465,8 @@ def test_the_dividends_transaction_links_to_its_holding(book: AwardBook) -> None
     (reason,) = row["quality"]["reasons"]
     assert reason["link_label"] == "Open holding"
     assert reason["link_path"].startswith(f"/holdings?instrument={book.acme}")
+    asked = book.unheld()
+    assert asked is not None and reason["note"].startswith(asked[0])
 
 
 def test_quality_says_once_where_the_vests_are_listed(book: AwardBook) -> None:
@@ -513,9 +516,21 @@ def test_a_vest_entered_after_its_sale_gives_one_explanation(book: AwardBook) ->
     (note,) = book.places(sale)["transaction"]
     assert "vest is recorded" in note and "on or before the sale" in note
     assert "No earlier purchase" not in note
-    (item,) = [
-        i
+    # Another share, short of purchases with no vest to name.
+    other = book.share("Other Corp")
+    book.rate(SOLD, "80")
+    book.add(other, "SELL", SOLD, "5", "100")
+    items = {
+        i["instrument_id"]: i
         for i in build_data_health(book.ledger(AFTER), book.conn, book.cfg, pan=PAN_A)["items"]
         if i["code"] == "unmatched_disposal"
-    ]
-    assert "No earlier purchase" not in item["explanation"] + item["detail"]
+    }
+    # The vests' heading gives no instruction of its own: each request has one.
+    assert items[book.acme]["explanation"] == (
+        "Schwab stock-award sales or dividends don't match the vests recorded."
+    )
+    assert "No earlier purchase" not in items[book.acme]["detail"]
+    assert items[other]["explanation"] == "No matching purchase is on record."
+    assert items[other]["detail"] == (
+        f"{reason_spec('unmatched_disposal').explanation} A split may also not be recorded."
+    )
