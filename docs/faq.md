@@ -2,7 +2,7 @@
 
 ### Is Chavanni fully offline?
 
-Your ledger, statements, and PANs stay local, and there are no paid APIs. Chavanni downloads public market data from AMFI, NSE, BSE (only for shares that only BSE lists), mfapi.in, Yahoo Finance, and GitHub. Two history backfills can request your individual fund codes or stock tickers unless per-holding lookups are turned off. The NPS bulk NAV download is off by default. A phone webhook or a connected app sends out what you allow, once you set it up. Sample mode makes no network requests. See [What leaves your machine](operations.md#what-leaves-your-machine).
+Your ledger, statements, and PANs stay local, and there are no paid APIs. Chavanni downloads public market data from AMFI, NSE, BSE (only for shares that only BSE lists), mfapi.in, Yahoo Finance, and GitHub. Some requests name what you hold: fund codes go to mfapi.in, and Indian and US tickers to Yahoo Finance. **Get missing prices** in **Tax → Foreign assets** also sends tickers of US shares you've since sold. To stop all of these, turn off **Per-holding price lookups** in **Settings → Sync & Backups**; US share prices can then be typed by hand in Holdings. The NPS bulk NAV download is off by default. A phone webhook or a connected app sends out what you allow, once you set it up. Sample mode makes no network requests. See [What leaves your machine](operations.md#what-leaves-your-machine).
 
 ### Why can't I create a passkey on `127.0.0.1` or `http://192.168.x.x`?
 
@@ -18,7 +18,7 @@ Passkeys are tied to the WebAuthn relying party (`localhost` or the configured h
 
 ### Which statement files can I import? My summary CAS has no dates or prices.
 
-Supported: detailed CAMS/KFintech/MFCentral CAS PDFs (MFCentral Detailed CAS from 1 Jan 2023 onwards), NSDL/CDSL demat CAS PDFs, Zerodha Console Tradebook CSV/XLSX, Groww Stocks Order History, Kotak Neo Transaction Statement, Kuvera Mutual Fund Trades and Upstox Equity Tradebook CSV, Charles Schwab brokerage and Equity Awards transactions CSV, CDSL Easi DPC9/UDiFF CSV, Chavanni CSV, and any other CSV or Excel file whose columns you match. Use the **detailed** CAS with transactions and folio dates; a summary CAS lacks dates and prices.
+Supported: detailed CAMS/KFintech/MFCentral CAS PDFs (MFCentral Detailed CAS from 1 Jan 2023 onwards), NSDL/CDSL demat CAS PDFs, Zerodha Console Tradebook CSV/XLSX, Groww Stocks Order History, Kotak Neo Transaction Statement, Kuvera Mutual Fund Trades and Upstox Equity Tradebook CSV, Charles Schwab brokerage and Equity Awards transactions CSV, E\*TRADE At Work Benefit History, Gains & Losses and Cash Transactions XLSX, CDSL Easi DPC9/UDiFF CSV, Chavanni CSV, and any other CSV or Excel file whose columns you match. Use the **detailed** CAS with transactions and folio dates; a summary CAS lacks dates and prices.
 
 ### A figure says "Incomplete", "Cost unknown", "Purchase date unknown", or "can't compare". What do I do?
 

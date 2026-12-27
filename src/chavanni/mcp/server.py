@@ -3055,16 +3055,19 @@ def create_mcp_server(
         - `op`: `"transaction_edit"` or `"transaction_delete"`
         - `event_id`: positive integer ID from `list_events`
         - `expected`: snapshot of the current stored row with 6 mandatory fields (`event_type`,
-          `trade_date`, `quantity`, `price`, `amount`, `fees` as exact plain decimal strings from
-          `list_events` `exact_*` fields) plus optional detail fields (`cost_known`, `acquired_on`,
-          `employee_amount`, `employer_amount`, `voluntary_amount`, `taxable_corpus`)
-        - `reason` (optional): short explanation shown to the owner
-        - `changes` (required for `"transaction_edit"`): non-empty subset of the 12 editable fields
-          (`event_type`, `trade_date`, `quantity`, `price`, `amount`, `fees`, `cost_known`,
+          `trade_date`, and `quantity`, `price`, `amount`, `fees` as the exact plain decimal
+          strings in `list_events` `exact_*` fields) plus optional detail fields (`cost_known`,
           `acquired_on`, `employee_amount`, `employer_amount`, `voluntary_amount`,
-          `taxable_corpus`). Omitted fields stay unchanged; pass `""` or `null` to clear clearable
-          fields (`acquired_on`, `employee_amount`, `employer_amount`, `voluntary_amount`,
-          `taxable_corpus`).
+          `taxable_corpus`)
+        - `reason` (optional): short explanation shown to the owner
+        - `changes` (required for `"transaction_edit"`): non-empty subset of the 20 editable fields.
+          Omitted fields stay unchanged. 7 can't be cleared (`event_type`, `trade_date`,
+          `quantity`, `price`, `amount`, `fees`, `cost_known`); pass `""` or `null` to clear the
+          other 13 (`acquired_on`, `employee_amount`, `employer_amount`, `voluntary_amount`,
+          `taxable_corpus`, `vested_shares`, `withheld_shares`, `salary_tax_withheld`,
+          `employer_tax_inr_per_share`, `rsu_vest_key`, `linked_vest_key`, `grant_number`,
+          `vest_date`). A foreign dividend's tax (`foreign_tax_withheld`, `dividend_tax_date`,
+          `dividend_tax_country`) can't be edited this way.
         """
         conn, scope = _open_rw_for_write("propose")
         try:

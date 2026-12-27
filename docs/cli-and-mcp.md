@@ -18,7 +18,7 @@ Data commands default to real data and print `Data source: real data (...)`; pas
 | `chavanni mcp-token pause <token_id>` / `resume <token_id>` | Temporarily pause or resume an active token without revoking it. |
 | `chavanni mcp-token revoke <token_id>` | Permanently revoke a token. |
 | `chavanni pans` | List each PAN's label, opaque `pan_id`, and masked PAN. Read-only. |
-| `chavanni import <file> [--source ...] [--password ...] [--pan ...] [--include-conflicts] [--unmatched-depository add\|skip] [--ticker-match existing\|different] [--confirm-foreign-rupees] [--force-reparse] [--commit]` | Preview (default) or commit a CAS PDF, Zerodha, Groww, Kotak Neo, Kuvera, Upstox or Charles Schwab report, CDSL Easi file, CSV, `statement-v1` JSON, or Chavanni CSV. `--unmatched-depository` answers all depository questions; `--ticker-match` answers share/ETF ticker match questions (`existing` re-previews against the matched share, `different` saves a separate share); `--confirm-foreign-rupees` confirms reading non-Indian ISIN amounts as rupees; the preview names each row skipped as a possible duplicate; `--include-conflicts` adds them, with `--force-reparse` if the file is already imported; `--commit` prints the result and runs a foreground price refresh. |
+| `chavanni import <file> [--source ...] [--password ...] [--pan ...] [--include-conflicts] [--unmatched-depository add\|skip] [--ticker-match existing\|different] [--confirm-foreign-rupees] [--force-reparse] [--commit]` | Preview (default) or commit a CAS PDF, Zerodha, Groww, Kotak Neo, Kuvera, Upstox, Charles Schwab or E\*TRADE report, CDSL Easi file, CSV, `statement-v1` JSON, or Chavanni CSV. `--unmatched-depository` answers all depository questions; `--ticker-match` answers share/ETF ticker match questions (`existing` re-previews against the matched share, `different` saves a separate share); `--confirm-foreign-rupees` confirms reading non-Indian ISIN amounts as rupees; the preview names each row skipped as a possible duplicate; `--include-conflicts` adds them, with `--force-reparse` if the file is already imported; `--commit` prints the result and runs a foreground price refresh. |
 | `chavanni run <job>` | Run one job: `sync-nav`, `sync-nps-nav`, `sync-bhavcopy`, `sync-corporate-actions`, `sync-fx-rates`, `sync-us-prices`, `propose-corporate-actions`, `sync-historical-nav`, `sync-historical-equity`, `sync-equity-metadata`, `sync-mf-portfolios`, `sync-benchmark`, `sync-all`, `evaluate-alerts`, `deliver-alerts`, `run-plugins`, or `backup`. |
 | `chavanni backfill-corporate-actions --from YYYY-MM-DD --to YYYY-MM-DD [--delay 0.25]` | Owner-started historical backfill of NSE PR corporate-action archives (requires corporate-action data sync to be enabled; on by default; refuses `--sample`). |
 | `chavanni secret set <name>` / `chavanni secret list` | Store a secret from an interactive prompt (AES-256-GCM encrypted) or list secret names. `list` is read-only. |
@@ -69,7 +69,7 @@ AI agents can never mutate your ledger directly. Write tools only queue items in
 | `get_statement_schema` | `read` or `submit` | Returns the machine-readable `statement-v1` JSON Schema and 4 runnable examples (equity/MF, EPF, PPF, NPS). |
 | `submit_statement` | `submit` | Validates and queues a `statement-v1` JSON payload (up to 5 MiB; decimal strings only; supports optional `currency` (`INR` default, `USD`), foreign dividend fields `foreign_tax_withheld`/`dividend_tax_date`/`dividend_tax_country`, and explicit closing `snapshots`). Returns an opaque `{submission_id, state: "queued", deduplicated}` receipt. |
 | `propose_corporate_action` | `propose` | Validates and queues one or more corporate actions (`SPLIT`, `BONUS`, `DEMERGER`, `MERGER`, `ISIN_CHANGE`, including multi-op sets like `SPLIT` + `ISIN_CHANGE` and optional `evidence` / `choices`). Returns an opaque `{submission_id, state: "queued", deduplicated}` receipt. |
-| `propose_transaction_changes` | `propose` | Validates and queues up to **200** bulk transaction edits (`"transaction_edit"`) or deletions (`"transaction_delete"`). Each entry requires `event_id` and `expected` (`event_type`, `trade_date`, `quantity`, `price`, `amount`, `fees` from `list_events` `exact_*` fields); edits include a non-empty `changes` subset of the 12 editable fields (`""` or `null` clears clearable fields). Returns an opaque `{submission_id, state: "queued", deduplicated}` receipt. |
+| `propose_transaction_changes` | `propose` | Validates and queues up to **200** bulk transaction edits (`"transaction_edit"`) or deletions (`"transaction_delete"`). Each entry names a row by `event_id`, says what it holds now in `expected` and, for an edit, what to change in `changes` ([fields](#transaction-change-fields)). Returns an opaque `{submission_id, state: "queued", deduplicated}` receipt. |
 
 #### Corporate-action fields
 
@@ -99,6 +99,16 @@ A split that also changes the ISIN is two entries, `SPLIT` and `ISIN_CHANGE`. `e
   "evidence": {"source": "NSE circular", "quote": "Face value split from Rs 10 to Re 1"}
 }
 ```
+
+#### Transaction-change fields
+
+`propose_transaction_changes` and `POST /api/ext/propose/transaction-changes` take the same body: `changes`, and optional `evidence`, `retry_key` and `title`. Each entry in `changes` has `op` (`transaction_edit` or `transaction_delete`), `event_id` from `list_events`, `expected`, an optional `reason` and, for an edit, `changes`.
+
+- **`expected`** is the row as it is stored now. It needs `event_type`, `trade_date`, and `quantity`, `price`, `amount` and `fees` copied from `exact_quantity`, `exact_price`, `exact_amount` and `exact_fees`. It may also have `cost_known`, `acquired_on`, `employee_amount`, `employer_amount`, `voluntary_amount` and `taxable_corpus`.
+- **`changes`** takes any of these 20 fields. Fields left out stay as they are.
+  - Can't be cleared: `event_type`, `trade_date`, `quantity`, `price`, `amount`, `fees`, `cost_known`.
+  - `""` or `null` clears: `acquired_on`, `employee_amount`, `employer_amount`, `voluntary_amount`, `taxable_corpus`, `vested_shares`, `withheld_shares`, `salary_tax_withheld`, `employer_tax_inr_per_share`, `rsu_vest_key`, `linked_vest_key`, `grant_number`, `vest_date`.
+- A foreign dividend's tax (`foreign_tax_withheld`, `dividend_tax_date`, `dividend_tax_country`) can't be edited this way.
 
 ### Permission presets & restore safety
 
@@ -185,7 +195,7 @@ Every refusal is `{"detail": "..."}` with the reason in words:
 | `POST /api/ext/submit/statement` | `submit` | Queues a `statement-v1` JSON payload in Inbox (shares retry-key namespace with MCP). |
 | `POST /api/ext/submit/file` | `submit` | Multipart upload of a `.pdf`, `.csv`, or `.xlsx` file (≤ 20 MiB). Rejects any `password` field; returns uniform `{submission_id, state: "queued", deduplicated}`. |
 | `POST /api/ext/propose/corporate-action` | `propose` | Queues corporate action proposals in Inbox. |
-| `POST /api/ext/propose/transaction-changes` | `propose` | Queues bulk transaction edit/delete proposals in Inbox. |
+| `POST /api/ext/propose/transaction-changes` | `propose` | Queues bulk transaction edit/delete proposals in Inbox, with [the same fields as MCP](#transaction-change-fields). |
 | `POST /api/ext/app-runs` | Any active token | Records a bounded run summary (coverage, counts, predefined error codes) shown as `Last seen ...` in Settings. |
 
 ### Opt-in CAS auto-apply & DKIM trust boundary

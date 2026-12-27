@@ -106,7 +106,7 @@ The app looks for your data in two folders: `~/.local/share/chavanni` and `~/.co
 
 An older version can't open your data after an update has changed it. You need the backup from before the update, and **you lose anything you added since**.
 
-- **Docker or source:** install the older version, then [restore with the command line](operations.md#restoring-a-local-backup). The backup is the newest file in `backups/pre-migration/` in your data folder.
+- **Docker or source:** install the older version, then [restore with the command line](operations.md#restoring-a-local-backup). In `backups/pre-migration/` in your data folder, pick the backup made from the old version's database number, which is the first number in its name. For 0.6.0 that is 9, as in `chavanni-v9-to-v14-….db`; if there are several, take the newest of them. Don't just take the newest file: an interrupted update can leave one the old version refuses.
 - **Mac or Linux app:** the app can't do this yet. [Open an issue](https://github.com/shantanugoel/chavanni/issues) if an update causes you trouble.
 
 ## How database upgrades work

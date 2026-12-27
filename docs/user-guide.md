@@ -19,6 +19,7 @@ Supported files:
 - **Zerodha Console Tradebook CSV/XLSX**
 - **Groww Stocks Order History**, **Kotak Neo Transaction Statement**, **Kuvera Mutual Fund Trades** and **Upstox Equity Tradebook** CSV
 - **Charles Schwab** brokerage history and Equity Awards transactions CSV ([what they add](#charles-schwab-files))
+- **E\*TRADE** At Work Benefit History, Gains & Losses and Cash Transactions XLSX ([what they add](#etrade-files))
 - **CDSL Easi DPC9 and UDiFF CSV**
 - Universal **Chavanni CSV** and column-mapped CSV/Excel files
 
@@ -51,6 +52,23 @@ Brokerage sales and the Cash, Qualified and Non-Qualified dividend rows were bui
 
 Chavanni can't import Schwab's **Equity Details** or **Positions** reports, or its JSON and XML files. Two of one person's brokerage accounts that end in the same three digits are read as one account. If two files each hold only part of the same day, an equal trade in the second can be taken for a repeat, so download whole days.
 
+### E\*TRADE files
+
+On E\*TRADE's site, open **At Work → My Account** and download these Excel files:
+
+| File | Where | What it adds |
+| --- | --- | --- |
+| `BenefitHistory.xlsx` | **Benefit History → Download Expanded** | RSU vests and ESPP purchases |
+| `G&L_Expanded.xlsx` | **Gains & Losses → Download Expanded**, one for each year you sold | Sales of those shares |
+| `Cash_Transactions_*.xlsx` | **Transactions / Cash** | Dividends and the US tax taken from them |
+
+Upload them together, in any order. The files name no account, so each new upload asks whose they are.
+
+- **Shares for tax:** a vest adds the shares you received. If Benefit History shows tax paid but not the shares kept back for it, the preview says so: import the Gains & Losses file, or enter those sales by hand.
+- **Sales:** Benefit History lists them without what you got, so import Gains & Losses for every year you sold. Until then, **Quality** says what's missing, and [later sales of that share are left out of gains](tax-rules.md#foreign-shares-and-dividends).
+- **Dividends:** the cash file names the company, not the ticker, so the app may ask which holding it is. For a reinvested dividend, enter the shares it bought by hand. Wires and other cash movements are skipped.
+- **Not supported:** stock options. `ByBenefitType.xlsx`, statement PDFs and trade confirmations can't be imported, and the app says what to download instead.
+
 ## Holdings, lots and manual entries
 
 **Holdings** has three views:
@@ -59,7 +77,16 @@ Chavanni can't import Schwab's **Equity Details** or **Positions** reports, or i
 - **Open lots** — FIFO lots with acquisition date, units, cost, and holding term.
 - **Ledger events** — every transaction, edit, and reversal in the append-only ledger.
 
-**Add manual transaction or asset** records buys, sells, opening balances, dividends, interest, splits, bonuses, EPF/PPF deposits and withdrawals, SGB issues, transfers, and stated balances. Forms show only event types valid for the chosen asset kind. Numbers use plain ASCII decimals; dates are `YYYY-MM-DD` and not in the future (IST).
+**Add transaction / asset** records buys, sells, opening balances, dividends, interest, splits, bonuses, EPF/PPF deposits and withdrawals, SGB issues, transfers, and stated balances. Forms show only event types valid for the chosen asset kind. Numbers use plain ASCII decimals; dates are `YYYY-MM-DD` and not in the future (IST).
+
+### Shares in US dollars
+
+For a US share or ETF, choose **Currency: USD ($)** and give its ticker, so its price can be fetched.
+
+- **Dividend:** enter the amount before foreign tax, then the tax withheld, its date and country.
+- **RSU vest** (asset kind **Stock**): enter **Shares vested** and **Market value per share**. Under **Tax at vest**, choose **Shares withheld for tax (never issued)** to add only the shares you received, or **Shares sold to cover tax** to add them all along with that sale.
+- **ESPP purchase:** add a **Buy** at the market value on the purchase date, not the discounted price. **Full market value per share used for salary tax (₹)** is optional.
+- **Prices:** US closing prices are fetched daily unless **Per-holding price lookups** is off. To type one, open the holding and press **Set price** or **Enter price by hand**. This also works for Indian shares, ETFs, mutual funds and SGBs.
 
 To enter the same thing again, open the holding and press **Duplicate** on a transaction. The form opens with the account and amounts filled in, one month later. Prices are left blank, and so are a mutual fund's units, because those differ from day to day. For EPF, PPF and fixed deposits, **Repeat every month until** adds a contribution or interest on several dates in one go; press a date to leave it out. When you start from **Duplicate**, dates on which that account already has the same type of entry are skipped.
 
@@ -98,13 +125,16 @@ If an entry, edit, or delete would leave a sale larger than the recorded holding
 
 ## Tax
 
-The **Tax** screen is per person and financial year, with three tabs:
+The **Tax** screen is per person and financial year, with three tabs, and a fourth for foreign shares:
 
 - **Realized gains:** FIFO gains by section and rate (equity LTCG/STCG, specified funds, other assets) with grandfathering at 31 Jan 2018 and the 23 July 2024 rate split. Incomplete sales are listed separately with what is missing. The Schedule 112A CSV is downloadable from this tab.
 - **Tax harvesting:** gain and loss options to discuss, with offsetting and exemption headroom. Restricted or unverified items say why. Nothing is written to the ledger until you record a sale.
 - **Dividends & Interest:** dividend and interest income by the five Form ITR-2 periods, including EPF/PPF interest rules and years not yet covered by a checked form.
+- **Foreign assets:** shown when the person had foreign shares or dividends that year. It has Schedule FA table A3, by calendar year, and foreign dividends and tax by country for Form 67, or Form 44 from FY 2026-27. What's missing is listed. **Get missing prices** asks Yahoo Finance for them, including for shares you've sold. Everything here is marked **Not verified**; see [the rules](tax-rules.md#schedule-fa-and-foreign-tax-worksheets).
 
-**Download tax pack** creates one zip for the selected PAN and FY: a printable `summary.html`, gains and Schedule 112A CSVs, income and dividend CSVs, sales left out, accounts/statements, rules, and tax totals. It downloads even when incomplete, and names missing items and unverified figures on the cover.
+With foreign shares, the screen asks whether the person was resident and ordinarily resident in India that year. Foreign gains, dividends and Schedule FA figures are left out until you answer **Yes**, and each year is answered on its own. [Which of them are worked out](tax-rules.md#foreign-shares-and-dividends) is in the tax rules.
+
+**Download tax pack** creates one zip for the selected PAN and FY: a printable `summary.html`, gains and Schedule 112A CSVs, income and dividend CSVs, sales left out, accounts/statements, rules, and tax totals. It downloads even when incomplete, and names missing items and unverified figures on the cover. When the year has them, it also has `foreign_sales.csv`, `foreign_dividends.csv`, `schedule_fa.csv` and `foreign_tax.csv`.
 
 The screen permanently shows the rules-checked date and: *"Estimate, not tax advice. Rules checked against published sources on <date>. Not reviewed by a tax professional."* The estimate leaves out surcharge, cess, slab-dependent gains, loss carry-forward, and some other adjustments unless stated. Chavanni does not file returns, connect to brokers, or execute trades.
 
@@ -114,9 +144,11 @@ See [Tax rules](tax-rules.md) and [Tax examples](tax-examples.md).
 
 - **General:** choose a theme and light, dark or system mode, and restore dismissed or snoozed margin notes.
 - **Family & PANs:** add or rename PANs, choose the primary PAN, manage account ownership, and link broker accounts to a demat or (per fund) to a folio, or mark them separate.
-- **Sync & Backups:** per-feed schedules and enable/disable controls, staleness thresholds (see [Configuration](operations.md#configuration-configtoml) for `config.toml` precedence), per-holding price lookups, backup and restore, second backup folder (with optional encryption), encrypted full backup download, whether to keep original statements, and ignored instruments.
+- **Sync & Backups:** per-feed schedules and enable/disable controls, staleness thresholds (see [Configuration](operations.md#configuration-configtoml) for `config.toml` precedence), per-holding price lookups, exchange rates, backup and restore, second backup folder (with optional encryption), encrypted full backup download, whether to keep original statements, and ignored instruments.
 - **Extensions:** manage the built-in corporate-action proposer, bundled and custom broker recipes, and sandboxed WASM plugins.
 - **Security & Secrets:** passkeys, recovery key regeneration, active sessions, and encrypted secrets (saved CAS passwords).
 - **Connected apps & AI:** create, pause, and revoke scoped Bearer tokens (default 365-day expiry, optional PAN limits) for REST and MCP clients, configure opt-in CAS auto-apply, and copy local stdio client configuration.
+
+**Exchange rates:** foreign shares use State Bank of India's TT buying rate for US dollars, downloaded once you have a foreign trade. Under **Settings → Sync & Backups → Exchange Rates (USD → INR)** you can check the rate for a date, or type one by hand, which replaces SBI's for that date. A day with no rate uses one from up to 7 days before. For tax, if SBI's published rates don't reach the day, because it is before their first or after their latest, type the rate for the exact date the app asks for, such as a month-end.
 
 **Appearance:** pick one of seven themes (Passbook, Graphite, Quartz, Glaze, Lime, Sodium, High contrast) and light, dark or system from **Settings → General**, the Theme button in the top bar, or the command palette. The choice is kept in this browser; see [Design system](design-system.md#themes).
