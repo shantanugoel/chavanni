@@ -2397,7 +2397,9 @@ def lot_quality(
             reasons.append(fx_missing_reason(inst_ccy, fx_val_missing))
         else:
             reasons.append(
-                _split_date_price_reason(ledger, lot.instrument_id, account_id=lot.account_id)
+                _split_date_price_reason(
+                    ledger, lot.instrument_id, account_id=getattr(lot, "account_id", None)
+                )
                 or make_reason(PRICE_MISSING)
             )
     else:
