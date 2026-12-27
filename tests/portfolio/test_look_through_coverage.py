@@ -1896,6 +1896,53 @@ def test_sync_reads_the_entry_that_has_a_code_before_the_funds_name(tmp_path: Pa
     conn.close()
 
 
+def test_sync_matches_on_the_amfi_name_and_falls_back_to_the_saved_name(tmp_path: Path) -> None:
+    from chavanni.core.feeds.mf_portfolios import sync_mf_portfolios
+
+    cfg, conn = _setup(tmp_path)
+    _pan(conn)
+    acc = _account(conn, external_id="STK-1", kind="demat")
+
+    def held(isin: str, name: str, amfi_name: str) -> int:
+        inst = _inst(conn, kind="etf", isin=isin, name=name)
+        _event(conn, acc, inst, "10")
+        with write_tx(conn):
+            conn.execute(
+                "UPDATE instruments SET amc = 'SMP Mutual Fund', metadata = json_object('amfi_name', ?) WHERE id = ?",
+                (amfi_name, inst),
+            )
+        return inst
+
+    # Saved under NSE's short name, which matches nothing in the feed.
+    midcap = held("INF000A94001", "SMPAMC - SMPMID150ETF", "Sample Nifty Midcap 150 ETF")
+    # NSE's short name is closer to another fund of the same house than to this one.
+    gold = held("INF000A94002", "SMP MF - SMP GOLD ETF", "Sample MF Gold Exchange Traded Fund")
+    renamed = held("INF000A94003", "Sample Bank ETF", "Sample Nifty Bank Index Exchange Traded Scheme")
+    # Neither name is in the feed, so it stays unmatched instead of taking a namesake's holdings.
+    held("INF000A94004", "SMP MF - SMP LIQUID ETF", "Unlisted Overnight Liquid Scheme")
+
+    def row(sid: str, isin: str) -> tuple[object, ...]:
+        return (sid, "2026-11", "2026-11-30", "Equity & Equity Related", "Listed", "Company", isin, "Banks", 1, 1, 90, None)
+
+    zst = _sync_feed(
+        tmp_path,
+        [
+            ("MID", "Sample AMC", "Sample Nifty Midcap 150 ETF", ""),
+            ("GROWTH", "SMP Mutual Fund", "SMP MF GROWTH FUND", ""),
+            ("GOLD", "Sample AMC", "Sample MF Gold Exchange Traded Fund", ""),
+            ("BANK", "Sample AMC", "Sample Bank ETF", ""),
+        ],
+        [row("MID", HDFC), row("GROWTH", INFY), row("GOLD", RELIANCE), row("BANK", TCS)],
+    )
+    sync_mf_portfolios(conn, local_zst_path=zst)
+    stored = {
+        int(r["scheme_id"]): r["holding_isin"]
+        for r in conn.execute("SELECT scheme_id, holding_isin FROM mf_portfolio_holdings")
+    }
+    assert stored == {midcap: HDFC, gold: RELIANCE, renamed: TCS}
+    conn.close()
+
+
 @pytest.mark.parametrize(
     "option",
     [

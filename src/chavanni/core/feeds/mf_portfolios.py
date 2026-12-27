@@ -171,6 +171,10 @@ def _candidate_scheme_ids(
 
     A fund house's code before the name ("IB21-X Fund") stays with the fund when the name is
     shortened, so entries of that house with the same code are candidates together.
+
+    AMFI's official name is matched when the fund has one, because the saved name can be NSE's
+    short form. The saved name then counts only when the feed prints it exactly: a short form
+    scores high against other funds of the same house.
     """
     ext_index: list[tuple[str, str, set[str], set[str], bool, bool]] = []
     exact_norm_lookup: dict[str, list[str]] = defaultdict(list)
@@ -207,27 +211,14 @@ def _candidate_scheme_ids(
         siblings = [sib for sid in found if sid in house_code for sib in same_code[house_code[sid]]]
         return list(dict.fromkeys(found + siblings))
 
-    matched: dict[int, list[str]] = {}
-    for hr in held_rows:
-        inst_id = int(hr["id"])
-        isin = str(hr["isin"] or "").strip().upper()
-        amfi = str(hr["amfi_code"] or "").strip()
-        name = str(hr["name"] or "").strip()
-        amc = str(hr["amc"] or "").strip()
-
-        if isin and isin in isin_map:
-            matched[inst_id] = [isin_map[isin]]
-            continue
-        if amfi and amfi in amfi_map:
-            matched[inst_id] = [amfi_map[amfi]]
-            continue
-
-        norm_held, held_toks = _normalize_scheme_name(name)
+    def entries_for(held_name: str, amc: str, *, exact_only: bool) -> list[str]:
+        norm_held, held_toks = _normalize_scheme_name(held_name)
         if not norm_held:
-            continue
+            return []
         if norm_held in exact_norm_lookup:
-            matched[inst_id] = same_fund_entries(norm_held, name)
-            continue
+            return same_fund_entries(norm_held, held_name)
+        if exact_only:
+            return []
 
         held_set = set(held_toks)
         _, held_amc_toks = _normalize_scheme_name(amc)
@@ -258,7 +249,30 @@ def _candidate_scheme_ids(
                 best_norm = ext_norm
 
         if best_norm is not None and best_score >= 0.72:
-            matched[inst_id] = same_fund_entries(best_norm, name)
+            return same_fund_entries(best_norm, held_name)
+        return []
+
+    matched: dict[int, list[str]] = {}
+    for hr in held_rows:
+        inst_id = int(hr["id"])
+        isin = str(hr["isin"] or "").strip().upper()
+        amfi = str(hr["amfi_code"] or "").strip()
+        name = str(hr["name"] or "").strip()
+        amc = str(hr["amc"] or "").strip()
+        official = str(hr["amfi_name"] or "").strip() if "amfi_name" in hr.keys() else ""
+
+        if isin and isin in isin_map:
+            matched[inst_id] = [isin_map[isin]]
+            continue
+        if amfi and amfi in amfi_map:
+            matched[inst_id] = [amfi_map[amfi]]
+            continue
+
+        entries = entries_for(official or name, amc, exact_only=False)
+        if not entries and official:
+            entries = entries_for(name, amc, exact_only=True)
+        if entries:
+            matched[inst_id] = entries
 
     return matched
 
@@ -398,7 +412,9 @@ def held_lookthrough_rows(conn: sqlite3.Connection) -> list[sqlite3.Row]:
     rows = conn.execute(
         """
         SELECT DISTINCT i.id, i.isin, i.amfi_code, i.name, i.amc, i.kind,
-               i.ticker, i.category, i.sub_category
+               i.ticker, i.category, i.sub_category,
+               CASE WHEN json_valid(i.metadata) THEN json_extract(i.metadata, '$.amfi_name') END
+                   AS amfi_name
         FROM instruments i
         JOIN ledger_events le ON le.instrument_id = i.id
         WHERE i.kind IN ('mutual_fund', 'etf', 'equity')
