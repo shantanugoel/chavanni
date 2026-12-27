@@ -21,7 +21,7 @@ Notable, user-readable changes for each Chavanni release, newest first. Each ver
 - **Settings:** now opens on a new **General** tab holding Theme and restoring dismissed margin notes.
 
 ### Fixed
-- **Privacy mode:** a tax harvesting warning about the tax-free room a loss uses up now hides its amounts.
+- **Privacy mode:** amounts that still showed in a tax harvesting warning, in notes on holdings and sales (bonus stripping, a cost you entered, stated EPF or PPF balances) and in notices about an imported file are now hidden.
 - **Errors:** a database that can't be read now gives an error instead of zero alerts, a file read without your saved columns or broker recipes, or holdings missing earlier import choices, and **Sectors and market caps** shows as failed when none of NSE's lists could be downloaded.
 - **Holdings & Summary:** government bonds, state loans and Treasury bills that a broker file lists as shares now count under **Fixed/Gold**, not **Stocks**.
 - **Inbox:** a file with no PAN now asks whose a new account is, even when only one person is saved, instead of giving it to them.

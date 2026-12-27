@@ -285,7 +285,7 @@ export const InboxPreviewItem: React.FC<{
                             >
                               <ul className="list-disc pl-5 space-y-0.5 text-sm">
                                 {prev.warnings.map((w, wi) => (
-                                  <li key={wi}>{w}</li>
+                                  <li key={wi}>{privacy ? maskInrText(w) : w}</li>
                                 ))}
                               </ul>
                             </Callout>

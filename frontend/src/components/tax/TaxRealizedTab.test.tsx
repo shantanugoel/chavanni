@@ -114,3 +114,81 @@ describe("TaxIncompleteSection", () => {
     expect(screen.getByText(/Import the earlier statement/)).toBeTruthy();
   });
 });
+
+describe("TaxRealizedTab privacy", () => {
+  it("masks amounts in the employer value warning and the reading of an opened sale", () => {
+    const row = {
+      sell_event_id: 1,
+      lot_id: 2,
+      sell_date: "2026-11-16",
+      instrument_name: "Example Inc",
+      account_label: "Test Broker",
+      units: "10",
+      rules: [],
+      assumptions: [],
+      quality: { state: "exact", label: "Exact", note: null, reasons: [] },
+      bonus_stripping_loss_ignored: "0.00",
+      bonus_stripping_cost_adjustment: "0.00",
+      bonus_stripping_unallocated_loss: "0.00",
+      rule_note: "Not verified: the bonus-stripping loss of ₹10,000.00 is ignored.",
+      foreign: {
+        currency: "USD",
+        warning:
+          "The employer's value (₹1,293 per share) is below the price you paid (about ₹7,327).",
+      },
+    };
+    const { container } = render(
+      <TaxRealizedTab
+        gains={{ ...gains, rows: [row] } as unknown as GainsResponse}
+        privacy
+        selectedFy={SAMPLE_TAX_YEAR}
+        scopeName="Member 1111A"
+        expandedSaleKey="1-2"
+        rowsFiltered={false}
+        expandedSpecKey={null}
+        setExpandedSpecKey={() => {}}
+        costEntryKey={null}
+        setCostEntryKey={() => {}}
+        costEntryBusy={false}
+        setCostEntryBusy={() => {}}
+        onEditEvent={async () => {}}
+        onOpenTaxClass={() => {}}
+      />
+    );
+    const text = container.textContent ?? "";
+    expect(text).toContain("loss of ₹•••• is ignored");
+    expect(text).toContain("employer's value (₹•••• per share)");
+    expect(text).not.toMatch(/10,000|1,293|7,327/);
+  });
+});
+
+describe("TaxIncompleteSection privacy", () => {
+  it("masks amounts in a left-out sale's note, both in the row and in its details", () => {
+    const row = {
+      sell_event_id: 9,
+      lot_id: 4,
+      instrument_name: "HDFC Bank Ltd",
+      sell_date: "2026-08-01",
+      account_label: "CDSL",
+      units: "20",
+      rule_ids: [],
+      assumptions: [],
+      quality: { state: "exact", label: "Exact", note: null, reasons: [] },
+      quality_note: "You entered ₹5,000 for 100 units. Enter the cost of the other 70.",
+    } as unknown as IncompleteRow;
+    const { container } = render(
+      <TaxIncompleteSection
+        incompleteRows={[row]}
+        privacy
+        costEntryKey={null}
+        setCostEntryKey={() => {}}
+        costEntryBusy={false}
+        setCostEntryBusy={() => {}}
+        onEditEvent={async () => {}}
+      />
+    );
+    const text = container.textContent ?? "";
+    expect(text.match(/You entered ₹•••• for 100 units/g)).toHaveLength(2);
+    expect(text).not.toContain("5,000");
+  });
+});

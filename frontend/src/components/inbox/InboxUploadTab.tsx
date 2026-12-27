@@ -11,6 +11,7 @@ import {
 } from "../../lib/inbox";
 import { maskPanText } from "../../lib/pan";
 import { CDSL_CSV_SOURCE_KIND, CDSL_TILDE_SOURCE_KIND, STATEMENT_FILE_ACCEPT } from "../../lib/sourceLabels";
+import { maskInrText } from "../../lib/privacy";
 import { Button, Callout, Card, Field, IconButton, Input, Select } from "../ui";
 
 export const InboxUploadTab: React.FC<{
@@ -368,7 +369,7 @@ export const InboxUploadTab: React.FC<{
                   <ul className="list-disc pl-5 space-y-0.5 text-sm">
                     {commitWarnings.map((w, idx) => (
                       <li key={idx} className="wrap-anywhere">
-                        {w}
+                        {privacy ? maskInrText(w) : w}
                       </li>
                     ))}
                   </ul>

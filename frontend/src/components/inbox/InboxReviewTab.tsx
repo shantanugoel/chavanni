@@ -1639,7 +1639,7 @@ const InboxReviewTab: React.FC<{
                     {(stmtPrev.warnings ?? []).length > 0 && (
                       <div className="p-3 rounded-box border border-warning/60 bg-warning-soft text-sm space-y-1">
                         {(stmtPrev.warnings ?? []).map((w, i) => (
-                          <p key={i}>{w}</p>
+                          <p key={i}>{privacy ? maskInrText(w) : w}</p>
                         ))}
                       </div>
                     )}

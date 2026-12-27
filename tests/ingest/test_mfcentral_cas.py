@@ -1415,3 +1415,41 @@ def test_ones_on_a_line_of_low_characters_are_not_split() -> None:
         ("2024-01-11", "*** SIP Rejected - Insufficient Balance ***", None, None),
         ("2024-02-12", "Purchase", "20000.00", "400.000"),
     ]
+
+
+def test_notices_about_skipped_payouts_write_amounts_with_the_rupee_sign() -> None:
+    # Privacy mode hides amounts by their rupee sign.
+    stmt = cas_pdf._parse_mf_cas(
+        {
+            "cas_type": "DETAILED",
+            "folios": [
+                {
+                    "folio": "10293847/01",
+                    "amc": "PPFAS Mutual Fund",
+                    "schemes": [
+                        {
+                            "scheme": "Parag Parikh Flexi Cap Fund - Direct Plan - Growth",
+                            "isin": "INF879O01027",
+                            "open": "100.000",
+                            "close": "100.000",
+                            "transactions": [
+                                {"date": "2024-03-10", "type": "DIVIDEND_PAYOUT", "amount": "-1234.50"},
+                                {
+                                    "date": "2024-03-11",
+                                    "type": "REVERSAL",
+                                    "description": "Reversal",
+                                    "amount": "-5000.00",
+                                },
+                            ],
+                        }
+                    ],
+                }
+            ],
+        },
+        source_kind="cas_mfcentral",
+        parser_version="test",
+    )
+
+    notices = " ".join(stmt.warnings)
+    assert "dividend payout (−₹1,234.50)" in notices
+    assert "cash-only reversal (−₹5,000.00)" in notices

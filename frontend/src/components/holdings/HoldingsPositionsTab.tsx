@@ -13,6 +13,7 @@ import { unmatchedBadgeLabel, unmatchedSectionTitle, unmatchedUnitVerb } from ".
 import { accountNameWithOwner } from "../../lib/pan";
 import { Badge, Button, Card, SegmentedControl, Select } from "../ui";
 import { eventTypeLabel, instrumentKindLabel } from "../../lib/labels";
+import { maskInrText } from "../../lib/privacy";
 
 type HoldingDto = components["schemas"]["HoldingDto"];
 type UnmatchedSaleDto = components["schemas"]["UnmatchedSaleDto"];
@@ -208,7 +209,11 @@ export const HoldingsPositionsTab: React.FC<{
               {Number(h.bonus_stripping_adjustment ?? "0") > 0 && (
                 <span
                   className="text-2xs text-ink-muted"
-                  title={h.bonus_stripping_note ?? "Bonus-stripping adjustment added to tax cost"}
+                  title={
+                    (privacy && h.bonus_stripping_note
+                      ? maskInrText(h.bonus_stripping_note)
+                      : h.bonus_stripping_note) ?? "Bonus-stripping adjustment added to tax cost"
+                  }
                 >
                   +<Money value={h.bonus_stripping_adjustment} privacy={privacy} decimals={2} /> tax
                   adjustment

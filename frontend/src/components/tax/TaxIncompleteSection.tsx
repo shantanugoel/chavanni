@@ -9,7 +9,7 @@ import { EmployerValueForm } from "./ForeignTax";
 import { RuleDetails } from "./RuleDetails";
 import type { EventEditPayload } from "../../lib/eventEdit";
 import { formatUnits } from "../../lib/units";
-import { plainTaxNote } from "../../lib/tax";
+import { maskQualityText } from "../../lib/quality";
 
 type IncompleteGainRowDto = components["schemas"]["IncompleteGainRowDto"];
 
@@ -161,7 +161,7 @@ export const TaxIncompleteSection: React.FC<{
                     )}
                   </div>
                   {r.quality_note && (
-                    <LongText className="text-sm leading-snug text-ink" text={plainTaxNote(r.quality_note)} />
+                    <LongText className="text-sm leading-snug text-ink" text={maskQualityText(r.quality_note, privacy)} />
                   )}
                   {r.figures_note && (
                     <p className="text-sm leading-snug text-ink-muted">{r.figures_note}</p>

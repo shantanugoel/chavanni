@@ -13,6 +13,7 @@ import { TaxSpeculativeSection } from "./TaxSpeculativeSection";
 import { TaxIncompleteSection } from "./TaxIncompleteSection";
 import type { EventEditPayload } from "../../lib/eventEdit";
 import { formatUnits } from "../../lib/units";
+import { maskInrText } from "../../lib/privacy";
 
 type GainsResponse = components["schemas"]["GainsResponse"];
 type RealizedGainRowDto = components["schemas"]["RealizedGainRowDto"];
@@ -284,7 +285,7 @@ export const TaxRealizedTab: React.FC<{
                 {r.foreign && <ForeignGainDetails foreign={r.foreign} privacy={privacy} />}
                 {r.foreign?.warning && (
                   <Callout tone="warning" className="mb-3">
-                    {r.foreign.warning}
+                    {privacy ? maskInrText(r.foreign.warning) : r.foreign.warning}
                   </Callout>
                 )}
                 {r.foreign?.lot_event && (

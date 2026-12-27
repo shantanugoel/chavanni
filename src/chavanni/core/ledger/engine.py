@@ -156,6 +156,7 @@ from chavanni.core.ledger.settlement import (
     produced_lot_key,
     safe_row_index,
 )
+from chavanni.core.number_format import format_inr
 from chavanni.core.number_format import plain_decimal as _plain_decimal_text
 from chavanni.core.rounding import to_paisa
 from chavanni.core.rsu import (
@@ -308,9 +309,9 @@ def _cash_local_order_key(ledger: Ledger, ev: LedgerEvent) -> tuple[object, ...]
 def _provident_same_day_note(day: date, rows: Sequence[LedgerEvent]) -> str:
     ordered = sorted(rows, key=lambda e: e.id)
     winner = ordered[-1]
-    losers = ", ".join(_plain_decimal_text(e.amount) for e in ordered[:-1])
+    losers = ", ".join(format_inr(e.amount, 2) for e in ordered[:-1])
     return (
-        f"Stated balances on {day.isoformat()}: {_plain_decimal_text(winner.amount)} "
+        f"Stated balances on {day.isoformat()}: {format_inr(winner.amount, 2)} "
         f"(last entered or imported) counts; {losers} "
         f"{'is' if len(ordered) == 2 else 'are'} ignored."
     )

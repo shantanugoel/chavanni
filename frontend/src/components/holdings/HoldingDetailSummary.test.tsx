@@ -67,6 +67,39 @@ describe("HoldingDetailSummary", () => {
     expect(screen.queryByTestId("foreign-gain-split")).toBeNull();
   });
 
+  it("masks amounts in the holding's notes when privacy mode is on", () => {
+    const base = detail(
+      "Stated balances on 2025-03-31: ₹5,25,000.00 (last entered or imported) counts; ₹4,00,000.00 is ignored."
+    );
+    const { container } = render(
+      <HoldingDetailSummary
+        detail={{
+          ...base,
+          holding: {
+            ...base.holding,
+            bonus_stripping_adjustment: "10000",
+            bonus_stripping_note: "Not verified: cost includes ₹10,000.00 added by the rule.",
+          },
+        }}
+        privacy
+        isSoldOut={false}
+        unmatchedSales={[]}
+        fmvMissingDetail={false}
+        taxClassRef={{ current: null }}
+        fmvRef={{ current: null }}
+        fmvEditSignal={0}
+        onSgbDetailsChanged={vi.fn(async () => {})}
+        onTaxClassChanged={vi.fn(async () => {})}
+        onFmvChanged={vi.fn(async () => {})}
+        onQuickAddTransaction={vi.fn()}
+      />
+    );
+    const text = container.textContent ?? "";
+    expect(text).toContain("₹•••• (last entered or imported) counts; ₹•••• is ignored.");
+    expect(text).toContain("cost includes ₹•••• added by the rule.");
+    expect(text).not.toMatch(/5,25,000|4,00,000|10,000/);
+  });
+
   it("shows dollar figures, FX/price dates, gain split, and masks them in privacy mode", () => {
     const usdDetail = {
       ...detail(null),

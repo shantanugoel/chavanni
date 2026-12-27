@@ -173,6 +173,40 @@ describe("InboxReviewTab", () => {
     expect((screen.getByLabelText(/Split 5:1/) as HTMLInputElement).checked).toBe(true);
   });
 
+  it("masks amounts in a queued file's warnings when privacy mode is on", async () => {
+    const item = {
+      id: 7,
+      kind: "statement",
+      state: "pending",
+      producer: "mcp_token:2",
+      producer_label: "Submitter",
+      title: "Cash file",
+      summary: "1 event",
+      source_count: 1,
+      created_at: new Date(2026, 0, 10).toISOString(),
+      updated_at: new Date(2026, 0, 10).toISOString(),
+      sources: [],
+      filename: "cash.xlsx",
+    };
+    mockApiJson.mockImplementation(async (url: string) => {
+      if (url.startsWith("/api/review-items?state=all"))
+        return { items: [item], pending_count: 1, review_queue_version: "v1" };
+      if (url === "/api/review-items/7") return item;
+      return {
+        kind: "statement",
+        statement_preview: {
+          unconfirmed_accounts: [],
+          diff_events: [],
+          warnings: ["Skipped a wire totaling $1,234.56."],
+        },
+      };
+    });
+
+    render(<InboxReviewTab pans={PANS} privacy={true} />);
+    expect(await screen.findByText("Skipped a wire totaling $••••.")).toBeTruthy();
+    expect(screen.queryByText(/1,234\.56/)).toBeNull();
+  });
+
   it("shows Transcribed by an agent badge and out-of-scope PAN warning on statement items", async () => {
     const item = {
       id: 7,

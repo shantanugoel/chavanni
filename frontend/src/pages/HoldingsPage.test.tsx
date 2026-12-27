@@ -28,11 +28,13 @@ const page = (
     events = [],
     accounts = [],
     bucket = "all",
+    privacy = false,
   }: {
     lots?: components["schemas"]["LotDto"][];
     events?: components["schemas"]["RecentEventDto"][];
     accounts?: components["schemas"]["AccountDto"][];
     bucket?: string;
+    privacy?: boolean;
   } = {}
 ) => {
   const done = vi.fn().mockResolvedValue(undefined);
@@ -44,7 +46,7 @@ const page = (
       unmatchedSales={[]}
       accounts={accounts}
       bucket={bucket}
-      privacy={false}
+      privacy={privacy}
       onSelectInstrument={vi.fn()}
       onOpenManualPanel={vi.fn()}
       onOpenInbox={vi.fn()}
@@ -56,6 +58,17 @@ const page = (
 };
 
 describe("HoldingsPage positions", () => {
+  it("masks the amount in the bonus-stripping tooltip when privacy mode is on", () => {
+    const adjusted = {
+      ...holding(1, "Example Bonus Ltd", "0"),
+      bonus_stripping_adjustment: "10000.00",
+      bonus_stripping_note: "Not verified: cost includes ₹10,000.00 added by the rule.",
+    };
+    page([adjusted], { privacy: true });
+    expect(screen.getAllByTitle("Not verified: cost includes ₹•••• added by the rule.")).not.toHaveLength(0);
+    expect(screen.queryByTitle(/10,000/)).toBeNull();
+  });
+
   it("shows the NPS panel only under the All and NPS asset filters", () => {
     const { unmount } = page([]);
     expect(screen.getByRole("region", { name: "NPS holdings" })).toBeTruthy();

@@ -1,10 +1,9 @@
 import { ChevronDown, ChevronRight } from "../ui/icons";
 import React from "react";
 import type { components } from "../../api/schema";
-import { qualityExplanation } from "../../lib/quality";
+import { maskQualityText, qualityExplanation } from "../../lib/quality";
 import { costSourceLabel, evidenceLabel, lowerOrUpper } from "../../lib/tax";
 import { Badge } from "../ui";
-import { plainTaxNote } from "../../lib/tax";
 
 type TaxRuleDto = components["schemas"]["TaxRuleDto"];
 type QualityDto = components["schemas"]["QualityDto"];
@@ -105,7 +104,7 @@ export const RuleDetails: React.FC<{
       )}
       {ruleNote && (
         <p className="text-ink">
-          <strong>Reading:</strong> {plainTaxNote(ruleNote)}
+          <strong>Reading:</strong> {maskQualityText(ruleNote, privacy)}
         </p>
       )}
       {quality && quality.state !== "exact" && (

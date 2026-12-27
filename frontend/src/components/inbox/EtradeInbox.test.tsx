@@ -241,4 +241,24 @@ describe("E*TRADE Stock Plan Inbox UX (#333)", () => {
     expect(acmeBtn).toBeTruthy();
     fireEvent.click(acmeBtn);
   });
+
+  it("masks amounts in the notices shown after a commit when privacy mode is on", () => {
+    const { result } = renderHook(() =>
+      useInboxImport({ pans: [], onPreview: vi.fn(), onRereadImport: vi.fn(), onCommit: vi.fn() })
+    );
+    render(
+      <InboxUploadTab
+        s={{
+          ...result.current,
+          commitResult: "Committed 1 file.",
+          commitWarnings: ["Skipped orphan tax withholding for ORPHAN INC ($37.42)."],
+        }}
+        pans={[]}
+        accounts={[]}
+        privacy
+      />
+    );
+    expect(screen.getByText("Skipped orphan tax withholding for ORPHAN INC ($••••).")).toBeTruthy();
+    expect(screen.queryByText(/37\.42/)).toBeNull();
+  });
 });

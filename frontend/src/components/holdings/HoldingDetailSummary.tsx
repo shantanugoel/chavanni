@@ -13,6 +13,7 @@ import { SgbDetailsPanel } from "./SgbDetailsPanel";
 import { TaxClassPanel } from "./TaxClassPanel";
 import { Button, Callout, Field, Input } from "../ui";
 import { eventTypeLabel, PRICE_SOURCE_LABELS } from "../../lib/labels";
+import { maskInrText } from "../../lib/privacy";
 const IndianListingControl: React.FC<{
   instrumentId: number;
   isin: string | null;
@@ -622,7 +623,9 @@ export const HoldingDetailSummary: React.FC<{
 
           {detail.holding.quality_note && (
             <div role="note">
-              <Callout tone="info">{detail.holding.quality_note}</Callout>
+              <Callout tone="info">
+                {privacy ? maskInrText(detail.holding.quality_note) : detail.holding.quality_note}
+              </Callout>
             </div>
           )}
 
@@ -667,7 +670,9 @@ export const HoldingDetailSummary: React.FC<{
                 </p>
                 {detail.holding.bonus_stripping_note && (
                   <p className="mt-1 text-sm leading-snug">
-                    {detail.holding.bonus_stripping_note}
+                    {privacy
+                      ? maskInrText(detail.holding.bonus_stripping_note)
+                      : detail.holding.bonus_stripping_note}
                   </p>
                 )}
               </Callout>

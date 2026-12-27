@@ -93,6 +93,27 @@ describe("InboxPreviewItem privacy", () => {
     expect(text).not.toContain("39.78");
   });
 
+  it("masks every amount in the parser notices when privacy mode is on", () => {
+    const item = batchItem("New transaction");
+    item.preview!.warnings = [
+      "Skipped orphan tax withholding for ORPHAN INC ($37.42).",
+      "Statement total is ₹1,25,430.50.",
+    ];
+    const { container } = render(
+      <InboxPreviewItem
+        item={{ ...item }}
+        privacy
+        setAnswers={noop}
+        setDiffFilter={setDiffFilter}
+        diffFilter={{}}
+      />
+    );
+    const text = container.textContent ?? "";
+    expect(text).toContain("for ORPHAN INC ($••••).");
+    expect(text).toContain("Statement total is ₹••••.");
+    expect(text).not.toMatch(/37\.42|1,25,430/);
+  });
+
   it("shows the full conflict reason when privacy mode is off", () => {
     const { container } = render(
       <InboxPreviewItem

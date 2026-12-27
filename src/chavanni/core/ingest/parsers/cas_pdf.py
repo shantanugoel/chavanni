@@ -1157,7 +1157,7 @@ def _parse_mf_cas(
                     if mapped == "DIVIDEND":
                         if signed_amt < Decimal("0"):
                             warnings.append(
-                                f"Skipped negative dividend payout ({signed_amt}) on {t_date.isoformat()} in folio {folio_no}."
+                                f"Skipped negative dividend payout ({format_inr(signed_amt, 2)}) on {t_date.isoformat()} in folio {folio_no}."
                             )
                             continue
                         if amt == Decimal("0") and units == Decimal("0"):
@@ -1165,7 +1165,7 @@ def _parse_mf_cas(
                     elif units == Decimal("0"):
                         if amt > Decimal("0") and raw_type_str == "REVERSAL":
                             warnings.append(
-                                f"Skipped zero-unit cash-only reversal ({signed_amt}) on {t_date.isoformat()} in folio {folio_no}."
+                                f"Skipped zero-unit cash-only reversal ({format_inr(signed_amt, 2)}) on {t_date.isoformat()} in folio {folio_no}."
                             )
                         continue
 
