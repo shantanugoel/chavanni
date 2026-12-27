@@ -979,6 +979,8 @@ def test_cash_days_with_a_reversal_are_left_out_whole() -> None:
             ("09/01/2025", paid, 50),
             ("09/01/2025", tax, -5),
             ("09/02/2025", "SOMETHING ELSE", 1),
+            # No company name that can be matched.
+            ("09/03/2025", "株式会社 NRA WITHHOLDING", 25),
         ]
     )
     stmt = parse(detect(cash, "Cash.xlsx", None), cash, "Cash.xlsx")
@@ -991,10 +993,10 @@ def test_cash_days_with_a_reversal_are_left_out_whole() -> None:
     ]
     assert stmt.warnings == [
         f"Skipped ACME CORP on {day}: the file takes back a dividend or returns tax for that "
-        "day, so nothing from that day is added. Enter the net dividend by hand, and check any "
-        "already saved for that day."
+        "day, so nothing from that day is added, and re-reading this file removes a dividend it "
+        "added before. Enter the net dividend by hand, and check any already saved for that day."
         for day in ("2025-06-01", "2025-07-01", "2025-08-01", "2025-08-05")
-    ] + ["Skipped 1 unrecognized row(s) in E*TRADE Cash Transactions."]
+    ] + ["Skipped 2 unrecognized row(s) in E*TRADE Cash Transactions."]
 
 
 def test_vest_skipped_for_a_saved_cover_sale_adds_no_units(tmp_path: Path) -> None:

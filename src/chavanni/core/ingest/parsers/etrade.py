@@ -1459,6 +1459,7 @@ def _parse_cash_transactions(
             company = _clean_text(m_pair.group("company"))
             ckey = _normalize_company_key(company)
             if not ckey:
+                unrecognized_count += 1
                 continue
             pkey = (t_date, ckey)
             if pkey not in seen_pairs:
@@ -1496,8 +1497,9 @@ def _parse_cash_transactions(
         if pkey in reversed_pairs:
             warnings.append(
                 f"Skipped {reversed_pairs[pkey]} on {t_date.isoformat()}: the file takes back a "
-                "dividend or returns tax for that day, so nothing from that day is added. Enter "
-                "the net dividend by hand, and check any already saved for that day."
+                "dividend or returns tax for that day, so nothing from that day is added, and "
+                "re-reading this file removes a dividend it added before. Enter the net dividend "
+                "by hand, and check any already saved for that day."
             )
             continue
         cred_list = credits.get(pkey, [])
