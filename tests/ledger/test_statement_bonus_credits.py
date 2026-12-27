@@ -1233,6 +1233,17 @@ def test_units_a_statement_adds_for_the_split_are_not_money_put_in(
     assert {p.portfolio_value for p in series.points} == {D("2000")}
 
 
+def test_only_units_beyond_the_split_are_money_put_in(world: World) -> None:
+    inst = _split_holding(world)
+    world.price(inst, "100", "2025-06-16")
+    # 20 after the split, and 5 more that no imported file has.
+    _balance(world, world.acc_a, inst, "2025-09-30", "25")
+    ledger = load_ledger(world.conn, as_of=_AS_OF)
+    series = twr_and_series(ledger, start=date(2025, 1, 8), end=_AS_OF)
+    assert series.twr_pct == 0
+    assert series.points[-1].portfolio_value == 2500
+
+
 def test_a_credit_that_does_not_match_the_ratio_explains_nothing(world: World) -> None:
     inst = _split_holding(world)
     _bonus_credit(world, world.acc_a, inst, "2025-06-18", "1", narration="Corporate Action")

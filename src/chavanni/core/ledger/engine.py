@@ -9951,9 +9951,10 @@ def _split_holders(ledger: Ledger) -> dict[int, dict[date, dict[int, _SplitHolde
     for inst_id, split, rows in counts:
         holders = out[inst_id][split.day]
         _count_by_own_trades(ledger, inst_id, split, holders)
-        units_added |= _count_by_statements(
+        for event_id, units in _count_by_statements(
             ledger, inst_id, split, holders, rows, held_by_share[inst_id], checkpoints
-        )
+        ).items():
+            units_added[event_id] = units_added.get(event_id, ZERO) + units
     for inst_id in {count[0] for count in counts}:
         # A split that no account's units touch changes nothing.
         out[inst_id] = {day: holders for day, holders in out[inst_id].items() if holders}
@@ -10095,7 +10096,7 @@ def _count_by_statements(
             for account_id in accounts:
                 if account_id in holders:
                     holders[account_id] = replace(holders[account_id], counted_from=day)
-            left = after - before if credited else ZERO
+            left = min(after - before, added)
             for ev in arrived:
                 share = min(left, ev.quantity)
                 if share > ZERO:
@@ -10108,7 +10109,7 @@ def _count_by_statements(
 def units_added_by_split(ledger: Ledger, ev: LedgerEvent) -> Decimal:
     """Units a statement row adds only because it counts an unrecorded split: nothing came in."""
     _split_holders(ledger)
-    return ledger.memo["split_holders"][2].get(ev.id, ZERO)
+    return min(ledger.memo["split_holders"][2].get(ev.id, ZERO), abs(ev.quantity))
 
 
 def unrecorded_splits(ledger: Ledger, instrument_id: int) -> tuple[date, ...]:
