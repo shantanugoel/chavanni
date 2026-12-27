@@ -21,6 +21,7 @@ from chavanni.core.clock import today_ist
 from chavanni.core.config import Config
 from chavanni.core.db.connect import connect_rw
 from chavanni.core.feeds.corporate_actions_nse import (
+    NO_DATA_DAYS_KEY,
     ShareIsins,
     load_feed_date_set,
     read_share_isins,
@@ -298,6 +299,10 @@ def find_missed_isin_changes(
                         errors = result.summary["errors"]
                         if _listed_after_split(conn, change, day):
                             break
+                        if day.isoformat() in load_feed_date_set(conn, NO_DATA_DAYS_KEY) and (
+                            sessions.isin(change.symbol, day) is not None
+                        ):
+                            break  # The share traded, so this isn't a holiday: NSE has no such file.
                         day -= timedelta(days=1)
                 # NSE may not have published the newest files yet.
                 settled = change.first_new_trade < today_ist() - timedelta(days=_MAX_GAP_DAYS)

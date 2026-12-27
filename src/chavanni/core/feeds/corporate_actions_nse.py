@@ -39,7 +39,7 @@ MAX_BACKFILL_SPAN_DAYS = 366
 
 NO_DATA_DAYS_KEY = "feed_state_nse_ca_no_data_days"
 # A new name when a change here reads a file better than before, so files already read are read again.
-COVERED_DAYS_KEY = "feed_state_nse_ca_covered_days_3"
+COVERED_DAYS_KEY = "feed_state_nse_ca_covered_days_4"
 # The longest run of market holidays and weekends to step over to find the session before a day.
 _MAX_DAYS_BETWEEN_SESSIONS = 7
 

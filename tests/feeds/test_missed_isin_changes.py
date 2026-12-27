@@ -16,7 +16,9 @@ import pytest
 from chavanni.core.config import Config
 from chavanni.core.db.connect import connect_rw, write_tx
 from chavanni.core.db.migrate import migrate
-from chavanni.core.feeds import immediate, missed_isin_changes
+from chavanni.core.extensions.corporate_action_proposer import run_corporate_action_proposer
+from chavanni.core.feeds import corporate_actions_nse, immediate, missed_isin_changes
+from chavanni.core.feeds.corporate_actions_nse import sync_nse_corporate_actions
 from chavanni.core.feeds.missed_isin_changes import (
     find_missed_isin_changes,
     possible_missed_changes,
@@ -48,6 +50,7 @@ class Nse:
         self.no_file: set[date] = set()
         self.failing: set[date] = set()
         self.failing_actions: set[date] = set()
+        self.no_actions_file: set[date] = set()
         self.second_series: dict[date, str] = {}
         self.announces = True
         # Until January 2023 the price split a day or more before the ISIN changed.
@@ -62,6 +65,8 @@ class Nse:
         if m := re.search(r"/PR(\d\d)(\d\d)(\d\d)\.zip", url):
             day = date(2000 + int(m[3]), int(m[2]), int(m[1]))
             self.requests.append(("actions", day))
+            if day in self.no_actions_file:
+                return httpx.Response(404)
             if day in self.failing_actions:
                 return httpx.Response(503)
             rows = [
@@ -290,6 +295,27 @@ def test_a_failed_announcement_does_not_leave_half_a_proposal(case) -> None:
     case.nse.failing_actions.clear()
     case.look()
     assert case.proposed() == BOTH
+
+
+def test_a_missing_announcement_file_does_not_leave_half_a_proposal(case) -> None:
+    case.split_trades()
+    case.nse.no_actions_file = {SPLIT_DAY}
+    case.look()
+    assert case.proposed() == []
+    assert case.look() == []
+
+
+def test_the_daily_sync_completes_a_split_once_the_record_date_comes(case, monkeypatch) -> None:
+    case.nse.shares["ADANIPOWER"][1] = (date(2022, 7, 29), NEW)
+    case.nse.ex_days_before = 1
+    case.trade("BUY", OLD, "2021-06-10", 10, 500)
+    for day, proposed in ((28, [["SPLIT"]]), (29, BOTH)):
+        today = date(2022, 7, day)
+        monkeypatch.setattr(corporate_actions_nse, "today_ist", lambda today=today: today)
+        with httpx.Client(transport=httpx.MockTransport(case.nse.handle)) as http:
+            sync_nse_corporate_actions(case.conn, http, as_of=today)
+        run_corporate_action_proposer(case.conn)
+        assert case.proposed() == proposed
 
 
 def test_two_isins_on_the_day_of_the_split_propose_nothing(case) -> None:
