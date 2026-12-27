@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "chavanni"
-version = "0.6.0"
+version = "0.7.0"
 description = "Local-first Indian stocks and mutual funds portfolio and tax workbench"
 readme = "README.md"
 license = "MIT"

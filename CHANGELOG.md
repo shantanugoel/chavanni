@@ -2,7 +2,7 @@
 
 Notable, user-readable changes for each Chavanni release, newest first. Each version's section is also used as the GitHub Release notes.
 
-## [Unreleased]
+## [0.7.0] - 2026-12-27
 
 ### Added
 - **Indian tax on foreign shares:** once you say on **Tax** that a person was resident and ordinarily resident for the year, foreign company share sales, RSU and ESPP sales, and foreign dividends count in their gains, income and tax pack, using SBI month-end rates, with the other common method shown beside each sale and foreign tax shown in rupees. Everything foreign is marked "Not verified"; foreign ETFs and funds and sales before 23 July 2024 stay "work this out by hand".
