@@ -65,7 +65,7 @@ On E\*TRADE's site, open **At Work → My Account** and download these Excel fil
 Upload them together, in any order. The files name no account, so each new upload asks whose they are.
 
 - **Shares for tax:** a vest adds the shares you received. If Benefit History shows tax paid but not the shares kept back for it, the preview says so: import the Gains & Losses file, or enter those sales by hand.
-- **Sales:** Benefit History lists them without what you got, so import Gains & Losses for every year you sold. Until then, **Quality** says what's missing, and [later sales of that share are left out of gains](tax-rules.md#foreign-shares-and-dividends).
+- **Sales:** Benefit History lists your sales but not what you got for them, so import Gains & Losses for every year you sold. Until then, **Quality** says what's missing, and [later sales of that share are left out of gains](tax-rules.md#foreign-shares-and-dividends).
 - **Dividends:** the cash file names the company, not the ticker, so the app may ask which holding it is. For a reinvested dividend, enter the shares it bought by hand. Wires and other cash movements are skipped.
 - **Not supported:** stock options. `ByBenefitType.xlsx`, statement PDFs and trade confirmations can't be imported, and the app says what to download instead.
 
