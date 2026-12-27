@@ -683,6 +683,7 @@ def test_government_bonds_saved_as_gold_bonds_are_corrected_on_upgrade(tmp_path:
     before = realized_gains(load_ledger(conn, as_of=date(2026, 12, 20)), "2026-27", PAN)
     assert ([r.gain for r in before.rows], before.incomplete_rows) == ([D("1000")], [])
     old_archive = export_ledger_archive(conn)
+    conn.execute("DROP TABLE fund_expense_ratios")  # added after version 13
     conn.execute("PRAGMA user_version = 13")
     conn.close()
 

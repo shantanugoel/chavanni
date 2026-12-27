@@ -617,14 +617,66 @@ def add_goal_projection(conn: sqlite3.Connection, config: Config) -> None:
             toggle_plugin(conn, config, "goal_projection", enabled=False)
 
 
+# Made-up yearly ratios (Regular, Direct) in percent for the sample funds, by ISIN.
+_SAMPLE_EXPENSE_RATIOS = {
+    "INF879O01027": ("1.33", "0.63"),
+    "INF179K01XQ0": ("1.44", "0.76"),
+    "INF789F01XA0": ("0.30", "0.18"),
+    "INF109K01Z48": ("1.62", "0.98"),
+    "INF769K01BI1": ("1.54", "0.56"),
+    "INF174K01369": ("1.78", "0.71"),
+    "INF846K01K35": ("1.62", "0.55"),
+    "INF179KB1HK0": ("0.29", "0.20"),
+    # The made-up funds of the other examples.
+    "INF000S01021": ("1.65", "0.60"),
+    "INF000S01039": ("1.90", "0.85"),
+    "INF000S01047": ("1.70", "0.65"),
+}
+
+
+# Made-up exit-load terms, long enough to be shortened, for the fund that tax harvesting lists.
+_SAMPLE_EXIT_LOADS = {
+    "INF846K01K35": (
+        "For each purchase of units, whether by lump sum, SIP or switch:\n"
+        "- Redeemed or switched out within 12 months of allotment: up to 10% of the units can be "
+        "taken out without any exit load.\n"
+        "- Any units above that, within 12 months of allotment: 1.00% of the applicable NAV.\n"
+        "- Redeemed or switched out after 12 months of allotment: Nil.\n"
+        "Units are redeemed in the order they were allotted (first in, first out)."
+    ),
+}
+
+
+def add_expense_ratios(conn: sqlite3.Connection, _config: Config) -> None:
+    """Published expense ratios and exit-load terms for the sample funds, as sample data never
+    downloads them."""
+    now, dated = _now(), (today_ist() - timedelta(days=3)).isoformat()
+    document_date = (today_ist() - timedelta(days=30)).isoformat()
+    with write_tx(conn):
+        conn.executemany(
+            "INSERT INTO fund_expense_ratios "
+            "(scheme_code, isin, ter_regular, ter_direct, ter_date, is_active, exit_load, "
+            "exit_load_withheld, document_date, fetched_at) "
+            "VALUES (?, ?, ?, ?, ?, 1, ?, 0, ?, ?)",
+            [
+                (
+                    f"sample-{isin}", isin, regular, direct, dated,
+                    _SAMPLE_EXIT_LOADS.get(isin), document_date, now,
+                )
+                for isin, (regular, direct) in _SAMPLE_EXPENSE_RATIOS.items()
+            ],
+        )
+
+
 def add_job_runs(conn: sqlite3.Connection, _config: Config) -> None:
-    """The runs that would have brought the index and the funds' holdings already in the sample."""
+    """The runs that would have brought the public data already in the sample."""
     now, day = _now(), today_ist().isoformat()
     funds = conn.execute("SELECT COUNT(DISTINCT scheme_id) FROM mf_portfolio_holdings").fetchone()[0]
     with write_tx(conn):
         for job, summary in (
             ("sync-benchmark", {"data_date": day}),
             ("sync-mf-portfolios", {"schemes_updated": funds, "data_date": day}),
+            ("sync-fund-costs", {"schemes_saved": len(_SAMPLE_EXPENSE_RATIOS), "data_date": day}),
         ):
             conn.execute(
                 "INSERT INTO job_runs (job_name, status, started_at, finished_at, summary) "

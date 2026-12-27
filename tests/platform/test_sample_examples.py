@@ -10,8 +10,10 @@ import pytest
 
 from chavanni.core import clock, seed_demo
 from chavanni.core.analytics.income import compute_income
+from chavanni.core.analytics.lookthrough import compute_look_through
 from chavanni.core.analytics.overview import compute_overview
 from chavanni.core.analytics.returns import family_gift_match
+from chavanni.core.clock import indian_fy
 from chavanni.core.data_mode import ensure_sample_database
 from chavanni.core.db.connect import connect_rw
 from chavanni.core.extensions import plugins
@@ -31,7 +33,7 @@ from chavanni.core.review_queue import (
 )
 from chavanni.core.sample_examples import AARAV, ALPHA_ISIN, FOODS_ISIN, HOTELS_ISIN, MEERA
 from chavanni.core.tax.foreign_assets import foreign_assets_worksheet, foreign_tax_worksheet
-from chavanni.core.tax.gains import realized_gains
+from chavanni.core.tax.gains import realized_gains, tax_harvesting
 from chavanni.core.us_market_days import is_us_trading_day
 from tests.support.app import fresh_config as _real
 
@@ -120,6 +122,28 @@ def test_nothing_in_the_sample_is_dated_ahead_or_left_without_a_value(sample) ->
     overview = compute_overview(ledger, conn, cfg, pan=None, bucket="all", period="all", today=day)
     assert overview.twr_pct and overview.xirr_pct and overview.benchmark_twr_pct
     assert [r.status for r in compute_reconcile(ledger) if r.status != "match"] == ["mismatch"]
+
+
+def test_the_sample_shows_what_its_regular_plan_costs_without_a_download(sample) -> None:
+    _cfg, conn, _day = sample
+    lt = compute_look_through(load_ledger(conn))
+    regular = [p for p in lt.plan_audit if p.plan_type == "regular"]
+    assert regular and all(p.estimated_annual_drag > 0 for p in regular)
+    assert all(p.regular_ter and p.direct_ter for p in lt.plan_audit)
+    assert lt.plan_audit_notes == []
+
+
+def test_the_sample_shows_exit_load_terms_in_tax_harvesting_without_a_download(sample) -> None:
+    _cfg, conn, day = sample
+    ledger = load_ledger(conn)
+    shown = [
+        c.exit_load
+        for pan in ledger.pans
+        for report in [tax_harvesting(ledger, indian_fy(day), pan)]
+        for c in (*report.gain_suggestions, *report.loss_suggestions)
+        if c.exit_load is not None
+    ]
+    assert any(t.status == "published" and t.text.count("\n") > 2 for t in shown)
 
 
 def test_the_sample_shows_each_kind_of_realized_gain(sample) -> None:

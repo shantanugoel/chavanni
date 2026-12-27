@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import csv
+import gzip
+import io
 import json
 import sqlite3
 from datetime import UTC, date, datetime, time, timedelta
@@ -20,6 +23,7 @@ from chavanni.core.clock import IST, today_ist
 from chavanni.core.config import Config
 from chavanni.core.db.connect import connect_rw, write_tx
 from chavanni.core.db.migrate import migrate
+from chavanni.core.feeds import fund_costs
 from chavanni.core.feeds.equity_metadata import parse_nse_index_csv, sync_equity_metadata
 from chavanni.core.feeds.historical_equity import sync_historical_equity_prices
 from chavanni.core.feeds.historical_mf import MAX_DECOMPRESSED_BYTES as HISTORICAL_MF_MAX_BYTES
@@ -843,3 +847,209 @@ def test_sync_all_triggers_equity_metadata_for_mf_only_portfolio(tmp_path: Path)
         assert mock_eq_meta.call_count == 1
     conn.close()
 
+
+
+_COST_COLUMNS = (
+    "scheme_code", "isin", "isin2", "scheme_name", "is_active", "ssd_exit_load", "ssd_doc_date",
+    "ssd_withheld_fields", "ter_date", "ter_regular", "ter_direct", "source",
+)
+
+
+def _cost_row(code: str, **values: str) -> dict[str, str]:
+    row = dict.fromkeys(_COST_COLUMNS, "")
+    row.update(scheme_code=code, scheme_name=f"Made-up Fund {code}", source="MF", is_active="true")
+    row.update(ter_date="2026-12-10", ter_regular="1.2", ter_direct="0.6")
+    row.update(values)
+    return row
+
+
+def _cost_file(
+    rows: list[dict[str, str]],
+    *,
+    filler: int = fund_costs.MIN_SCHEMES,
+    columns: tuple[str, ...] = _COST_COLUMNS,
+) -> bytes:
+    """A whole feed file: the given rows plus enough others to pass the minimum."""
+    text = io.StringIO()
+    writer = csv.DictWriter(text, fieldnames=columns, extrasaction="ignore")
+    writer.writeheader()
+    writer.writerows(rows)
+    writer.writerows(_cost_row(str(9_000_000 + i)) for i in range(filler))
+    return gzip.compress(text.getvalue().encode("utf-8"))
+
+
+def _cost_http(body: bytes, seen: list[httpx.Request] | None = None) -> httpx.Client:
+    def handle(request: httpx.Request) -> httpx.Response:
+        if seen is not None:
+            seen.append(request)
+        return httpx.Response(200, content=body)
+
+    return httpx.Client(transport=httpx.MockTransport(handle))
+
+
+def _cost_db(tmp_path: Path) -> sqlite3.Connection:
+    cfg = Config.load(data_dir=tmp_path / "data", config_dir=tmp_path / "cfg")
+    cfg.ensure_dirs()
+    migrate(cfg.db_path)
+    return connect_rw(cfg.db_path)
+
+
+def _saved_costs(conn: sqlite3.Connection) -> list[tuple[object, ...]]:
+    return [tuple(r) for r in conn.execute("SELECT * FROM fund_expense_ratios ORDER BY scheme_code")]
+
+
+def test_expense_ratio_sync_keeps_mutual_funds_and_never_guesses_a_bad_value(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(fund_costs, "today_ist", lambda: date(2026, 12, 15))
+    conn = _cost_db(tmp_path)
+    rows = [
+        _cost_row(
+            "100001",
+            isin="inf000a02011",
+            ter_regular="1.2345",
+            ter_direct="0.0500",
+            scheme_name='Made-up Fund, "Quoted"\nOver two lines',
+        ),
+        _cost_row("100002", isin2="INF000A02012", ter_regular="10", ter_direct="10.0001"),
+        _cost_row("100003", ter_regular="0", ter_direct="-0.5", ter_date="2026-12-16"),
+        _cost_row("100004", ter_regular="NaN", ter_direct="n/a", ter_date="soon"),
+        _cost_row("100005", source="SIF"),
+    ]
+    seen: list[httpx.Request] = []
+
+    res = fund_costs.sync_fund_costs(conn, http=_cost_http(_cost_file(rows), seen))
+
+    assert [str(r.url) for r in seen] == [fund_costs.FUND_COSTS_URL]
+    assert res == {
+        "schemes_saved": fund_costs.MIN_SCHEMES + 4,
+        "schemes_with_both_ratios": fund_costs.MIN_SCHEMES + 1,
+        "schemes_with_exit_load": 0,
+        "data_date": "2026-12-15",
+    }
+    saved = {r[0]: r[1:6] for r in _saved_costs(conn)}
+    assert saved["100001"] == ("INF000A02011", None, "1.2345", "0.0500", "2026-12-10")
+    assert saved["100002"] == (None, "INF000A02012", "10", None, "2026-12-10")
+    assert saved["100003"] == (None, None, None, None, None)
+    assert saved["100004"] == (None, None, None, None, None)
+    assert "100005" not in saved
+    conn.close()
+
+
+def _saved_terms(conn: sqlite3.Connection) -> dict[str, tuple[object, ...]]:
+    return {
+        r[0]: tuple(r[1:])
+        for r in conn.execute(
+            "SELECT scheme_code, is_active, exit_load, exit_load_withheld, document_date "
+            "FROM fund_expense_ratios"
+        )
+    }
+
+
+def test_exit_load_terms_are_kept_word_for_word_and_a_bad_cell_is_missing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(fund_costs, "today_ist", lambda: date(2026, 12, 15))
+    conn = _cost_db(tmp_path)
+    text = 'Within 12 months: 1%, "beyond" 10% of units.\r\n  After that: <b>Nil</b>'
+    rows = [
+        _cost_row("100001", ssd_exit_load=f"  {text}\n", ssd_doc_date="2026-09-01 13:54:38"),
+        _cost_row("100002", ssd_exit_load="Nil", ssd_doc_date="not a date", is_active="false"),
+        _cost_row(
+            "100003",
+            ssd_exit_load="left over",
+            ssd_doc_date="2026-12-16 00:00:00",
+            ssd_withheld_fields="shifted_at_source:expense_actual,exit_load,benchmark",
+            is_active="maybe",
+        ),
+        _cost_row("100004", ssd_withheld_fields="shifted_at_source:expense_actual"),
+    ]
+
+    res = fund_costs.sync_fund_costs(conn, http=_cost_http(_cost_file(rows)))
+
+    assert res["schemes_with_exit_load"] == 2
+    saved = _saved_terms(conn)
+    assert saved["100001"] == (1, text.replace("\r\n", "\n"), 0, "2026-09-01")
+    assert saved["100002"] == (0, "Nil", 0, None)
+    assert saved["100003"] == (0, None, 1, None)
+    assert saved["100004"] == (1, None, 0, None)
+    conn.close()
+
+
+@pytest.mark.parametrize("dropped", ["is_active", "ssd_exit_load", "ssd_doc_date"])
+def test_a_file_without_the_exit_load_columns_still_saves_ratios(
+    tmp_path: Path, dropped: str
+) -> None:
+    conn = _cost_db(tmp_path)
+    columns = tuple(c for c in _COST_COLUMNS if c != dropped)
+    row = _cost_row("100001", ssd_exit_load="Nil", ssd_doc_date="2026-09-01 00:00:00")
+
+    res = fund_costs.sync_fund_costs(conn, http=_cost_http(_cost_file([row], columns=columns)))
+
+    assert res["schemes_with_exit_load"] == 0
+    assert res["schemes_with_both_ratios"] == fund_costs.MIN_SCHEMES + 1
+    # Downloaded, with nothing filed: not the NULLs of a download from before terms were kept.
+    assert _saved_terms(conn)["100001"] == (None, None, 0, None)
+    conn.close()
+
+
+@pytest.mark.parametrize(
+    ("body", "why"),
+    [
+        (_cost_file([], columns=_COST_COLUMNS[:-2] + ("source",)), "has no ter_direct column"),
+        (_cost_file([_cost_row("9000000")]), "repeated scheme code"),
+        (_cost_file([_cost_row("")]), "missing or repeated scheme code"),
+        (gzip.compress(gzip.decompress(_cost_file([])) + b"\xff\xfe"), "not valid UTF-8"),
+        (_cost_file([])[:-200], "can't be unpacked"),
+        (b"<html>not the file</html>", "can't be unpacked"),
+        (_cost_file([], filler=fund_costs.MIN_SCHEMES - 1), "lists only 4999"),
+    ],
+)
+def test_expense_ratio_sync_refuses_a_damaged_file_and_keeps_saved_ratios(
+    tmp_path: Path, body: bytes, why: str
+) -> None:
+    conn = _cost_db(tmp_path)
+    fund_costs.sync_fund_costs(conn, http=_cost_http(_cost_file([_cost_row("100001")])))
+    before = _saved_costs(conn)
+
+    with pytest.raises(RuntimeError, match=why):
+        fund_costs.sync_fund_costs(conn, http=_cost_http(body))
+
+    assert _saved_costs(conn) == before
+    conn.close()
+
+
+def test_expense_ratio_sync_refuses_a_first_file_with_hardly_any_ratios(tmp_path: Path) -> None:
+    conn = _cost_db(tmp_path)
+    blank = [
+        _cost_row(str(i), ter_regular="", ter_direct="", ter_date="")
+        for i in range(fund_costs.MIN_SCHEMES)
+    ]
+    with pytest.raises(RuntimeError, match="dated ratios for only 1 schemes"):
+        fund_costs.sync_fund_costs(conn, http=_cost_http(_cost_file(blank, filler=1)))
+    assert _saved_costs(conn) == []
+    conn.close()
+
+
+def test_expense_ratio_sync_refuses_a_file_under_half_of_what_is_saved_or_too_large(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    conn = _cost_db(tmp_path)
+    fund_costs.sync_fund_costs(conn, http=_cost_http(_cost_file([], filler=12_000)))
+    before = _saved_costs(conn)
+
+    with pytest.raises(RuntimeError, match="lists only 5999"):
+        fund_costs.sync_fund_costs(conn, http=_cost_http(_cost_file([], filler=5999)))
+    for limit, why in (("_MAX_DOWNLOAD_BYTES", "is over"), ("_MAX_UNPACKED_BYTES", "unpacks to over")):
+        with monkeypatch.context() as patched:
+            patched.setattr(fund_costs, limit, 1024)
+            with pytest.raises(RuntimeError, match=why):
+                fund_costs.sync_fund_costs(conn, http=_cost_http(_cost_file([])))
+    blank = [_cost_row(str(100_000 + i), ter_regular="", ter_direct="", ter_date="") for i in range(12_000)]
+    with pytest.raises(RuntimeError, match="dated ratios for only 5000"):
+        fund_costs.sync_fund_costs(conn, http=_cost_http(_cost_file(blank)))
+    assert _saved_costs(conn) == before
+
+    fund_costs.sync_fund_costs(conn, http=_cost_http(_cost_file([], filler=6000)))
+    assert len(_saved_costs(conn)) == 6000
+    conn.close()

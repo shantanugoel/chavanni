@@ -15,7 +15,8 @@ Tables whose content can change a cached ledger result (all read by `load_ledger
 `pans`, `accounts`, `account_links`, `instruments`, `ledger_events`, `corporate_actions`,
 `prices`, `scheme_classification`, `nav_2018_01_31`, `statement_snapshots`, `import_files`,
 `import_file_coverage`, `skipped_conflicts`, `mf_portfolio_holdings`, `statement_account_lists`,
-`instrument_links`, and `import_commits` for the sales E*TRADE's Benefit History lists.
+`instrument_links`, `fund_expense_ratios`, and `import_commits` for the sales E*TRADE's Benefit
+History lists.
 """
 
 from __future__ import annotations
@@ -32,6 +33,8 @@ from typing import Any, TypeVar
 from chavanni.core.clock import today_ist
 from chavanni.core.db.connect import connect_rw
 from chavanni.core.ledger.engine import load_ledger, replay_lots
+from chavanni.core.ledger.exit_loads import TERMS_DOWNLOADED_SQL
+from chavanni.core.ledger.expense_ratios import LEDGER_FUND_ROWS_SQL
 from chavanni.core.ledger.models import (
     LEDGER_BASIS_BOOK,
     LEDGER_BASIS_NATIVE,
@@ -153,6 +156,8 @@ def _fingerprint_and_foreign(conn: sqlite3.Connection) -> tuple[bytes, bool]:
         'SELECT * FROM "statement_account_lists" ORDER BY rowid',
         (),
     )
+    _hash_query(h, conn, "fund_expense_ratios", LEDGER_FUND_ROWS_SQL, ())
+    _hash_query(h, conn, "fund_exit_loads_downloaded", TERMS_DOWNLOADED_SQL, ())
     _hash_query(
         h, conn, "app_settings",
         "SELECT key, value FROM app_settings WHERE key = 'per_holding_lookups_enabled'",

@@ -557,7 +557,9 @@ const HealthFacts: React.FC<{
                   )}
                 </div>
                 <div className="text-sm text-ink">
-                  <span className="text-ink-muted">Data date: </span>
+                  <span className="text-ink-muted">
+                    {feed.job_name === "sync-fund-costs" ? "Downloaded: " : "Data date: "}
+                  </span>
                   {feed.data_date ? formatDayMonth(feed.data_date) : "No data yet"}
                   {feed.age_days !== null && (
                     <span className="text-ink-muted">

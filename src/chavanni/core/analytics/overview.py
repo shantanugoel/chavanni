@@ -21,7 +21,7 @@ from chavanni.core.analytics.returns import (
     family_gift_match,
     gift_cashflow_outside,
     internal_return_event_ids,
-    merge_twr_fx_exclusions,
+    merge_twr_period_exclusions,
     own_moves_with_uncounted_money,
     portfolio_totals,
     returns_left_out,
@@ -57,6 +57,7 @@ from chavanni.core.ledger.quality import (
     RETURN_LEFT_OUT_LABELS,
     TWR_LEFT_OUT_REASONS,
     UNITS_MISMATCH,
+    UNRECORDED_US_SPLIT,
     figure_quality,
     holding_quality,
     mismatch_reasons,
@@ -475,6 +476,7 @@ def compute_overview(
         empty=is_empty_ov,
         old_price_ids=twr_res.old_price_ids,
         extra_fx_excluded_dates=twr_res.fx_missing_dates,
+        extra_split_excluded_ids=twr_res.split_excluded_ids,
     )
     provenance = provenance_dates(ledger, holdings_list, pan=pan or None)
 
@@ -598,6 +600,11 @@ def compute_overview(
         FD_SNAPSHOT_ONLY in codes or FD_BALANCE_ESTIMATED in codes
         for codes in ov_left_out.twr_reasons.values()
     )
+    xirr_split = {i for i, codes in portfolio_left.items() if UNRECORDED_US_SPLIT in codes}
+    all_periods_split = {
+        i for i, codes in ov_left_out.twr_reasons.items() if UNRECORDED_US_SPLIT in codes
+    }
+    twr_split = all_periods_split | twr_res.split_excluded_ids
     n_sales = max(
         0,
         totals.twr_excluded_count
@@ -605,7 +612,8 @@ def compute_overview(
         - n_provident
         - n_gift_ambiguous
         - n_fd_excluded
-        - n_fx_excluded,
+        - n_fx_excluded
+        - len(all_periods_split),
     )
     if n_sales > 0:
         lead += (
@@ -617,6 +625,16 @@ def compute_overview(
             f" XIRR and TWR also leave out {n_fx_excluded} instrument"
             f"{'s' if n_fx_excluded != 1 else ''} with a missing exchange rate."
         )
+    for who, split_ids in (
+        ("XIRR and TWR also leave", xirr_split & twr_split),
+        ("XIRR also leaves", xirr_split - twr_split),
+        ("TWR also leaves", twr_split - xirr_split),
+    ):
+        if split_ids:
+            lead += (
+                f" {who} out {len(split_ids)} instrument{'s' if len(split_ids) != 1 else ''} "
+                "with a split that isn't recorded."
+            )
     if n_provident > 0:
         lead += (
             f" XIRR and TWR also leave out {n_provident} provident fund holding"
@@ -934,7 +952,7 @@ def compute_overview(
         ledger, holdings_list
     )
 
-    combined_twr_excluded_count, combined_left_out_counts = merge_twr_fx_exclusions(
+    combined_twr_excluded_count, combined_left_out_counts = merge_twr_period_exclusions(
         ov_left_out,
         totals.left_out_counts,
         twr_res,

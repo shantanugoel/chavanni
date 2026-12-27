@@ -832,12 +832,12 @@ def _evaluate(
                         or not exact_matches[0].isin
                     )
                 ):
-                    value = _entry_dict(exact_matches[0])
+                    value = {**_entry_dict(exact_matches[0]), "auto": True}
                     effective_instruments[key] = value
             else:
                 exact_matches = index.by_name.get(norm, [])
                 if len(exact_matches) == 1:
-                    value = _entry_dict(exact_matches[0])
+                    value = {**_entry_dict(exact_matches[0]), "auto": True}
                     effective_instruments[key] = value
         q["value"] = value
         q["candidates"] = _candidates_for(label, index, exact_matches)
@@ -1619,12 +1619,17 @@ def _evaluate(
                         name=inst_name or inst_ticker or clean_isin or "Instrument",
                         different_share=bool(spec.get("different")),
                     )
+                # A match made without asking is marked "auto": it is not the user's answer, also
+                # when the panel sends the mapping back.
+                if spec.get("existing") and not spec.get("auto") and not instrument.isin:
+                    instrument = replace(instrument, chosen_existing=True)
                 effective_instruments[key] = {
                     "isin": instrument.isin,
                     "ticker": instrument.ticker,
                     "name": instrument.name,
                     "kind": instrument.kind,
                     **({"different": True} if spec.get("different") else ({"existing": True} if instrument.isin is None else {})),
+                    **({"auto": True} if spec.get("auto") else {}),
                 }
         assert instrument is not None
 
@@ -1647,6 +1652,10 @@ def _evaluate(
             )
             if better_name is not None:
                 events_instruments[instrument.instrument_key] = replace(first, name=better_name)
+        if not provisional:
+            events_instruments[instrument.instrument_key] = events_instruments[
+                instrument.instrument_key
+            ].also_listed_as(row_ticker, instrument.ticker)
         txn_id = _cell(row, txn_col) if txn_col is not None else ""
         records.append(
             {

@@ -6,17 +6,20 @@ Notable, user-readable changes for each Chavanni release, newest first. Each ver
 
 ### Added
 - **INDmoney US stocks import:** upload the US Stocks Transaction Report as downloaded; a bundled broker recipe reads it in dollars. Recipes can now say `currency = "USD"`, by [shikharvaish28](https://github.com/shikharvaish28) (#478).
+- **Exit-load terms in Tax harvesting:** each mutual fund suggestion shows the fund's published exit-load terms word for word, with their source and date, or why they aren't shown. The estimate still doesn't include exit load. Suggested by [pveleneni](https://github.com/pveleneni) (#484).
 - **Missed splits:** after you import a share sale with no matching purchase, Chavanni looks through NSE's files for a split that changed the share's ISIN and puts it in your **Inbox** to approve. It stops looking if you turn off corporate-action sync (#464).
 
 ### Fixed
 - **Column matching by keyboard:** a key typed as soon as a dropdown gets focus is no longer ignored when matching a file's columns. These dropdowns now open as your browser's own list (#466).
 - **Damaged UTF-8 files:** a CSV marked as UTF-8 that has a damaged character is now refused, naming the line, instead of being read with other names garbled (#454).
 - **NPS withdrawal fees:** `/api/gains` and the tax pack's `sales_left_out.csv` now show the fee you recorded instead of 0.00, or say it's unknown when none is recorded (#460).
-- **Plan audit:** the yearly extra cost of Regular plans shows `—` instead of an assumed 0.75%, and the 10-year figure is gone. **All Direct** shows only when every fund is known to be Direct; other funds show as Unknown, and Regular funds with no price are listed.
+- **Plan audit:** the yearly extra cost of Regular plans now comes from published Regular and Direct expense ratios, downloaded weekly, instead of an assumed 0.75%, and the 10-year figure is gone. A cost that isn't known shows `—` with the reason. **All Direct** shows only when every fund is known to be Direct; other funds show as Unknown, and Regular funds with no price are listed. Proposed by [pveleneni](https://github.com/pveleneni) (#476).
 - **On phones,** Recent activity no longer cuts off the units and amount, and Reconcile no longer cuts off the units it compares, the difference and **Inspect / fix**. By [Vijay Singh](https://github.com/vijayksingh) (#473).
 - **Holdings:** a share's price chart no longer shows a false crash after a split or bonus. Earlier prices are shown per share as shares are today, by [AjanRaj](https://github.com/ajanraj) (#469).
 - **Splits that change the ISIN:** **Backfill history** now finds the split and the ISIN change together whichever day you start from, also when an earlier backfill missed one, and says when an NSE file couldn't be read. An Indian share sale with no matching purchase now says a split may be missing and where to look. Reported by [Rishi Chhabra](https://github.com/rishichhabra08) (#464).
 - **Prices:** filling a gap in a share's price history no longer replaces right prices with wrong ones when Yahoo Finance leaves out a consolidation (a reverse split). **Sync feeds** tries again next time, by [AjanRaj](https://github.com/ajanraj) (#467).
+- **Imports with a blank ISIN:** a file with the same symbol on rows with and without an ISIN no longer saves them as two shares. It's now refused before anything is saved, naming the symbol and ISIN to fill in. Reported by [pratts](https://github.com/pratts) (#479).
+- **US shares with an unrecorded split:** after you buy, sell or receive more, their value shows — until you record the split, instead of a figure several times too high, and the chart and returns no longer use it. Reported by [shikharvaish28](https://github.com/shikharvaish28) (#477).
 
 ## [0.7.0] - 2026-12-27
 

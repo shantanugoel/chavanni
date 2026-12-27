@@ -952,13 +952,14 @@ class OverviewResponse(BaseModel):
         default=0,
         description=(
             "Instruments XIRR leaves out in this scope: those with an unknown cost or purchase date, "
-            "a sale with no known price, a transfer out with no value, a holding with no price, or a sale "
-            "with no matching earlier purchase. The reasons are in `returns_left_out`."
+            "a sale with no known price, a transfer out with no value, a holding with no price, a split "
+            "that isn't recorded, or a sale with no matching earlier purchase. The reasons are in "
+            "`returns_left_out`."
         ),
     )
     twr_excluded_count: int = Field(
         default=0,
-        description="Instruments TWR leaves out: those with a sale or transfer out that has no known price or value, a holding with no price, or a sale with no matching earlier purchase.",
+        description="Instruments TWR leaves out: those with a sale or transfer out that has no known price or value, a holding with no price, a sale with no matching earlier purchase, or no usable value in the period because a split isn't recorded.",
     )
     returns_left_out: list[ReturnsLeftOutDto] = Field(
         default_factory=list, description="Why instruments are left out of XIRR and TWR, with counts."
@@ -2352,6 +2353,25 @@ class HarvestWarningDto(BaseModel):
     message: str
 
 
+class HarvestExitLoadDto(BaseModel):
+    status: str = Field(
+        description=(
+            "published, or why no terms are shown: not_downloaded, not_published, withheld, "
+            "unclear, states_nothing, undated, later or old."
+        )
+    )
+    note: str = Field(description="What the terms are and their limits, or why there are none.")
+    text: str | None = Field(
+        description=(
+            "The published terms word for word, as plain text with line breaks. Quoted from an "
+            "outside file; nothing is worked out or deducted from it."
+        )
+    )
+    document_date: str | None = Field(description="Date of the scheme document.")
+    source: str
+    source_url: str
+
+
 class HarvestSuggestionDto(BaseModel):
     account_id: int
     account_label: str
@@ -2390,6 +2410,10 @@ class HarvestSuggestionDto(BaseModel):
         ),
     )
     warnings: list[HarvestWarningDto]
+    exit_load: HarvestExitLoadDto | None = Field(
+        default=None,
+        description="Published exit-load terms of a mutual fund; null for other holdings.",
+    )
     rule_notes: list[str] = Field(
         default_factory=list,
         description=(
@@ -2619,10 +2643,23 @@ class PlanAuditRowDto(BaseModel):
     isin: str | None
     plan_type: str = Field(description="direct, regular or unknown.")
     market_value: str | None = Field(description="Market value, or null when the fund has no price.")
-    ter: str | None
-    estimated_annual_drag: str | None = Field(
-        description="Yearly extra cost of a Regular plan; null while it isn't known."
+    ter: str | None = Field(
+        description="Published yearly expense ratio of the fund's own plan, in percent; null when unknown."
     )
+    regular_ter: str | None = Field(description="Published ratio of the Regular plan, in percent.")
+    direct_ter: str | None = Field(description="Published ratio of the Direct plan, in percent.")
+    ter_date: str | None = Field(description="Date the published ratios took effect.")
+    estimated_annual_drag: str | None = Field(
+        description="Yearly extra cost of a Regular plan at the published ratios; null when it isn't shown, with the reason in cost_note."
+    )
+    cost_note: str | None = Field(description="Why no yearly extra cost is shown; show it as it is.")
+
+
+class ExpenseRatioSourceDto(BaseModel):
+    name: str
+    url: str
+    oldest_date: str
+    newest_date: str
 
 
 class LookThroughResponse(BaseModel):
@@ -2655,13 +2692,16 @@ class LookThroughResponse(BaseModel):
         description="Value of priced funds known to be in Regular plans; null when none of them has a price."
     )
     estimated_annual_commission_drag: str | None = Field(
-        description="Yearly extra cost of Regular plans: 0 only when every fund is known to be Direct, otherwise null while it isn't known."
+        description="Yearly extra cost of Regular plans at published ratios: the sum of the funds where it is known (plan_audit_notes says how many are left out), 0 when every fund is Direct, null when none is known. Use all_direct, not 0, to say All Direct."
     )
     all_direct: bool = Field(
         description="True when there is at least one mutual fund and every one is known to be Direct."
     )
     plan_audit_notes: list[str] = Field(
         description="Plain sentences on what the plan audit can't tell; show them as they are."
+    )
+    expense_ratio_source: ExpenseRatioSourceDto | None = Field(
+        description="Where the ratios shown in plan_audit come from, and their oldest and newest dates; null when none is shown."
     )
 
 

@@ -31,6 +31,7 @@ from chavanni.core.db.connect import connect_rw, write_tx
 from chavanni.core.feeds.amfi import sync_amfi_nav
 from chavanni.core.feeds.benchmark import sync_nifty_benchmark
 from chavanni.core.feeds.equity_metadata import sync_equity_metadata
+from chavanni.core.feeds.fund_costs import sync_fund_costs
 from chavanni.core.feeds.historical_equity import sync_historical_equity_prices
 from chavanni.core.feeds.historical_mf import sync_historical_mf_navs
 from chavanni.core.feeds.mf_portfolios import (
@@ -229,6 +230,7 @@ PART_JOB_NAMES: dict[str, str] = {
     "sync_historical_equity": "sync-historical-equity",
     "sync_us_prices": "sync-us-prices",
     "sync_fx_rates": "sync-fx-rates",
+    "sync_fund_costs": "sync-fund-costs",
 }
 
 
@@ -311,6 +313,7 @@ PART_LABELS: dict[str, str] = {
     "sync_us_prices": "US share prices",
     "sync_corporate_actions": "Corporate actions",
     "sync_fx_rates": "SBI exchange rates",
+    "sync_fund_costs": "Fund expense ratios",
 }
 
 
@@ -345,6 +348,39 @@ def _sync_nav_with_nps(conn: sqlite3.Connection) -> dict[str, object]:
         ):
             out["data_date"] = nps["data_date"]
     return out
+
+
+# `sync-all` downloads the expense ratio file again once the last good download is this old.
+_FUND_COSTS_REFRESH_DAYS = 7
+
+
+def _sample_data_showing(config: Config) -> bool:
+    """Checked just before a download, as the person may have opened sample data meanwhile."""
+    from chavanni.core.data_mode import read_active_mode
+
+    return config.sample_mode or read_active_mode(config) == "sample"
+
+
+def _fund_costs_due(conn: sqlite3.Connection) -> bool:
+    """Whether `sync-all` should download expense ratios; never depends on what is held."""
+    from chavanni.core.settings import get_app_settings
+
+    if get_app_settings(conn).get("sched_sync_fund_costs_enabled", "true") != "true":
+        return False
+    last = latest_feed_data_date(conn, "sync-fund-costs")
+    if last is None or (today_ist() - last).days >= _FUND_COSTS_REFRESH_DAYS:
+        return True
+    # Ratios saved before exit-load terms were kept: get the terms now rather than next week.
+    return (
+        conn.execute(
+            "SELECT 1 FROM fund_expense_ratios WHERE exit_load_withheld IS NULL LIMIT 1"
+        ).fetchone()
+        is not None
+    )
+
+
+def _run_sync_fund_costs(conn: sqlite3.Connection, _config: Config) -> dict[str, object]:
+    return sync_fund_costs(conn)
 
 
 def _sync_all(conn: sqlite3.Connection, config: Config) -> dict[str, object]:
@@ -505,6 +541,14 @@ def _sync_all(conn: sqlite3.Connection, config: Config) -> dict[str, object]:
             )
         except Exception as exc:
             out["sync_us_prices"] = _error_summary(exc)
+
+    if _fund_costs_due(conn) and not _sample_data_showing(config):
+        try:
+            out["sync_fund_costs"] = _call_part(
+                conn, "sync_fund_costs", lambda: sync_fund_costs(conn)
+            )
+        except Exception as exc:
+            out["sync_fund_costs"] = _error_summary(exc)
 
     feeds = [part for key in FEED_JOBS.values() if isinstance(part := out.get(key), dict)]
     if feeds and all("error" in part for part in feeds):
@@ -681,6 +725,7 @@ JOBS: dict[str, Callable[[sqlite3.Connection, Config], dict]] = {
     "sync-equity-metadata": lambda conn, _cfg: sync_equity_metadata(conn),
     "sync-mf-portfolios": lambda conn, _cfg: sync_mf_portfolios(conn),
     "sync-benchmark": lambda conn, _cfg: sync_nifty_benchmark(conn),
+    "sync-fund-costs": _run_sync_fund_costs,
     "sync-all": _sync_all,
     "backup": backup_database,
 }
@@ -694,6 +739,7 @@ FEED_JOBS: dict[str, str] = {
     "sync-fx-rates": "sync_fx_rates",
     "sync-us-prices": "sync_us_prices",
     "sync-benchmark": "sync_benchmark",
+    "sync-fund-costs": "sync_fund_costs",
 }
 
 
@@ -1029,6 +1075,10 @@ def run_job(config: Config, job_name: str) -> JobResult:
         raise RuntimeError(
             "Feeds and sync jobs do not run for sample data; sample mode makes no network requests."
         )
+    if job_name == "sync-fund-costs" and _sample_data_showing(config):
+        # Refused before a run is recorded: one marked "ok" would hide an earlier failure and
+        # count as this week's download.
+        raise RuntimeError("Expense ratios are not downloaded while sample data is showing.")
     return _execute_locked_job(
         config,
         job_name,

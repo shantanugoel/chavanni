@@ -791,6 +791,8 @@ def parse_zerodha_tradebook(
                 exchange=inst_exch,
                 name=symbol,
             )
+        else:
+            instruments[inst_key] = instruments[inst_key].also_listed_as(symbol)
 
         dkey = compute_dedup_key(
             event_type=event_type,
@@ -894,7 +896,9 @@ def parse_zerodha_tradebook(
         warnings.append(f"{zero_price_rows} row(s) had zero execution price; verify cost basis.")
     if missing_isin_symbols:
         warnings.append(
-            f"Missing ISIN for symbol(s): {', '.join(sorted(missing_isin_symbols))}; matched by exchange ticker."
+            f"No ISIN for symbol(s): {', '.join(sorted(missing_isin_symbols))}. These rows are saved "
+            "as a share without an ISIN, separate from one with an ISIN, unless you confirm they're "
+            "the same."
         )
 
     accounts = [

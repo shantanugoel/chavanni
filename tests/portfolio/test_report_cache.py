@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from datetime import date
+from decimal import Decimal
 from pathlib import Path
 
 from fastapi.testclient import TestClient
@@ -785,3 +786,86 @@ def test_event_count_matches_the_events_list(tmp_path: Path) -> None:
             assert summary["ledger_event_count"] == expected
             query = f"/api/events?bucket={bucket}&limit={max(expected, 1)}"
             assert len(client.get(query).json()) == expected
+
+
+def test_new_expense_ratios_for_a_held_fund_rebuild_the_ledger(tmp_path: Path) -> None:
+    cfg, _client = _setup(tmp_path)
+    conn = connect_rw(cfg.db_path)
+    with write_tx(conn):
+        fund = conn.execute(
+            "INSERT INTO instruments (kind, isin, name) "
+            "VALUES ('mutual_fund', 'INF000A02011', 'Sample Fund')"
+        ).lastrowid
+        conn.execute(
+            "INSERT INTO ledger_events (event_type, account_id, instrument_id, trade_date, quantity, "
+            "price, amount, fees, currency, source_kind, dedup_key, occurrence_index, detail, created_at) "
+            "VALUES ('BUY', 1, ?, '2026-01-10', '10', '100', '1000', '0', 'INR', 'manual', 'f', 0, '{}', "
+            "'2026-12-20')",
+            (fund,),
+        )
+
+    def _publish(code: str, isin: str, regular: str, fetched: str) -> None:
+        with write_tx(conn):
+            conn.execute(
+                "INSERT OR REPLACE INTO fund_expense_ratios (scheme_code, isin, ter_regular, "
+                "ter_direct, ter_date, fetched_at) VALUES (?, ?, ?, '0.6', '2026-12-10', ?)",
+                (code, isin, regular, fetched),
+            )
+
+    cache = LedgerCache(cfg.db_path)
+    try:
+        _publish("1", "INF000A02011", "1.2", "first")
+        ledger = cache.get()
+        assert ledger.fund_expense_ratios[fund].regular == Decimal("1.2")
+        # A download that changes nothing for the ledger's funds keeps the snapshot.
+        _publish("1", "INF000A02011", "1.2", "second")
+        _publish("2", "INF000A09999", "2.0", "second")
+        assert cache.get() is ledger
+        _publish("1", "INF000A02011", "1.3", "third")
+        assert cache.get().fund_expense_ratios[fund].regular == Decimal("1.3")
+    finally:
+        cache.close()
+        conn.close()
+
+
+def test_new_exit_load_terms_rebuild_the_ledger(tmp_path: Path) -> None:
+    cfg, _client = _setup(tmp_path)
+    conn = connect_rw(cfg.db_path)
+    with write_tx(conn):
+        fund = conn.execute(
+            "INSERT INTO instruments (kind, isin, name) "
+            "VALUES ('mutual_fund', 'INF000A02011', 'Sample Fund')"
+        ).lastrowid
+        conn.execute(
+            "INSERT INTO ledger_events (event_type, account_id, instrument_id, trade_date, quantity, "
+            "price, amount, fees, currency, source_kind, dedup_key, occurrence_index, detail, created_at) "
+            "VALUES ('BUY', 1, ?, '2026-01-10', '10', '100', '1000', '0', 'INR', 'manual', 'f', 0, '{}', "
+            "'2026-12-20')",
+            (fund,),
+        )
+
+    def _publish(isin: str, text: str) -> None:
+        with write_tx(conn):
+            conn.execute(
+                "INSERT OR REPLACE INTO fund_expense_ratios (scheme_code, isin, is_active, "
+                "exit_load, exit_load_withheld, document_date, fetched_at) "
+                "VALUES (?, ?, 1, ?, 0, '2026-12-01', 'now')",
+                (isin, isin, text),
+            )
+
+    cache = LedgerCache(cfg.db_path)
+    try:
+        assert cache.get().fund_exit_loads == {}
+        # Another fund's terms still tell this one apart from "not downloaded".
+        _publish("INF000A09999", "Nil")
+        assert cache.get().fund_exit_loads[fund].problem == "not_published"
+        _publish("INF000A02011", "1%")
+        ledger = cache.get()
+        assert ledger.fund_exit_loads[fund].text == "1%"
+        _publish("INF000A02011", "1%")
+        assert cache.get() is ledger
+        _publish("INF000A02011", "2%")
+        assert cache.get().fund_exit_loads[fund].text == "2%"
+    finally:
+        cache.close()
+        conn.close()

@@ -5,7 +5,7 @@ from __future__ import annotations
 import dataclasses
 import hashlib
 from collections.abc import Iterable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date
 from decimal import Decimal
 from typing import Any
@@ -156,6 +156,16 @@ class ParsedInstrument:
     fd_instrument_id: int | None = None
     # Set by column mapping when the user explicitly chose "Save as a different share (no ISIN)" (#327).
     different_share: bool = False
+    # Set by column mapping when the user picked a saved share that has no ISIN.
+    chosen_existing: bool = False
+    # A file's rows for one instrument can differ in symbol, as after a rename.
+    other_tickers: tuple[str, ...] = ()
+
+    def also_listed_as(self, *tickers: str | None) -> ParsedInstrument:
+        """This instrument, remembering the other symbols its file's rows give it."""
+        others = (t for t in tickers if t and t != self.ticker)
+        known = tuple(dict.fromkeys((*self.other_tickers, *others)))
+        return self if known == self.other_tickers else replace(self, other_tickers=known)
 
 
 @dataclass(frozen=True, slots=True)
@@ -608,6 +618,7 @@ def statement_from_json(
                 **{
                     **i,
                     "metadata": dict(i.get("metadata") or {}),
+                    "other_tickers": tuple(i.get("other_tickers") or ()),
                 }
             )
             for k, i in data["instruments"].items()

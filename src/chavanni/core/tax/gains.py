@@ -25,6 +25,7 @@ from chavanni.core.ledger.engine import (
     tax_basis_ledger,
     tax_basis_replay,
 )
+from chavanni.core.ledger.exit_loads import ExitLoadTerms, exit_load_terms
 from chavanni.core.ledger.fmv_2018 import (
     DUAL_LISTING_VALUE_NOTE,
     USER_VALUE_NOTE,
@@ -693,6 +694,8 @@ class HarvestSuggestion:
     rule_evidence: str | None = None
     assumptions: tuple[str, ...] = ()
     section_labels: tuple[str, ...] = ()
+    # Published terms of a mutual fund, never deducted from the figures. None for other holdings.
+    exit_load: ExitLoadTerms | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -3325,18 +3328,18 @@ def _trial_metrics_from_rows(
 
 
 def _make_warnings(
-    instrument,
+    exit_load: ExitLoadTerms | None,
     rows: tuple[RealizedGainRow, ...],
     *,
     has_short_term: bool,
 ) -> tuple[HarvestWarning, ...]:
     warnings: list[HarvestWarning] = []
-    if instrument.effective_kind == "mutual_fund":
+    if exit_load is not None:
         warnings.append(
             HarvestWarning(
                 "exit_load_unknown",
-                "Exit load is not known: Chavanni has no exit-load data for this fund, so the "
-                "result does not include any exit load.",
+                "The estimate doesn't include any exit load."
+                + (" Check the published terms below." if exit_load.text else ""),
             )
         )
     if has_short_term:
@@ -4871,6 +4874,7 @@ def tax_harvesting(
     def make_suggestion(
         opt: _ChosenOption,
         warnings: tuple[HarvestWarning, ...],
+        exit_load: ExitLoadTerms | None,
     ) -> HarvestSuggestion:
         pos = opt.position
         rows = opt.rows
@@ -4946,6 +4950,7 @@ def tax_harvesting(
             ),
             assumptions=tuple(assumptions),
             section_labels=tuple(section_labels),
+            exit_load=exit_load,
         )
 
     def build_list(
@@ -4956,9 +4961,14 @@ def tax_harvesting(
         for opt in chosen:
             rows = opt.rows
             has_short = any(r.term == "STCG" for r in rows)
+            exit_load = (
+                exit_load_terms(ledger.fund_exit_loads.get(opt.position.instrument_id), eval_date)
+                if opt.position.instrument.effective_kind == "mutual_fund"
+                else None
+            )
             warnings = list(
                 _make_warnings(
-                    opt.position.instrument,
+                    exit_load,
                     rows,
                     has_short_term=has_short,
                 )
@@ -4980,7 +4990,7 @@ def tax_harvesting(
                             ),
                         )
                     )
-            out.append(make_suggestion(opt, tuple(warnings)))
+            out.append(make_suggestion(opt, tuple(warnings), exit_load))
             room_rows.extend(rows)
         return out
 

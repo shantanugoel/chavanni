@@ -674,6 +674,35 @@ def test_sources_have_last_import_coverage_gaps_and_settings_limit(tmp_path: Pat
     conn.close()
 
 
+@pytest.mark.parametrize(("days_ago", "stale"), [(10, False), (11, True), (None, True)])
+def test_expense_ratios_are_stale_ten_days_after_the_last_good_download(
+    tmp_path: Path, days_ago: int | None, stale: bool
+) -> None:
+    cfg, conn = _setup(tmp_path)
+    _pan(conn, PAN_A, "Person A", primary=True)
+    acc = _account(conn, PAN_A)
+    inst = _inst(conn, isin="INE000A01001", ticker="SMPL", name="Sample Share")
+    _event(conn, acc, inst, "BUY", "2025-01-10", "10", "100", "1000.00")
+    if days_ago is not None:
+        day = (TODAY - timedelta(days=days_ago)).isoformat()
+        with write_tx(conn):
+            conn.execute(
+                "INSERT INTO job_runs (job_name, status, started_at, finished_at, summary) "
+                "VALUES ('sync-fund-costs', 'ok', ?, ?, ?)",
+                (day, day, json.dumps({"data_date": day})),
+            )
+    with _client(cfg, conn) as client:
+        d = client.get("/api/data-health").json()
+    feed = next(f for f in d["feeds"] if f["job_name"] == "sync-fund-costs")
+    assert (feed["limit_days"], feed["stale"]) == (10, stale)
+    items = [i for i in d["items"] if i["key"] == "feed_stale:sync-fund-costs"]
+    assert len(items) == int(stale)
+    if stale:
+        assert "job=sync-fund-costs" in items[0]["link_path"]
+        assert "Price" not in items[0]["label"]
+    conn.close()
+
+
 def test_feeds_show_data_date_last_run_and_error(tmp_path: Path) -> None:
     cfg, conn = _setup(tmp_path)
     _pan(conn, PAN_A, "Person A", primary=True)
@@ -1152,7 +1181,7 @@ def test_nothing_to_check_for_person_bucket_and_after_removal_even_with_sources(
         assert after["summary"]["all_clear"] is False
         assert after["items"] == []
         assert len(after["sources"]) == 1
-        assert after["backup"] is not None and len(after["feeds"]) == 4
+        assert after["backup"] is not None and len(after["feeds"]) == 5
     conn.close()
 
 

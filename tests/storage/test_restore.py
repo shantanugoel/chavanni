@@ -24,7 +24,7 @@ from chavanni.core.db.restore import (
 from chavanni.core.jobs import backup_database, run_job
 from chavanni.core.ledger.engine import load_ledger
 from chavanni.core.seed_demo import seed_demo_data
-from tests.conftest import schema_after
+from tests.conftest import real_migration_files, schema_after
 
 
 def _snapshot(db_path: Path) -> tuple[int, list[str]]:
@@ -287,6 +287,57 @@ def test_older_schema_backup_is_upgraded_during_restore(tmp_path: Path, next_mig
         conn.close()
     # The user's backup file itself was not modified.
     assert old.read_bytes() == old_bytes
+
+
+def test_a_backup_from_before_expense_ratios_restores_with_none_saved(tmp_path: Path) -> None:
+    cfg = _setup(tmp_path)
+    old = tmp_path / "before-expense-ratios.db"
+    conn = sqlite3.connect(str(old), isolation_level=None)
+    for version, sql_file in real_migration_files():
+        if version > 14:
+            break
+        conn.executescript(sql_file.read_text(encoding="utf-8"))
+        conn.execute(f"PRAGMA user_version = {version}")
+    conn.close()
+
+    result = restore_database(cfg, old)
+
+    assert (result.source_version, result.restored_version) == (14, SCHEMA_VERSION)
+    conn = connect_rw(cfg.db_path)
+    try:
+        assert conn.execute("SELECT count(*) FROM fund_expense_ratios").fetchone()[0] == 0
+    finally:
+        conn.close()
+
+
+def test_saved_ratios_survive_the_upgrade_with_exit_load_terms_still_to_download(
+    tmp_path: Path,
+) -> None:
+    cfg = _setup(tmp_path)
+    old = tmp_path / "before-exit-load-terms.db"
+    conn = sqlite3.connect(str(old), isolation_level=None)
+    for version, sql_file in real_migration_files():
+        if version > 15:
+            break
+        conn.executescript(sql_file.read_text(encoding="utf-8"))
+        conn.execute(f"PRAGMA user_version = {version}")
+    conn.execute(
+        "INSERT INTO fund_expense_ratios (scheme_code, isin, ter_regular, ter_direct, ter_date, "
+        "fetched_at) VALUES ('1', 'INF000A02011', '1.20', '0.60', '2026-12-10', '2026-12-10')"
+    )
+    conn.close()
+
+    result = restore_database(cfg, old)
+
+    assert (result.source_version, result.restored_version) == (15, SCHEMA_VERSION)
+    conn = connect_rw(cfg.db_path)
+    try:
+        (row,) = conn.execute(
+            "SELECT ter_regular, exit_load, exit_load_withheld FROM fund_expense_ratios"
+        ).fetchall()
+    finally:
+        conn.close()
+    assert tuple(row) == ("1.20", None, None)
 
 
 def test_restore_refused_while_database_in_use(tmp_path: Path) -> None:

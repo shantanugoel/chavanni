@@ -169,6 +169,7 @@ def test_sync_all_keeps_the_amfi_navs_when_nps_fails(tmp_path: Path) -> None:
         patch("chavanni.core.jobs.sync_nps_nav", side_effect=TimeoutError()),
         patch("chavanni.core.jobs.sync_nse_bhavcopy", return_value=ok),
         patch("chavanni.core.jobs.sync_nifty_benchmark", return_value=ok),
+        patch("chavanni.core.jobs.sync_fund_costs", return_value=ok),
         patch("chavanni.core.feeds.corporate_actions_sync.sync_corporate_actions_data", return_value=ok),
     ):
         summary = run_job(cfg, "sync-all").summary
@@ -389,6 +390,15 @@ def test_scheduled_minute_runs_once_and_suspend_gap_runs_once(tmp_path: Path) ->
     ]
     assert loop.tick(_ist(2026, 12, 16, 10, 0, 20)) == []
     assert Counter(runner.calls) == Counter(["sync-bhavcopy", *woke])
+
+
+def test_expense_ratios_are_due_once_a_week_on_sunday_morning(tmp_path: Path) -> None:
+    cfg = _cfg(tmp_path)
+    _all_jobs_ok_at(cfg, _ist(2026, 12, 19, 12, 0))  # Saturday
+    loop = _loop(cfg, _FakeRunner())
+    assert "sync-fund-costs" not in loop.tick(_ist(2026, 12, 20, 6, 59))
+    assert "sync-fund-costs" in loop.tick(_ist(2026, 12, 20, 7, 0, 10))
+    assert "sync-fund-costs" not in loop.tick(_ist(2026, 12, 26, 12, 0))
 
 
 def test_settings_change_takes_effect_without_restart(tmp_path: Path) -> None:

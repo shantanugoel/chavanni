@@ -1009,6 +1009,27 @@ class CashBalanceState:
         return self.row_balance + self.valuation_offset
 
 
+@dataclass(frozen=True, slots=True)
+class FundExpenseRatio:
+    """What is published for one fund's Regular and Direct plans, in percent a year."""
+
+    regular: Decimal | None
+    direct: Decimal | None
+    ter_date: date | None
+    # The schemes listed under this fund's ISIN don't publish the same figures.
+    disagree: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class FundExitLoad:
+    """The exit-load terms filed for one fund, before a report's date is taken into account."""
+
+    text: str | None
+    document_date: date | None
+    # Why there is no text: not_published, withheld or unclear.
+    problem: str | None = None
+
+
 @dataclass(slots=True)
 class Ledger:
     as_of: date
@@ -1023,6 +1044,9 @@ class Ledger:
     snapshots: list[StatementSnapshot]
     mf_holdings: dict[int, list[MfHoldingRow]]
     import_latest_dates: dict[str, date]
+    fund_expense_ratios: dict[int, FundExpenseRatio] = field(default_factory=dict)
+    # Mutual funds only; one with no entry has had no terms downloaded.
+    fund_exit_loads: dict[int, FundExitLoad] = field(default_factory=dict)
     import_coverage: list[ImportCoverage] = field(default_factory=list)
     statement_account_lists: list[StatementAccountList] = field(default_factory=list)
     # Where each 31-Jan-2018 value came from (user entry, exchange list, feed); aligned with nav_2018.
@@ -1250,6 +1274,9 @@ class HoldingSummary:
     fx_rate: Decimal | None = None
     fx_rate_date: date | None = None
     fx_missing_date: date | None = None
+    # When only some accounts have a price and the row shows none: (accounts without one, accounts
+    # in all, value of the others).
+    priced_part: tuple[int, int, Decimal] | None = None
 
     @property
     def xirr_note(self) -> str | None:

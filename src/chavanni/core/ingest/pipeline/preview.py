@@ -7,7 +7,7 @@ import hashlib
 import json
 import sqlite3
 from collections import defaultdict
-from collections.abc import Callable, Collection, Mapping
+from collections.abc import Callable, Collection, Iterable, Mapping
 from datetime import UTC, date, datetime
 from decimal import (
     ROUND_HALF_UP,
@@ -230,6 +230,75 @@ def _refuse_out_of_range_numbers(stmt: ParsedStatement) -> None:
         check("reported units", snap.reported_units, snap.instrument_key, snap.as_of)
         if snap.reported_value is not None:
             check("reported value", snap.reported_value, snap.instrument_key, snap.as_of)
+
+
+def _refuse_blank_isin_beside_isin(
+    conn: sqlite3.Connection,
+    instruments: Mapping[str, ParsedInstrument],
+    unsettled: Iterable[str],
+) -> None:
+    """Refuse rows that would become a second share beside rows of the same symbol with an ISIN.
+
+    The ISIN is not filled in for them: one match in a file is no proof, as a split changes it.
+    """
+    from chavanni.core.ledger.isin_history import stored_instrument_row_by_isin
+    from chavanni.core.ledger.listing import _normalize_ticker
+    from chavanni.core.ledger.models import normalize_currency
+
+    def _shares(inst: ParsedInstrument) -> list[tuple[str, str, str]]:
+        kind = "equity" if inst.kind == "etf" else inst.kind
+        currency = normalize_currency(inst.currency)
+        symbols = map(_normalize_ticker, (inst.ticker, *inst.other_tickers))
+        return [(symbol, kind, currency) for symbol in symbols if symbol]
+
+    isins: dict[tuple[str, str, str], set[str]] = defaultdict(set)
+    codes_with_isin: set[str] = set()
+    for inst in instruments.values():
+        if not inst.isin:
+            continue
+        for share in _shares(inst):
+            isins[share].add(inst.isin.strip().upper())
+        if inst.amfi_code:
+            # A saved share never gains a code, so it must have this one already.
+            stored = stored_instrument_row_by_isin(conn, inst.isin)
+            if stored is None or stored["amfi_code"] == inst.amfi_code:
+                codes_with_isin.add(inst.amfi_code)
+    refused: dict[str, set[str]] = defaultdict(set)
+    for key in unsettled:
+        inst = instruments[key]
+        if inst.isin or inst.different_share:
+            continue
+        beside = {share[0]: isins[share] for share in _shares(inst) if share in isins}
+        if not beside:
+            continue
+        saved = _find_existing_instrument(conn, inst)
+        # An AMFI code that a share with an ISIN has puts these rows on that share.
+        if inst.amfi_code and (
+            inst.amfi_code in codes_with_isin or (saved is not None and saved["isin"])
+        ):
+            continue
+        # Rows that go to a saved share without an ISIN split off nothing new, as long as every
+        # ISIN beside them has its own share already.
+        if (
+            saved is not None
+            and not saved["isin"]
+            and all(
+                stored_instrument_row_by_isin(conn, isin) is not None
+                for found in beside.values()
+                for isin in found
+            )
+        ):
+            continue
+        for symbol, found in beside.items():
+            refused[symbol] |= found
+    if refused:
+        named = "; ".join(f"{t} ({', '.join(sorted(v))})" for t, v in sorted(refused.items()))
+        raise IngestionError(
+            f"Rows without an ISIN have the same symbol as rows with one: {named}. Nothing was "
+            "saved. Fill in the ISIN on those rows (the one that applied on the trade date) and "
+            "import the file again. If you already imported these trades, undo that import first, "
+            "or they will be counted twice."
+        )
 
 
 def detect_and_parse(
@@ -2216,6 +2285,18 @@ def preview_statement(
                                 blocking=True,
                             )
                         )
+
+        adds_something = {d.instrument_key for d in safe_diff_events if d.status != "duplicate"}
+        adds_something |= {s.instrument_key for s in filtered_snapshots}
+        asked = {q.instrument_key for q in instrument_questions}
+        # A share the user picked for rows without an ISIN stays theirs when rows with one give it
+        # an ISIN, after which the symbol alone would no longer find it.
+        for ikey, inst in parsed.instruments.items():
+            if inst.chosen_existing and ikey not in asked:
+                if (row := _find_existing_instrument(conn, inst)) is not None:
+                    inst_pins.setdefault(ikey, int(row["id"]))
+        answered = {*inst_pins, *inst_answered_different}
+        _refuse_blank_isin_beside_isin(conn, parsed.instruments, adds_something - answered - asked)
 
     # Cross-file RSU integrity checks for new/conflict rows against active ledger entries:
     # refuse combining withheld shares with linked cover sales, cover sales dated before their

@@ -5438,6 +5438,17 @@ export interface components {
              */
             needed_for: string;
         };
+        /** ExpenseRatioSourceDto */
+        ExpenseRatioSourceDto: {
+            /** Name */
+            name: string;
+            /** Url */
+            url: string;
+            /** Oldest Date */
+            oldest_date: string;
+            /** Newest Date */
+            newest_date: string;
+        };
         /** ExtAppRunRequest */
         ExtAppRunRequest: {
             /**
@@ -6243,6 +6254,33 @@ export interface components {
             /** Detail */
             detail?: components["schemas"]["ValidationError"][];
         };
+        /** HarvestExitLoadDto */
+        HarvestExitLoadDto: {
+            /**
+             * Status
+             * @description published, or why no terms are shown: not_downloaded, not_published, withheld, unclear, states_nothing, undated, later or old.
+             */
+            status: string;
+            /**
+             * Note
+             * @description What the terms are and their limits, or why there are none.
+             */
+            note: string;
+            /**
+             * Text
+             * @description The published terms word for word, as plain text with line breaks. Quoted from an outside file; nothing is worked out or deducted from it.
+             */
+            text: string | null;
+            /**
+             * Document Date
+             * @description Date of the scheme document.
+             */
+            document_date: string | null;
+            /** Source */
+            source: string;
+            /** Source Url */
+            source_url: string;
+        };
         /** HarvestLeftOutDto */
         HarvestLeftOutDto: {
             /** Account Id */
@@ -6356,6 +6394,8 @@ export interface components {
             bonus_stripping_note?: string | null;
             /** Warnings */
             warnings: components["schemas"]["HarvestWarningDto"][];
+            /** @description Published exit-load terms of a mutual fund; null for other holdings. */
+            exit_load?: components["schemas"]["HarvestExitLoadDto"] | null;
             /**
              * Rule Notes
              * @description Not-verified notes from the sale's rows other than bonus stripping (for example split shares).
@@ -7457,7 +7497,7 @@ export interface components {
             regular_plan_value: string | null;
             /**
              * Estimated Annual Commission Drag
-             * @description Yearly extra cost of Regular plans: 0 only when every fund is known to be Direct, otherwise null while it isn't known.
+             * @description Yearly extra cost of Regular plans at published ratios: the sum of the funds where it is known (plan_audit_notes says how many are left out), 0 when every fund is Direct, null when none is known. Use all_direct, not 0, to say All Direct.
              */
             estimated_annual_commission_drag: string | null;
             /**
@@ -7470,6 +7510,8 @@ export interface components {
              * @description Plain sentences on what the plan audit can't tell; show them as they are.
              */
             plan_audit_notes: string[];
+            /** @description Where the ratios shown in plan_audit come from, and their oldest and newest dates; null when none is shown. */
+            expense_ratio_source: components["schemas"]["ExpenseRatioSourceDto"] | null;
         };
         /** LostEditDto */
         LostEditDto: {
@@ -8633,13 +8675,13 @@ export interface components {
             unpriced_count: number;
             /**
              * Xirr Excluded Count
-             * @description Instruments XIRR leaves out in this scope: those with an unknown cost or purchase date, a sale with no known price, a transfer out with no value, a holding with no price, or a sale with no matching earlier purchase. The reasons are in `returns_left_out`.
+             * @description Instruments XIRR leaves out in this scope: those with an unknown cost or purchase date, a sale with no known price, a transfer out with no value, a holding with no price, a split that isn't recorded, or a sale with no matching earlier purchase. The reasons are in `returns_left_out`.
              * @default 0
              */
             xirr_excluded_count: number;
             /**
              * Twr Excluded Count
-             * @description Instruments TWR leaves out: those with a sale or transfer out that has no known price or value, a holding with no price, or a sale with no matching earlier purchase.
+             * @description Instruments TWR leaves out: those with a sale or transfer out that has no known price or value, a holding with no price, a sale with no matching earlier purchase, or no usable value in the period because a split isn't recorded.
              * @default 0
              */
             twr_excluded_count: number;
@@ -8806,13 +8848,36 @@ export interface components {
              * @description Market value, or null when the fund has no price.
              */
             market_value: string | null;
-            /** Ter */
+            /**
+             * Ter
+             * @description Published yearly expense ratio of the fund's own plan, in percent; null when unknown.
+             */
             ter: string | null;
             /**
+             * Regular Ter
+             * @description Published ratio of the Regular plan, in percent.
+             */
+            regular_ter: string | null;
+            /**
+             * Direct Ter
+             * @description Published ratio of the Direct plan, in percent.
+             */
+            direct_ter: string | null;
+            /**
+             * Ter Date
+             * @description Date the published ratios took effect.
+             */
+            ter_date: string | null;
+            /**
              * Estimated Annual Drag
-             * @description Yearly extra cost of a Regular plan; null while it isn't known.
+             * @description Yearly extra cost of a Regular plan at the published ratios; null when it isn't shown, with the reason in cost_note.
              */
             estimated_annual_drag: string | null;
+            /**
+             * Cost Note
+             * @description Why no yearly extra cost is shown; show it as it is.
+             */
+            cost_note: string | null;
         };
         /** PluginActionResponse */
         PluginActionResponse: {

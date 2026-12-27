@@ -5,6 +5,7 @@ All PANs, names and statements here are made up.
 
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
@@ -16,6 +17,13 @@ import tests.ingest.test_manual_account_ownership as t153
 from chavanni.core import clock
 from chavanni.core.ingest.accounts import normalize_account_name
 from chavanni.core.ingest.models import IngestionError
+from chavanni.core.ingest.parsers.mapped import analyze_mapping
+from chavanni.core.ingest.pipeline import commit_import, preview_import, reverse_import
+from chavanni.core.ingest.pipeline import preview as preview_module
+from chavanni.core.ingest.pipeline.reread import commit_reread_import, reread_import_preview
+from chavanni.core.ledger.engine import compute_holdings, load_ledger
+from chavanni.core.review_queue import enqueue_statement
+from tests.support.app import client_for, fresh_db
 
 PAN = t153.PAN
 OTHER_PAN = t153.OTHER_PAN
@@ -908,3 +916,412 @@ def test_merger_or_demerger_side_note_is_not_on_both_holdings_in_one_view(
         assert "corporate_action_side" not in codes, (iid, row["quality"])
         assert "merger" not in (row.get("xirr_note") or "").lower(), row.get("xirr_note")
     world.conn.close()
+
+
+# --------------------------------------------------------------------------------------
+# Rows without an ISIN beside rows of the same symbol that have one.
+# --------------------------------------------------------------------------------------
+
+_TRADEBOOK = (
+    "symbol,isin,trade_date,exchange,segment,series,trade_type,auction,quantity,price,"
+    "trade_id,order_id,order_execution_time\n"
+)
+_CUPID = "INE509F01029"
+_CUPID_OTHER = "INE509F01037"
+_BUY = f"CUPID,{_CUPID},2024-05-14,NSE,EQ,EQ,buy,false,12,150.25,1,100,2024-05-14T10:00:01\n"
+_BLANK_BUY = "CUPID,,2024-06-03,BSE,EQ,A,buy,false,8,162.40,2,200,2024-06-03T10:00:02\n"
+_SELL = f"CUPID,{_CUPID},2024-07-22,NSE,EQ,EQ,sell,false,20,171.10,3,300,2024-07-22T10:00:03\n"
+
+
+def _book(*rows: str) -> bytes:
+    return (_TRADEBOOK + "".join(rows)).encode()
+
+
+def _import_answering(conn, cfg, raw: bytes, name: str, answer: str | None = None, **kw):
+    """Import a file, giving `answer` ("same" or "different") to every share question."""
+    preview = preview_import(conn, raw, name, **kw)
+    answers = {
+        q.instrument_key: (
+            f"use_existing:{q.candidate_instrument_id}" if answer == "same" else "different_share"
+        )
+        for q in preview.instrument_questions
+    }
+    assert bool(answers) == (answer is not None)
+    if answers:
+        preview = preview_import(conn, raw, name, instrument_answers=answers, **kw)
+    return commit_import(
+        conn, cfg, preview, raw,
+        pan_confirmations={u.account_key: PAN for u in preview.unconfirmed_accounts},
+        instrument_answers=answers or None,
+    )
+
+
+def _units(conn) -> list[Decimal]:
+    return sorted(h.units for h in compute_holdings(load_ledger(conn)) if h.units)
+
+
+def _statement(*rows: dict) -> dict:
+    base = {"account": "T1", "pan": PAN, "kind": "equity", "name": "Cupid Ltd", "event_type": "BUY"}
+    return {"format": "statement-v1", "events": [base | row for row in rows]}
+
+
+_STATEMENT_WITH_BLANK = _statement(
+    {"isin": _CUPID, "ticker": "CUPID", "trade_date": "2024-05-14",
+     "quantity": "12", "price": "150", "amount": "1800"},
+    {"ticker": "CUPID.BO", "trade_date": "2024-06-03",
+     "quantity": "8", "price": "162", "amount": "1296"},
+)
+
+
+@pytest.mark.parametrize(
+    ("filename", "raw"),
+    [
+        ("tradebook-AB1234.csv", _book(_BUY, _BLANK_BUY, _SELL)),
+        ("cupid.json", json.dumps(_STATEMENT_WITH_BLANK).encode()),
+    ],
+    ids=["zerodha", "statement-v1"],
+)
+def test_rows_without_an_isin_beside_the_same_symbol_with_one_are_refused(
+    tmp_path: Path, filename: str, raw: bytes
+) -> None:
+    _cfg, conn = fresh_db(tmp_path)
+    before = list(conn.iterdump())
+    with pytest.raises(IngestionError) as exc:
+        preview_import(conn, raw, filename)
+    assert f"CUPID ({_CUPID})" in str(exc.value)
+    assert list(conn.iterdump()) == before
+    conn.close()
+
+
+def test_an_etf_row_counts_as_the_same_symbol_as_a_share_row_without_an_isin(tmp_path: Path) -> None:
+    _cfg, conn = fresh_db(tmp_path)
+    raw = _book(
+        "MOM30,INF204KB14I2,2024-05-14,NSE,EQ,EQ,buy,false,12,30,1,100,2024-05-14T10:00:01\n",
+        "MOM30,,2024-06-03,BSE,EQ,B,buy,false,8,31,2,200,2024-06-03T10:00:02\n",
+    )
+    with pytest.raises(IngestionError, match=r"MOM30 \(INF204KB14I2\)"):
+        preview_import(conn, raw, "tradebook-AB1234.csv")
+    conn.close()
+
+
+def test_every_isin_the_symbol_has_in_the_file_is_named(tmp_path: Path) -> None:
+    _cfg, conn = fresh_db(tmp_path)
+    raw = _book(_BUY, _BLANK_BUY, _SELL.replace(_CUPID, _CUPID_OTHER))
+    with pytest.raises(IngestionError, match=rf"CUPID \({_CUPID}, {_CUPID_OTHER}\)"):
+        preview_import(conn, raw, "tradebook-AB1234.csv")
+    conn.close()
+
+
+def _cupid_balances(*rows: tuple[str, str | None]) -> bytes:
+    snapshots = [
+        {"account": "T1", "pan": PAN, "kind": "equity", "name": "Cupid Ltd", "ticker": ticker,
+         "as_of": "2024-06-03", "reported_units": "8"} | ({"isin": isin} if isin else {})
+        for ticker, isin in rows
+    ]
+    return json.dumps({"format": "statement-v1", "events": [], "snapshots": snapshots}).encode()
+
+
+_RENAMED_BUY = _BUY.replace("CUPID", "OLDNAME")
+
+
+@pytest.mark.parametrize(
+    ("filename", "raw"),
+    [
+        ("tradebook-AB1234.csv", _book(_RENAMED_BUY, _BLANK_BUY, _SELL)),
+        ("tradebook-AB1234.csv", _book(_SELL, _BLANK_BUY.replace("CUPID", "OLDNAME"), _RENAMED_BUY)),
+        ("cupid.json", _cupid_balances(("OLDNAME", _CUPID), ("CUPID", None), ("CUPID", _CUPID))),
+    ],
+    ids=["first-symbol-differs", "later-symbol-differs", "statement-balances"],
+)
+def test_every_symbol_an_isin_has_in_the_file_counts(tmp_path: Path, filename: str, raw: bytes) -> None:
+    _cfg, conn = fresh_db(tmp_path)
+    with pytest.raises(IngestionError, match=rf"\({_CUPID}\)"):
+        preview_import(conn, raw, filename)
+    conn.close()
+
+
+def _etf_statement(*rows: dict) -> bytes:
+    base = {"account": "T1", "pan": PAN, "kind": "etf", "name": "Nifty BeES", "ticker": "NIFTYBEES",
+            "event_type": "BUY", "price": "10"}
+    events = [
+        base | {"trade_date": f"2024-06-{10 + i}", "quantity": qty, "amount": f"{qty}0"} | extra
+        for i, (qty, extra) in enumerate((row.pop("quantity"), row) for row in map(dict, rows))
+    ]
+    return json.dumps({"format": "statement-v1", "events": events}).encode()
+
+
+_BEES_ISIN = {"quantity": "12", "isin": "INF204KB14I2"}
+_BEES_CODE_ONLY = {"quantity": "8", "amfi_code": "140084"}
+
+
+def test_an_amfi_code_does_not_stand_in_for_a_missing_isin(tmp_path: Path) -> None:
+    _cfg, conn = fresh_db(tmp_path)
+    with pytest.raises(IngestionError, match=r"NIFTYBEES \(INF204KB14I2\)"):
+        preview_import(conn, _etf_statement(_BEES_ISIN, _BEES_CODE_ONLY), "bees.json")
+    conn.close()
+
+
+@pytest.mark.parametrize("saved_first", [False, True], ids=["code-in-file", "code-saved"])
+def test_rows_an_amfi_code_files_on_the_share_with_the_isin_are_allowed(
+    tmp_path: Path, saved_first: bool
+) -> None:
+    cfg, conn = fresh_db(tmp_path)
+    with_both = _BEES_ISIN | {"amfi_code": "140084"}
+    if saved_first:
+        # A holding statement's share has the code and the ISIN, and no symbol to ask by.
+        conn.execute(
+            "INSERT INTO instruments (kind, isin, amfi_code, name) "
+            "VALUES ('etf', 'INF204KB14I2', '140084', 'Nifty BeES')"
+        )
+        conn.commit()
+        raw = _etf_statement(_BEES_ISIN, _BEES_CODE_ONLY)
+    else:
+        raw = _etf_statement(with_both, _BEES_CODE_ONLY)
+    _import_answering(conn, cfg, raw, "bees.json")
+    assert _units(conn) == [D("20")]
+    conn.close()
+
+
+@pytest.mark.parametrize("code_first", [False, True], ids=["isin-first", "code-first"])
+def test_a_saved_share_without_the_amfi_code_cannot_take_rows_that_only_have_it(
+    tmp_path: Path, code_first: bool
+) -> None:
+    _cfg, conn = fresh_db(tmp_path)
+    conn.execute("INSERT INTO instruments (kind, isin, name) VALUES ('etf', 'INF204KB14I2', 'Nifty BeES')")
+    conn.commit()
+    rows = [_BEES_ISIN | {"amfi_code": "140084"}, _BEES_CODE_ONLY]
+    with pytest.raises(IngestionError, match=r"NIFTYBEES \(INF204KB14I2\)"):
+        preview_import(conn, _etf_statement(*(rows[::-1] if code_first else rows)), "bees.json")
+    conn.close()
+
+
+@pytest.mark.parametrize("rows", [(_BUY, _BLANK_BUY), (_BLANK_BUY, _BUY)], ids=["isin-first", "blank-first"])
+def test_a_saved_dollar_share_without_an_isin_is_no_answer(tmp_path: Path, rows: tuple[str, str]) -> None:
+    cfg, conn = fresh_db(tmp_path)
+
+    def csv(*lines: tuple[str, str]) -> bytes:
+        head = "account,pan,kind,isin,ticker,name,event_type,trade_date,quantity,price,amount,fees,currency\n"
+        return (head + "".join(
+            f"T1,{PAN},equity,{code},AAPL,Apple Inc,BUY,{day},1,10,10,0,USD\n" for code, day in lines
+        )).encode()
+
+    _import_answering(conn, cfg, csv(("", "2024-05-14")), "a.csv")
+    lines = [("US0378331005" if row == _BUY else "", f"2024-06-0{n + 1}") for n, row in enumerate(rows)]
+    with pytest.raises(IngestionError, match=r"AAPL \(US0378331005\)"):
+        preview_import(conn, csv(*lines), "b.csv")
+    conn.close()
+
+
+def test_a_saved_share_is_still_asked_about_and_yes_keeps_one_holding(tmp_path: Path) -> None:
+    cfg, conn = fresh_db(tmp_path)
+    _import_answering(conn, cfg, _book(_BUY), "tradebook-AB1234-a.csv")
+    whole = _book(_BUY, _BLANK_BUY, _SELL)
+    res = _import_answering(conn, cfg, whole, "tradebook-AB1234.csv", "same")
+    assert _units(conn) == []
+    assert conn.execute("SELECT COUNT(*) FROM instruments WHERE ticker = 'CUPID'").fetchone()[0] == 1
+
+    assert preview_import(conn, whole, "tradebook-AB1234.csv").already_imported
+    again, raw, ctx = reread_import_preview(conn, cfg, res.import_file_id)
+    commit_reread_import(conn, cfg, again, raw, ctx)
+    assert _units(conn) == []
+    conn.close()
+
+
+def test_an_earlier_import_holding_both_shares_can_be_previewed_reread_and_replayed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cfg, conn = fresh_db(tmp_path)
+    whole = _book(_BUY, _BLANK_BUY)
+    other = _book("ACME,INE002A01018,2024-05-02,NSE,EQ,EQ,buy,false,5,10,7,700,2024-05-02T10:00:00\n")
+    first = _import_answering(conn, cfg, other, "tradebook-AB1234-a.csv")
+    with monkeypatch.context() as earlier:
+        # Imported before such files were refused.
+        earlier.setattr(preview_module, "_refuse_blank_isin_beside_isin", lambda *_: None)
+        split = _import_answering(conn, cfg, whole, "tradebook-AB1234.csv")
+
+    assert preview_import(conn, whole, "tradebook-AB1234.csv").already_imported
+    again, raw, ctx = reread_import_preview(conn, cfg, split.import_file_id)
+    commit_reread_import(conn, cfg, again, raw, ctx)
+    reverse_import(conn, first.import_file_id)
+    assert _units(conn) == [D("8"), D("12")]
+    conn.close()
+
+
+def test_rows_without_an_isin_that_are_all_saved_already_are_allowed(tmp_path: Path) -> None:
+    cfg, conn = fresh_db(tmp_path)
+    _import_answering(conn, cfg, _book(_BLANK_BUY), "tradebook-AB1234-a.csv")
+    preview = preview_import(conn, _book(_BUY, _BLANK_BUY), "tradebook-AB1234.csv")
+    assert (preview.new_count, preview.duplicate_count) == (1, 1)
+    conn.close()
+
+
+def _cupid_csv(currency: str, *rows: tuple[str, str]) -> bytes:
+    head = "account,pan,kind,isin,ticker,name,event_type,trade_date,quantity,price,amount,fees,currency\n"
+    return (head + "".join(
+        f"T1,{PAN},equity,{isin},CUPID,Cupid Ltd,BUY,{day},1,10,10,0,{currency}\n" for isin, day in rows
+    )).encode()
+
+
+@pytest.mark.parametrize(
+    ("currency", "saved", "new", "answered_at"),
+    [
+        ("INR", _CUPID, _CUPID_OTHER, "preview"),
+        ("USD", "US0378331005", "US5949181045", "preview"),
+        ("USD", "US0378331005", "US5949181045", "commit"),
+    ],
+)
+def test_a_share_kept_apart_takes_blank_rows_only_beside_isins_already_saved(
+    tmp_path: Path, currency: str, saved: str, new: str, answered_at: str
+) -> None:
+    cfg, conn = fresh_db(tmp_path)
+    _import_answering(conn, cfg, _cupid_csv(currency, (saved, "2024-05-14")), "a.csv")
+    blank = _cupid_csv(currency, ("", "2024-06-03"))
+    if answered_at == "preview":
+        _import_answering(conn, cfg, blank, "b.csv", "different")
+    else:
+        preview = preview_import(conn, blank, "b.csv")
+        (question,) = preview.instrument_questions
+        commit_import(
+            conn, cfg, preview, blank,
+            pan_confirmations={u.account_key: PAN for u in preview.unconfirmed_accounts},
+            instrument_answers={question.instrument_key: "different_share"},
+        )
+    if currency == "INR":
+        # The holding page's "Not listed in India" answer stops the question being asked again.
+        conn.execute("""UPDATE instruments SET metadata = '{"indian_listed": false}' WHERE isin IS NULL""")
+        conn.commit()
+
+    _import_answering(conn, cfg, _cupid_csv(currency, (saved, "2024-07-01"), ("", "2024-07-02")), "c.csv")
+    assert _units(conn) == [D("2"), D("2")]
+
+    rows = [(new, "2024-08-01"), ("", "2024-08-02")]
+    for name, ordered in (("d.csv", rows), ("e.csv", rows[::-1])):
+        with pytest.raises(IngestionError, match=rf"CUPID \({new}\)"):
+            preview_import(conn, _cupid_csv(currency, *ordered), name)
+    conn.close()
+
+
+_MAPPED = (
+    "Date,ISIN,Symbol,Type,Qty,Price\n"
+    f"2024-05-14,{_CUPID},CUPID,Buy,12,150\n"
+    "2024-06-03,,CUPID,Buy,8,162\n"
+)
+
+
+def _picked(conn, raw: bytes, choice: str) -> dict:
+    """The column mapping after the user answers which instrument the rows without an ISIN are."""
+    base = {"kind": "shares_etf", "account_name": "Example Broking"}
+    plan = analyze_mapping(conn, raw, "trades.csv", mapping=base)
+    answer = {"ticker": "CUPID", "name": "Cupid Ltd", "kind": "equity", "isin": None, choice: True}
+    mapping = plan["mapping"] | base | {"instruments": {"ticker:cupid": answer}}
+    plan = analyze_mapping(conn, raw, "trades.csv", mapping=mapping)
+    assert plan["can_preview"], (plan["missing"], plan["errors"])
+    return plan["mapping"]
+
+
+def _save_share_without_isin(conn) -> int:
+    cur = conn.execute("INSERT INTO instruments (kind, ticker, name) VALUES ('equity', 'CUPID', 'Cupid Ltd')")
+    conn.commit()
+    return int(cur.lastrowid)
+
+
+def _shares_bought(conn, quantity: str) -> set[int]:
+    rows = conn.execute("SELECT instrument_id FROM ledger_events WHERE quantity = ?", (quantity,))
+    return {row[0] for row in rows}
+
+
+@pytest.mark.parametrize(
+    # The saved share has no ISIN, so the rows with one are asked about it.
+    ("choice", "share_answer"), [("different", None), ("existing", "different")]
+)
+def test_column_mapping_answers_about_rows_without_an_isin_are_kept(
+    tmp_path: Path, choice: str, share_answer: str | None
+) -> None:
+    cfg, conn = fresh_db(tmp_path)
+    saved = _save_share_without_isin(conn) if choice == "existing" else None
+    raw = _MAPPED.encode()
+    _import_answering(conn, cfg, raw, "trades.csv", share_answer, mapping=_picked(conn, raw, choice))
+    assert _units(conn) == [D("8"), D("12")]
+    kept_on = _shares_bought(conn, "8")
+    assert saved is None or kept_on == {saved}
+
+    # The next file is read with the saved mapping, which carries the answer.
+    later = _MAPPED.replace("2024-05-14", "2024-08-14").replace("2024-06-03", "2024-08-03").encode()
+    asked = [q.instrument_key for q in preview_import(conn, later, "later.csv").instrument_questions]
+    # A picked share is still asked about once another share of the symbol has an ISIN.
+    assert asked == ([] if choice == "different" else ["EQUITY:CUPID"])
+    _import_answering(conn, cfg, later, "later.csv", share_answer)
+    assert _units(conn) == [D("16"), D("24")]
+    assert _shares_bought(conn, "8") == kept_on
+    conn.close()
+
+
+def test_a_picked_share_without_an_isin_takes_both_sets_of_rows(tmp_path: Path) -> None:
+    cfg, conn = fresh_db(tmp_path)
+    saved = _save_share_without_isin(conn)
+    raw = _MAPPED.encode()
+    res = _import_answering(conn, cfg, raw, "trades.csv", "same", mapping=_picked(conn, raw, "existing"))
+    assert _units(conn) == [D("20")]
+    assert _shares_bought(conn, "8") == _shares_bought(conn, "12") == {saved}
+
+    again, stored, ctx = reread_import_preview(conn, cfg, res.import_file_id)
+    res = commit_reread_import(conn, cfg, again, stored, ctx)
+    assert _units(conn) == [D("20")]
+
+    reverse_import(conn, res.import_file_id)
+    assert _units(conn) == []
+    assert conn.execute("SELECT isin FROM instruments WHERE id = ?", (saved,)).fetchone()[0] is None
+    conn.close()
+
+
+def test_an_automatic_match_is_no_answer_however_the_mapping_comes_back(tmp_path: Path) -> None:
+    _cfg, conn = fresh_db(tmp_path)
+    _save_share_without_isin(conn)
+    raw = _MAPPED.encode()
+    mapping = {"kind": "shares_etf", "account_name": "Example Broking"}
+    for _ in range(3):
+        plan = analyze_mapping(conn, raw, "trades.csv", mapping=mapping)
+        assert plan["can_preview"], (plan["missing"], plan["errors"])
+        # The panel sends the analysed mapping back.
+        mapping = plan["mapping"]
+        with pytest.raises(IngestionError, match=rf"CUPID \({_CUPID}\)"):
+            preview_import(conn, raw, "trades.csv", mapping=mapping)
+    conn.close()
+
+
+def test_a_symbol_with_no_isin_and_no_namesake_is_saved_separately_and_noted(tmp_path: Path) -> None:
+    cfg, conn = fresh_db(tmp_path)
+    raw = _book(
+        "INFOSYS,INE009A01021,2024-05-14,NSE,EQ,EQ,buy,false,3,1400,1,100,2024-05-14T10:00:01\n",
+        "INFY,,2024-06-03,BSE,EQ,A,buy,false,2,1500,2,200,2024-06-03T10:00:02\n",
+    )
+    preview = preview_import(conn, raw, "tradebook-AB1234.csv")
+    (note,) = [w for w in preview.warnings if "ISIN" in w]
+    assert "INFY" in note
+    assert "matched" not in note
+    _import_answering(conn, cfg, raw, "tradebook-AB1234.csv")
+    assert _units(conn) == [D("2"), D("3")]
+    conn.close()
+
+
+def test_upload_and_inbox_preview_say_why_the_file_is_refused(tmp_path: Path) -> None:
+    cfg, conn = fresh_db(tmp_path)
+    client = client_for(cfg, conn)
+    headers = {"X-Chavanni-Request": "1", "Origin": "https://localhost"}
+    upload = client.post(
+        "/api/imports/preview",
+        files={"file": ("tradebook-AB1234.csv", _book(_BUY, _BLANK_BUY), "text/csv")},
+        headers=headers,
+    )
+    assert upload.status_code == 400
+    assert f"CUPID ({_CUPID})" in upload.json()["detail"]
+
+    enqueue_statement(conn, statement=_STATEMENT_WITH_BLANK, producer="mcp_stdio", producer_label="Agent")
+    item_id = conn.execute("SELECT id FROM review_items").fetchone()[0]
+    opened = client.post(
+        f"/api/review-items/{item_id}/preview", json={"owner_choices": {}}, headers=headers
+    )
+    assert opened.status_code == 400
+    assert f"CUPID ({_CUPID})" in opened.json()["detail"]
+    assert conn.execute("SELECT COUNT(*) FROM ledger_events").fetchone()[0] == 0
+    conn.close()

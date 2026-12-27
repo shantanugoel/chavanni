@@ -91,6 +91,14 @@ SCHEDULED_JOBS: tuple[ScheduledJobSpec, ...] = (
         default_cron="0 5 * * 2-6",
     ),
     ScheduledJobSpec(
+        job_name="sync-fund-costs",
+        slug="sync_fund_costs",
+        label="Fund expense ratios (TigZig)",
+        description="Weekly published expense ratios for every mutual fund, for the plan audit",
+        default_enabled="true",
+        default_cron="0 7 * * 0",
+    ),
+    ScheduledJobSpec(
         job_name="evaluate-alerts",
         slug="evaluate_alerts",
         label="Daily alert rules",
