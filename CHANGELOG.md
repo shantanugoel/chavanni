@@ -4,6 +4,9 @@ Notable, user-readable changes for each Chavanni release, newest first. Each ver
 
 ## [Unreleased]
 
+### Added
+- **Missed splits:** after you import a share sale with no matching purchase, Chavanni looks through NSE's files for a split that changed the share's ISIN and puts it in your **Inbox** to approve. It stops looking if you turn off corporate-action sync (#464).
+
 ### Fixed
 - **On phones,** Recent activity no longer cuts off the units and amount, and Reconcile no longer cuts off the units it compares, the difference and **Inspect / fix**. By [Vijay Singh](https://github.com/vijayksingh) (#473).
 - **Holdings:** a share's price chart no longer shows a false crash after a split or bonus. Earlier prices are shown per share as shares are today, by [AjanRaj](https://github.com/ajanraj) (#469).

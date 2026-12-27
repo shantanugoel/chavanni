@@ -11,6 +11,8 @@ from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from pathlib import Path
 
+import httpx
+
 from chavanni.core.backup_encryption import encryption_state, write_encrypted_copies
 from chavanni.core.backup_folders import (
     ALLOWED_BACKUP_KINDS,
@@ -1063,6 +1065,7 @@ def run_corporate_actions_backfill_job(
     *,
     delay_seconds: float = 0.0,
     max_span_days: int | None = 366,
+    http: httpx.Client | None = None,
 ) -> JobResult:
     """Run historical NSE corporate-action backfill under `sync-corporate-actions.lock`."""
     if config.sample_mode:
@@ -1078,6 +1081,7 @@ def run_corporate_actions_backfill_job(
             conn,
             start_date,
             end_date,
+            http=http,
             delay_seconds=delay_seconds,
             max_span_days=max_span_days,
         ),

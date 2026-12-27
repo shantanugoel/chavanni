@@ -287,7 +287,7 @@ def _fetch_pr_zip_day(client: httpx.Client, d: date) -> httpx.Response:
 def _fetch_bundle_bhavcopy(
     client: httpx.Client, d: date
 ) -> tuple[list[BhavcopyRow], str | None]:
-    """Fetch and parse NSE UDiFF bhavcopy for `d` to resolve `(symbol, series) -> ISIN`."""
+    """Fetch and parse the NSE bhavcopy for `d` to resolve `(symbol, series) -> ISIN`."""
     try:
         resp = _fetch_nse_bhavcopy_day(client, d)
     except httpx.HTTPError as exc:
@@ -313,6 +313,10 @@ class _DayShares:
             if r.series in ALLOWED_EQUITY_SERIES:
                 self._by_symbol.setdefault(r.symbol, {}).setdefault(r.isin, r)
 
+    def isins(self, symbol: str) -> frozenset[str]:
+        """Every ISIN the share had that day, in any series."""
+        return frozenset(self._by_symbol.get(symbol, {}))
+
     def find(self, symbol: str, series: str) -> tuple[BhavcopyRow, str] | None:
         """The share and how it matched. A share can move between series such as EQ and BE."""
         exact = self._by_series.get((symbol, series))
@@ -320,6 +324,18 @@ class _DayShares:
             return exact, "bundle_bhavcopy_exact"
         same_symbol = list(self._by_symbol.get(symbol, {}).values())
         return (same_symbol[0], "bundle_bhavcopy_symbol") if len(same_symbol) == 1 else None
+
+
+ShareIsins = dict[str, frozenset[str]]
+
+
+def read_share_isins(
+    client: httpx.Client, day: date, symbols: set[str]
+) -> tuple[ShareIsins, str | None]:
+    """The ISINs `symbols` had in the price file of `day`, or why it couldn't be read."""
+    rows, error = _fetch_bundle_bhavcopy(client, day)
+    shares = _DayShares(rows)
+    return {symbol: shares.isins(symbol) for symbol in symbols}, error
 
 
 class _PriceFiles:

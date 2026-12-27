@@ -28,6 +28,7 @@ from chavanni.core.db.connect import connect_rw, write_tx
 from chavanni.core.feeds.amfi import sync_amfi_nav
 from chavanni.core.feeds.historical_equity import sync_historical_equity_prices
 from chavanni.core.feeds.historical_mf import sync_historical_mf_navs
+from chavanni.core.feeds.missed_isin_changes import find_missed_isin_changes
 from chavanni.core.feeds.nps import sync_nps_nav
 from chavanni.core.feeds.nse_bhavcopy import sync_nse_bhavcopy
 from chavanni.core.ledger.scope import instruments_that_matter
@@ -652,12 +653,14 @@ def _ca_catchup_worker_loop(
                 conn.close()
 
         retrying_lock = False
+        synced = job_name == "sync-corporate-actions"
         if job_name is not None:
             try:
                 exec_job(config, job_name)
                 lock_retries = 0
             except RuntimeError as exc:
                 if "already running" in str(exc).lower():
+                    synced = False
                     if lock_retries < _CA_MAX_LOCK_RETRIES:
                         lock_retries += 1
                         retrying_lock = True
@@ -697,6 +700,17 @@ def _ca_catchup_worker_loop(
                     return
                 _ca_pending = False
             continue
+
+        if synced:
+            try:
+                find_missed_isin_changes(
+                    config,
+                    stop=_ca_pause_event,
+                    lock_retry_seconds=_CA_LOCK_RETRY_DELAY_SECONDS,
+                    max_lock_retries=_CA_MAX_LOCK_RETRIES,
+                )
+            except Exception:
+                log.warning("Looking for missed ISIN changes failed", exc_info=True)
 
         with _state_lock:
             if not _ca_pending or _paused:

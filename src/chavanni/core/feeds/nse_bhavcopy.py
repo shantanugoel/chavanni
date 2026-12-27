@@ -30,6 +30,19 @@ from chavanni.core.tax.fund_class import (
 NSE_BHAVCOPY_URL = (
     "https://nsearchives.nseindia.com/content/cm/BhavCopy_NSE_CM_0_0_0_{ymd}_F_0000.csv.zip"
 )
+# Before 2024 NSE has only its older file, with other column names.
+_FIRST_UDIFF_DAY = date(2024, 1, 1)
+OLD_BHAVCOPY_URL = (
+    "https://nsearchives.nseindia.com/content/historical/EQUITIES/{y}/{mon}/cm{d}{mon}{y}bhav.csv.zip"
+)
+_OLD_COLUMNS = {
+    "SYMBOL": "TckrSymb",
+    "SERIES": "SctySrs",
+    "CLOSE": "ClsPric",
+    "PREVCLOSE": "PrvsClsgPric",
+    "TIMESTAMP": "TradDt",
+}
+_MONTHS = ("JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC")
 BROWSER_HEADERS = {
     "User-Agent": (
         "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
@@ -66,8 +79,12 @@ class BhavcopyRow:
 def parse_bhavcopy_csv(
     text: str, *, stats: dict[str, int] | None = None
 ) -> list[BhavcopyRow]:
-    """Parse NSE UDiFF CM Bhavcopy CSV text."""
+    """Parse NSE CM Bhavcopy CSV text, in the UDiFF layout or the one before 2024."""
     reader = csv.DictReader(io.StringIO(text))
+    date_format = "%Y-%m-%d"
+    if "TIMESTAMP" in (reader.fieldnames or ()):
+        date_format = "%d-%b-%Y"
+        reader.fieldnames = [_OLD_COLUMNS.get(name, name) for name in reader.fieldnames or ()]
     out: list[BhavcopyRow] = []
     for raw in reader:
         isin = str(raw.get("ISIN") or "").strip().upper()
@@ -90,7 +107,7 @@ def parse_bhavcopy_csv(
         if prv is not None and prv <= Decimal("0"):
             prv = None
         try:
-            td = datetime.strptime(dt_str[:10], "%Y-%m-%d").date()
+            td = datetime.strptime(dt_str[:11].strip(), date_format).date()
         except ValueError:
             continue
         if td > today_ist():
@@ -155,6 +172,8 @@ def _upsert_price(conn: sqlite3.Connection, inst_id: int, r: BhavcopyRow) -> Non
 
 
 def _fetch_day(client: httpx.Client, d: date) -> httpx.Response:
+    if d < _FIRST_UDIFF_DAY:
+        return client.get(OLD_BHAVCOPY_URL.format(y=d.year, mon=_MONTHS[d.month - 1], d=f"{d:%d}"))
     return client.get(NSE_BHAVCOPY_URL.format(ymd=d.strftime("%Y%m%d")))
 
 
