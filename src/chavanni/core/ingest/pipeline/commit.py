@@ -1565,7 +1565,6 @@ def _import_transaction(
     inst_meta_cache: dict[int, tuple[str, str]] = {}
     for diff in preview.diff_events:
         if diff.status == "problem":
-            skipped_dups += 1
             continue
         if diff.status == "duplicate" and not _duplicate_row_is_now_new(diff):
             continue

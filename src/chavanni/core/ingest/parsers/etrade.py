@@ -1428,6 +1428,8 @@ def _parse_cash_transactions(
 
     credits: dict[tuple[date, str], list[tuple[str, Decimal]]] = defaultdict(list)
     withholdings: dict[tuple[date, str], list[tuple[str, Decimal]]] = defaultdict(list)
+    # Days whose rows can't be netted safely: real files' reversal layout is unknown.
+    reversed_pairs: dict[tuple[date, str], str] = {}
     pair_order: list[tuple[date, str]] = []
     seen_pairs: set[tuple[date, str]] = set()
     drip_companies: set[str] = set()
@@ -1451,8 +1453,10 @@ def _parse_cash_transactions(
             continue
 
         m_div = _DIVIDEND_REC_PAY_RE.match(desc)
-        if m_div and val > 0:
-            company = _clean_text(m_div.group("company"))
+        m_wh = None if m_div else _WITHHOLDING_RE.match(desc)
+        m_pair = m_div or m_wh
+        if m_pair and val != 0:
+            company = _clean_text(m_pair.group("company"))
             ckey = _normalize_company_key(company)
             if not ckey:
                 continue
@@ -1460,20 +1464,12 @@ def _parse_cash_transactions(
             if pkey not in seen_pairs:
                 seen_pairs.add(pkey)
                 pair_order.append(pkey)
-            credits[pkey].append((company, val))
-            continue
-
-        m_wh = _WITHHOLDING_RE.match(desc)
-        if m_wh and val < 0:
-            company = _clean_text(m_wh.group("company"))
-            ckey = _normalize_company_key(company)
-            if not ckey:
-                continue
-            pkey = (t_date, ckey)
-            if pkey not in seen_pairs:
-                seen_pairs.add(pkey)
-                pair_order.append(pkey)
-            withholdings[pkey].append((company, abs(val)))
+            if m_div and val > 0:
+                credits[pkey].append((company, val))
+            elif m_wh and val < 0:
+                withholdings[pkey].append((company, abs(val)))
+            else:
+                reversed_pairs.setdefault(pkey, company)
             continue
 
         m_drip = _DRIP_RE.match(desc)
@@ -1497,6 +1493,13 @@ def _parse_cash_transactions(
 
     for pkey in pair_order:
         t_date, ckey = pkey
+        if pkey in reversed_pairs:
+            warnings.append(
+                f"Skipped {reversed_pairs[pkey]} on {t_date.isoformat()}: the file takes back a "
+                "dividend or returns tax for that day, so nothing from that day is added. Enter "
+                "the net dividend by hand, and check any already saved for that day."
+            )
+            continue
         cred_list = credits.get(pkey, [])
         wh_list = withholdings.get(pkey, [])
         if not cred_list:

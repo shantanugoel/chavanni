@@ -1798,6 +1798,81 @@ def preview_statement(
             f"{', '.join(names)} (manage in Settings → Sync & Backups)."
         )
 
+    # Cross-file RSU integrity checks for new/conflict rows against active ledger entries:
+    # refuse combining withheld shares with linked cover sales, cover sales dated before their
+    # vest, or reusing the same vest key on a different date for the same owner & instrument group.
+    # Marked before the trial import, which leaves problem rows out of the holding changes.
+    # For E*TRADE files, also run during re-read so per-row problem marks stay consistent across
+    # re-read and undo replay.
+    run_rsu_cross_file = (not already_imported and not is_reread) or (
+        is_reread and parsed.source_kind in ("etrade_gl", "etrade_benefit_history")
+    )
+    if run_rsu_cross_file:
+        from chavanni.core.rsu import (
+            rsu_linked_vest_key,
+            rsu_vest_key,
+            validate_rsu_cross_file_event,
+        )
+
+        parsed_acc_by_key = {a.account_key: a for a in parsed.accounts}
+        for idx, diff in enumerate(diff_events):
+            if diff.status not in ("new", "conflict"):
+                continue
+            ev = diff.event
+            if ev.event_type == "SELL":
+                if not rsu_linked_vest_key(ev.detail):
+                    continue
+            elif ev.event_type == "RSU_VEST":
+                if not rsu_vest_key(ev.detail):
+                    continue
+            else:
+                continue
+            inst_obj = parsed.instruments.get(ev.instrument_key)
+            if inst_obj is None:
+                continue
+            inst_row_chk = _find_existing_instrument(
+                conn,
+                inst_obj,
+                pinned_id=inst_pins.get(ev.instrument_key),
+            )
+            if inst_row_chk is None:
+                continue
+            inst_id_chk = int(inst_row_chk["id"])
+            acc_obj = parsed_acc_by_key.get(ev.account_key)
+            eff_pan_chk = (
+                effective_pan_by_key.get(ev.account_key)
+                or (acc_obj.holder_pans[0] if acc_obj and acc_obj.holder_pans else None)
+                or assumed_pan
+            )
+            try:
+                validate_rsu_cross_file_event(
+                    conn,
+                    instrument_id=inst_id_chk,
+                    owner_pan=eff_pan_chk,
+                    event_type=ev.event_type,
+                    trade_date=ev.trade_date,
+                    detail=ev.detail,
+                )
+            except ValueError as exc:
+                # For E*TRADE G&L and BenefitHistory, mark a clashing cover/vest row as a per-row
+                # problem instead of aborting unrelated rows in the same workbook.
+                if (parsed.source_kind == "etrade_gl" and ev.event_type == "SELL") or (
+                    parsed.source_kind == "etrade_benefit_history" and ev.event_type == "RSU_VEST"
+                ):
+                    msg = redact_text(str(exc))
+                    diff_events[idx] = dataclasses.replace(
+                        diff,
+                        status="problem",
+                        reason=msg,
+                    )
+                    label = "cover sale" if ev.event_type == "SELL" else "RSU vest"
+                    warnings.append(
+                        f"Skipped {label} on {ev.trade_date.isoformat()} for "
+                        f"{inst_obj.name}: {msg}"
+                    )
+                    continue
+                raise IngestionError(str(exc)) from exc
+
     settled_depository, depository_groups, diff_events = _preview_depository_groups(
         conn,
         parsed=parsed,
@@ -2308,80 +2383,8 @@ def preview_statement(
         answered = {*inst_pins, *inst_answered_different}
         _refuse_blank_isin_beside_isin(conn, parsed.instruments, adds_something - answered - asked)
 
-    # Cross-file RSU integrity checks for new/conflict rows against active ledger entries:
-    # refuse combining withheld shares with linked cover sales, cover sales dated before their
-    # vest, or reusing the same vest key on a different date for the same owner & instrument group.
-    # For E*TRADE files, also run during re-read so per-row problem marks stay consistent across
-    # re-read and undo replay.
-    run_rsu_cross_file = (not already_imported and not is_reread) or (
-        is_reread and parsed.source_kind in ("etrade_gl", "etrade_benefit_history")
-    )
     if run_rsu_cross_file:
-        from chavanni.core.rsu import (
-            active_vests_for_key,
-            rsu_linked_vest_key,
-            rsu_vest_key,
-            validate_rsu_cross_file_event,
-        )
-
-        parsed_acc_by_key = {a.account_key: a for a in parsed.accounts}
-        for idx, diff in enumerate(safe_diff_events):
-            if diff.status not in ("new", "conflict"):
-                continue
-            ev = diff.event
-            if ev.event_type == "SELL":
-                if not rsu_linked_vest_key(ev.detail):
-                    continue
-            elif ev.event_type == "RSU_VEST":
-                if not rsu_vest_key(ev.detail):
-                    continue
-            else:
-                continue
-            inst_obj = parsed.instruments.get(ev.instrument_key)
-            if inst_obj is None:
-                continue
-            inst_row_chk = _find_existing_instrument(
-                conn,
-                inst_obj,
-                pinned_id=inst_pins.get(ev.instrument_key),
-            )
-            if inst_row_chk is None:
-                continue
-            inst_id_chk = int(inst_row_chk["id"])
-            acc_obj = parsed_acc_by_key.get(ev.account_key)
-            eff_pan_chk = (
-                effective_pan_by_key.get(ev.account_key)
-                or (acc_obj.holder_pans[0] if acc_obj and acc_obj.holder_pans else None)
-                or assumed_pan
-            )
-            try:
-                validate_rsu_cross_file_event(
-                    conn,
-                    instrument_id=inst_id_chk,
-                    owner_pan=eff_pan_chk,
-                    event_type=ev.event_type,
-                    trade_date=ev.trade_date,
-                    detail=ev.detail,
-                )
-            except ValueError as exc:
-                # For E*TRADE G&L and BenefitHistory, mark a clashing cover/vest row as a per-row
-                # problem instead of aborting unrelated rows in the same workbook.
-                if (parsed.source_kind == "etrade_gl" and ev.event_type == "SELL") or (
-                    parsed.source_kind == "etrade_benefit_history" and ev.event_type == "RSU_VEST"
-                ):
-                    msg = redact_text(str(exc))
-                    safe_diff_events[idx] = dataclasses.replace(
-                        diff,
-                        status="problem",
-                        reason=msg,
-                    )
-                    label = "cover sale" if ev.event_type == "SELL" else "RSU vest"
-                    warnings.append(
-                        f"Skipped {label} on {ev.trade_date.isoformat()} for "
-                        f"{inst_obj.name}: {msg}"
-                    )
-                    continue
-                raise IngestionError(str(exc)) from exc
+        from chavanni.core.rsu import active_vests_for_key
 
         # Informational FMV cross-check for E*TRADE G&L against existing RSU vests (never modifies
         # stored vest cost).

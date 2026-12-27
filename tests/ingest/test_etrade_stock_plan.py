@@ -910,9 +910,14 @@ def test_skipped_cover_sale_survives_undo_and_reread(tmp_path: Path) -> None:
 
         p_gl = preview_import(conn, gl, "G&L_2025.xlsx", pan_confirmations=confs)
         assert sum(1 for d in p_gl.diff_events if d.status == "problem") == 1
-        assert p_gl.new_count == 1
+        assert (p_gl.new_count, p_gl.duplicate_count) == (1, 0)
+        # Only the 6-share sale changes holdings; the skipped 14 are not counted.
+        assert [w for w in p_gl.warnings if w.startswith("Holdings")] == [
+            "Holdings for ACME: removes 6 units."
+        ]
         res_gl = commit_import(conn, cfg, p_gl, gl, pan_confirmations=confs)
-        assert res_gl.inserted_events == 1
+        assert (res_gl.inserted_events, res_gl.skipped_duplicates) == (1, 0)
+        assert any(w.startswith("Skipped cover sale on 2025-05-15 for ACME:") for w in res_gl.warnings)
 
         p_cash = preview_import(conn, cash, "Cash_2025.xlsx", pan_confirmations=confs)
         acme_id = p_cash.instrument_questions[0].candidates[0].instrument_id
@@ -945,6 +950,82 @@ def test_skipped_cover_sale_survives_undo_and_reread(tmp_path: Path) -> None:
         p_bh_again = preview_import(conn, bh, "BenefitHistory.xlsx", pan_confirmations=confs)
         res_bh_again = commit_import(conn, cfg, p_bh_again, bh, pan_confirmations=confs)
         assert res_bh_again.inserted_events == 1
+    finally:
+        conn.close()
+
+
+def test_cash_days_with_a_reversal_are_left_out_whole() -> None:
+    """A day with a negative dividend or returned tax gives nothing, and says which day."""
+    paid = "ACME CORP REC 05/15/2025 PAY 06/01/2025"
+    tax = "ACME CORP NON RESIDENT WITHHOLDING"
+    beta = "BETA INC REC 05/15/2025 PAY 06/01/2025"
+    cash = make_cash_transactions_xlsx(
+        [
+            # Tax returned and taken again.
+            ("06/01/2025", paid, 100),
+            ("06/01/2025", tax, -25),
+            ("06/01/2025", tax, 25),
+            ("06/01/2025", tax, -15),
+            # Another company on the same day is unaffected.
+            ("06/01/2025", beta, 40),
+            ("06/01/2025", "BETA INC NON RESIDENT WITHHOLDING", -10),
+            # Dividend reversed and paid again.
+            ("07/01/2025", paid, 100),
+            ("07/01/2025", paid, -100),
+            ("07/01/2025", paid, 100),
+            # Only reversal rows.
+            ("08/01/2025", paid, -100),
+            ("08/05/2025", tax, 25),
+            ("09/01/2025", paid, 50),
+            ("09/01/2025", tax, -5),
+            ("09/02/2025", "SOMETHING ELSE", 1),
+        ]
+    )
+    stmt = parse(detect(cash, "Cash.xlsx", None), cash, "Cash.xlsx")
+    assert [
+        (e.instrument_key, e.trade_date, e.amount, e.detail.get("foreign_tax_withheld"))
+        for e in stmt.events
+    ] == [
+        ("ETRADE_CO:BETA INC", date(2025, 6, 1), Decimal("40.00"), "10"),
+        ("ETRADE_CO:ACME CORP", date(2025, 9, 1), Decimal("50.00"), "5"),
+    ]
+    assert stmt.warnings == [
+        f"Skipped ACME CORP on {day}: the file takes back a dividend or returns tax for that "
+        "day, so nothing from that day is added. Enter the net dividend by hand, and check any "
+        "already saved for that day."
+        for day in ("2025-06-01", "2025-07-01", "2025-08-01", "2025-08-05")
+    ] + ["Skipped 1 unrecognized row(s) in E*TRADE Cash Transactions."]
+
+
+def test_vest_skipped_for_a_saved_cover_sale_adds_no_units(tmp_path: Path) -> None:
+    gl = make_gl_expanded_xlsx(
+        [
+            {"symbol": "ACME", "plan_type": "RS", "qty": 4, "date_sold": "05/15/2025", "proceeds_per_share": 100, "total_proceeds": 400, "order_number": "ORD-COV", "order_type": "Sell-to-Cover", "vest_date": "05/15/2025", "grant_number": "GR-1"},
+        ]
+    )
+    bh = make_benefit_history_xlsx(
+        rs_rows=[
+            {"record_type": "Grant", "symbol": "ACME", "grant_number": "GR-1", "granted_qty": 10},
+            {"record_type": "Event", "symbol": "ACME", "grant_number": "GR-1", "event_date": "05/15/2025", "event_type": "Shares released", "event_qty": 6},
+            {"record_type": "Vest Schedule", "symbol": "ACME", "grant_number": "GR-1", "vest_period": "1", "vest_date": "05/15/2025", "released_qty": 10, "released_amount": 0, "total_taxes_paid": 400},
+            {"record_type": "Tax Withholding", "symbol": "ACME", "grant_number": "GR-1", "vest_period": "1", "tax_description": "Federal", "taxable_gain": 1000, "effective_tax_rate": "40%", "withholding_amount": 400},
+        ]
+    )
+
+    cfg, conn = _fresh_db(tmp_path)
+    try:
+        p_gl = preview_import(conn, gl, "G&L_2025.xlsx")
+        confs = {u.account_key: PAN_A for u in p_gl.unconfirmed_accounts}
+        p_gl = preview_import(conn, gl, "G&L_2025.xlsx", pan_confirmations=confs)
+        commit_import(conn, cfg, p_gl, gl, pan_confirmations=confs)
+
+        p_bh = preview_import(conn, bh, "BenefitHistory.xlsx", pan_confirmations=confs)
+        assert [d.status for d in p_bh.diff_events] == ["problem"]
+        assert (p_bh.new_count, p_bh.duplicate_count) == (0, 0)
+        assert not any(w.startswith("Holdings") for w in p_bh.warnings)
+        res = commit_import(conn, cfg, p_bh, bh, pan_confirmations=confs)
+        assert (res.inserted_events, res.skipped_duplicates) == (0, 0)
+        assert any(w.startswith("Skipped RSU vest on 2025-05-15 for ACME:") for w in res.warnings)
     finally:
         conn.close()
 
