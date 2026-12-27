@@ -53,6 +53,7 @@ from chavanni.core.ledger.quality import (
     PRICE_STALE,
     UNRECORDED_US_SPLIT,
     holding_quality,
+    returns_quality,
 )
 from chavanni.core.seed_demo import refresh_sample_us_data
 from chavanni.core.settings import set_app_settings
@@ -2192,7 +2193,7 @@ def test_twr_leaves_out_a_split_share_only_for_a_period_that_needs_its_value(
     assert (overview.twr_pct, overview.twr_excluded_count) == ("54.5", 1)
     assert counted in overview.returns_left_out
     assert (
-        "TWR also leaves out 1 instrument with a split that isn't recorded."
+        "XIRR and TWR also leave out 1 instrument with a split that isn't recorded."
         in overview.lead_sentence
     )
     assert "sale or transfer out" not in overview.lead_sentence
@@ -2301,4 +2302,84 @@ def test_shares_a_merger_credits_after_an_unrecorded_split_leave_the_value_unkno
 
     assert (holding.units, holding.market_value) == (110, None)
     assert _reasons(conn, inst_id)[PRICE_MISSING].detail == _SPLIT_UNRECORDED
+    conn.close()
+
+
+def test_a_split_share_with_no_prices_is_counted_once_and_not_blamed_on_a_sale(
+    tmp_path: Path,
+) -> None:
+    cfg, conn, inst_id = _split_env(
+        tmp_path,
+        [
+            ("OPENING_LOT", "2024-01-16", "10", "0", "0"),
+            ("TRANSFER_IN", "2024-09-16", "100", "0", "0"),
+        ],
+    )
+    with write_tx(conn):
+        _, other_id = _add_us_holding(conn, trades=[("BUY", "2024-01-16", "1", "180.00", "180.00")])
+        conn.execute(
+            "UPDATE instruments SET metadata = ? WHERE id = ?",
+            ('{"yahoo_us_unrecorded_split_dates": ["2024-06-10"]}', inst_id),
+        )
+    _add_price(conn, other_id, "2024-01-16", "180")
+    ledger = load_ledger(conn, as_of=_SPLIT_END)
+
+    overview = compute_overview(
+        ledger, conn, cfg, pan=None, bucket="all", period="ALL", today=_SPLIT_END
+    )
+    assert "sale or transfer out" not in overview.lead_sentence
+    assert (
+        "XIRR and TWR also leave out 1 instrument with a split that isn't recorded."
+        in overview.lead_sentence
+    )
+    holdings = compute_holdings(ledger)
+    quality = returns_quality(
+        returns_left_out(ledger),
+        holdings,
+        {h.instrument_id: holding_quality(ledger, h) for h in holdings},
+        ledger=ledger,
+        reconcile_rows=[],
+        mode="twr",
+        extra_split_excluded_ids=twr_and_series(ledger, _SPLIT_END, _SPLIT_END).split_excluded_ids,
+    )
+    assert [r.count for r in quality.reasons if r.code == UNRECORDED_US_SPLIT] == [1]
+
+    # In May the split hadn't happened, so only the price is missing.
+    in_may = returns_left_out(load_ledger(conn, as_of=date(2024, 5, 31)))
+    assert UNRECORDED_US_SPLIT not in in_may.reasons[inst_id]
+    conn.close()
+
+
+def test_an_older_split_from_before_any_price_does_not_hide_earlier_returns(tmp_path: Path) -> None:
+    _cfg, conn, inst_id = _split_env(tmp_path, [_BUY_BEFORE_SPLIT, _BUY_AFTER_SPLIT])
+    _sync_split(conn, inst_id)
+    with write_tx(conn):
+        conn.execute(
+            "UPDATE instruments SET metadata = json_set(metadata, "
+            "'$.yahoo_us_unrecorded_split_dates', json(?)) WHERE id = ?",
+            ('["2021-07-20", "2024-06-10"]', inst_id),
+        )
+    ledger = load_ledger(conn, as_of=_SPLIT_END)
+
+    assert twr_and_series(ledger, _YEAR_START, date(2024, 5, 31)).twr_pct == Decimal("64.7")
+    conn.close()
+
+
+def test_schedule_fa_prices_each_persons_units_after_an_unrecorded_split(tmp_path: Path) -> None:
+    # The first person bought only after the split; the second still holds the old count.
+    _cfg, conn, inst_id = _split_env(tmp_path, [_BUY_AFTER_SPLIT])
+    _add_second_person(conn, inst_id, _BUY_BEFORE_SPLIT)
+    set_tax_residency(conn, PAN_A, "2024-25", True)
+    _sync_split(conn, inst_id, end=_YEAR_END, every_day=True)
+    with write_tx(conn):
+        conn.execute(
+            "INSERT INTO prices (instrument_id, as_of, source, price, currency) "
+            "VALUES (?, '2024-12-31', 'yahoo_us', '136', 'USD')",
+            (inst_id,),
+        )
+
+    sheet, unpriced = _schedule_fa(conn, inst_id)
+
+    assert _YEAR_END not in unpriced
+    assert [r.closing.amount for r in sheet.rows] == [100 * 136 * 85]
     conn.close()

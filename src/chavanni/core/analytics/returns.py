@@ -1024,15 +1024,16 @@ def _scope_return_reasons(
         for iid in nps_partial_instruments:
             base[iid].add(NPS_SCHEME_CHANGE)
     # TWR judges a share with an unrecorded split by the values its period needs
-    # (`twr_and_series`), not by the price of one row or of today. With no price even before the
+    # (`twr_and_series`), not by the price of one row or of today. With no price from before any
     # split, those values would be cost, so the reasons stand.
     split_judged_later: dict[int, date] = {}
     if twr:
         for inst_id in unrecorded_split_instruments(ledger):
-            split_day = unrecorded_splits(ledger, inst_id)[0]
-            day_before = split_day - timedelta(days=1)
-            if price_on_status(ledger, inst_id, day_before, pan=pan)[0] is not None:
-                split_judged_later[inst_id] = split_day
+            for split_day in unrecorded_splits(ledger, inst_id):
+                day_before = split_day - timedelta(days=1)
+                if price_on_status(ledger, inst_id, day_before, pan=pan)[0] is not None:
+                    split_judged_later[inst_id] = split_day
+                    break
     for ev in rows:
         if (
             ev.id in own_event_ids
@@ -1117,7 +1118,7 @@ def _scope_return_reasons(
         if pt is None:
             if fx_missing is not None:
                 base[inst_id].add(FX_RATE_MISSING)
-            elif unrecorded_splits(ledger, inst_id):
+            elif any(day <= cutoff for day in unrecorded_splits(ledger, inst_id)):
                 base[inst_id].add(UNRECORDED_US_SPLIT)
             else:
                 base[inst_id].add(PRICE_MISSING)

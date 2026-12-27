@@ -3722,7 +3722,9 @@ def returns_quality(
                 mode_reasons[iid] = (*existing_codes, FX_RATE_MISSING)
     if mode == "twr":
         for iid in extra_split_excluded_ids:
-            mode_reasons[iid] = (*mode_reasons.get(iid, ()), UNRECORDED_US_SPLIT)
+            existing_codes = mode_reasons.get(iid, ())
+            if UNRECORDED_US_SPLIT not in existing_codes:
+                mode_reasons[iid] = (*existing_codes, UNRECORDED_US_SPLIT)
     excluded_ids = set(mode_reasons)
     holdings_by_id = {h.instrument_id: h for h in holdings}
     raw: list[QualityReason] = []
