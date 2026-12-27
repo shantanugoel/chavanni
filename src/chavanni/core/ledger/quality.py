@@ -32,7 +32,7 @@ from chavanni.core.number_format import format_inr, format_units
 from chavanni.core.secrets import mask_pan
 
 if TYPE_CHECKING:
-    from chavanni.core.ledger.models import MatchedMove
+    from chavanni.core.ledger.models import ListedSplit, MatchedMove
 
 COST_UNKNOWN = "cost_unknown"
 PURCHASE_DATE_UNKNOWN = "purchase_date_unknown"
@@ -49,8 +49,8 @@ DISPOSAL_VALUE_UNKNOWN = "disposal_value_unknown"
 # Units are held but there is no current price, so their value and return cannot be worked out
 # (issue #111).
 PRICE_MISSING = "price_missing"
-# Yahoo Finance reports a US split whose corporate action is not yet recorded, so newer prices
-# are withheld to avoid a wrong valuation (#332).
+# A price source or exchange file lists a split or bonus that no corporate action records, so
+# prices that count shares differently are not used. The code says "us" for API compatibility.
 UNRECORDED_US_SPLIT = "unrecorded_us_split"
 # A foreign-currency trade, dividend or valuation has no exchange rate on its required date (#329).
 FX_RATE_MISSING = "fx_rate_missing"
@@ -691,7 +691,7 @@ _REASON_SPECS: dict[str, ReasonSpec] = {
     UNRECORDED_US_SPLIT: ReasonSpec(
         UNRECORDED_US_SPLIT,
         "Split not recorded",
-        "Yahoo Finance shows a split that no recorded action matches by date. Check the split so prices can update.",
+        "A price source lists a split or bonus that no recorded action matches. Check it so prices can update.",
         UNKNOWN,
         "/holdings",
         "Check split",
@@ -3045,6 +3045,9 @@ def holding_quality(
                 )
             )
 
+    if h.units > _ZERO or getattr(h, "pending_bonus_units", _ZERO) > _ZERO:
+        reasons.extend(_listed_split_reasons(ledger, h.instrument_id, pan=pan, value=market_value))
+
     lookups_on = getattr(ledger, "per_holding_lookups_enabled", True)
     can_enter_price = kind in ("equity", "etf", "mutual_fund", "sgb")
     h_fx_missing = getattr(h, "fx_missing_date", None)
@@ -3199,6 +3202,43 @@ def holding_quality(
     )
 
 
+def _split_noun(listed: Mapping[date, ListedSplit], days: Sequence[date]) -> str:
+    """"split", "bonus" or "split or bonus" for the listed actions on `days`."""
+    kinds = {listed[d].kind if d in listed else "split" for d in days}
+    return kinds.pop() if len(kinds) == 1 else "split or bonus"
+
+
+def _listed_split_reasons(
+    ledger, instrument_id: int, *, pan: str | None, value: Decimal | None
+) -> list[QualityReason]:
+    """An Indian split or bonus to record, where shares are still counted as before it."""
+    from chavanni.core.ledger.engine import splits_over_held_units
+
+    listed = {s.day: s for s in ledger.listed_splits.get(instrument_id, ())}
+    if not listed:
+        return []
+    days = splits_over_held_units(ledger, instrument_id, pan=pan)
+    if not days:
+        return []
+    named = ", ".join(d.isoformat() for d in days)
+    if len(days) == 1:
+        subject, it = f"A {_split_noun(listed, days)} on {named} isn't", "it"
+    else:
+        subject, it = f"Splits or bonuses on {named} aren't", "them"
+    return [
+        make_reason(
+            UNRECORDED_US_SPLIT,
+            value=value,
+            detail=(
+                f"{subject} recorded, so later prices aren't used for shares held before. "
+                f"Record {it} on this holding, or approve {it} in the Inbox."
+            ),
+            link_path=f"/holdings?instrument={instrument_id}",
+            link_label="Record split",
+        )
+    ]
+
+
 def _split_date_price_reason(
     ledger, instrument_id: int, *, priced_part: tuple[int, int, Decimal] | None = None
 ) -> QualityReason | None:
@@ -3213,12 +3253,14 @@ def _split_date_price_reason(
             link_path=link_path,
             link_label="Check split date",
         )
-    days = [d.isoformat() for d in unrecorded_splits(ledger, instrument_id) if d <= ledger.as_of]
+    days = [d for d in unrecorded_splits(ledger, instrument_id) if d <= ledger.as_of]
     if not days:
         return None
     one = len(days) == 1
+    listed = {s.day: s for s in ledger.listed_splits.get(instrument_id, ())}
+    noun = _split_noun(listed, days) if one else "splits"
     until = (
-        f"until the split{'' if one else 's'} on {', '.join(days)} "
+        f"until the {noun} on {', '.join(d.isoformat() for d in days)} "
         f"{'is' if one else 'are'} recorded."
     )
     if priced_part is None:

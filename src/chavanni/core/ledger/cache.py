@@ -15,8 +15,8 @@ Tables whose content can change a cached ledger result (all read by `load_ledger
 `pans`, `accounts`, `account_links`, `instruments`, `ledger_events`, `corporate_actions`,
 `prices`, `scheme_classification`, `nav_2018_01_31`, `statement_snapshots`, `import_files`,
 `import_file_coverage`, `skipped_conflicts`, `mf_portfolio_holdings`, `statement_account_lists`,
-`instrument_links`, `fund_expense_ratios`, and `import_commits` for the sales E*TRADE's Benefit
-History lists.
+`instrument_links`, `fund_expense_ratios`, `import_commits` for the sales E*TRADE's Benefit
+History lists, and `corporate_action_feed` and rejected `review_items` for listed splits.
 """
 
 from __future__ import annotations
@@ -35,6 +35,7 @@ from chavanni.core.db.connect import connect_rw
 from chavanni.core.ledger.engine import load_ledger, replay_lots
 from chavanni.core.ledger.exit_loads import TERMS_DOWNLOADED_SQL
 from chavanni.core.ledger.expense_ratios import LEDGER_FUND_ROWS_SQL
+from chavanni.core.ledger.listed_splits import DECLINED_ITEMS_SQL, EXCHANGE_ROWS_SQL
 from chavanni.core.ledger.models import (
     LEDGER_BASIS_BOOK,
     LEDGER_BASIS_NATIVE,
@@ -158,6 +159,16 @@ def _fingerprint_and_foreign(conn: sqlite3.Connection) -> tuple[bytes, bool]:
     )
     _hash_query(h, conn, "fund_expense_ratios", LEDGER_FUND_ROWS_SQL, ())
     _hash_query(h, conn, "fund_exit_loads_downloaded", TERMS_DOWNLOADED_SQL, ())
+    # Only what decides whether a listed split counts: a sync re-reads the same rows daily.
+    _hash_query(
+        h, conn, "corporate_action_feed",
+        "SELECT source, isin, ex_date, event_category, raw_purpose, detail_json "
+        f"{EXCHANGE_ROWS_SQL.format(marks=loaded_in[1:-1])} ORDER BY id",
+        loaded_p,
+    )
+    _hash_query(
+        h, conn, "review_items", f"SELECT id, payload_json {DECLINED_ITEMS_SQL} ORDER BY id", ()
+    )
     _hash_query(
         h, conn, "app_settings",
         "SELECT key, value FROM app_settings WHERE key = 'per_holding_lookups_enabled'",

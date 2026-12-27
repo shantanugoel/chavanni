@@ -7,6 +7,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import date
 from decimal import Decimal
+from fractions import Fraction
 from functools import lru_cache
 from typing import TYPE_CHECKING, Any, NamedTuple
 
@@ -577,6 +578,23 @@ class CorporateAction:
 
 
 @dataclass(frozen=True, slots=True)
+class ListedSplit:
+    """A split or bonus of an Indian share that an exchange file or Yahoo lists (`listed_splits`)."""
+
+    day: date  # the ex-date; an exchange's wins over Yahoo's
+    kind: str  # "split", "bonus" or "split or bonus", for messages
+    factor: Fraction  # units after it for one before
+    missing: Fraction  # the part of `factor` that no recorded action gives; 1 when recorded
+    # The first and last of the days that sources and the recorded action give for it.
+    first_day: date
+    last_day: date
+
+    @property
+    def recorded(self) -> bool:
+        return self.missing == 1
+
+
+@dataclass(frozen=True, slots=True)
 class BonusEffect:
     """What one bonus did to one account (issue #25), recorded by the replay that applied it.
 
@@ -1100,6 +1118,8 @@ class Ledger:
     # What E*TRADE's Benefit History says about sales it gives no proceeds to record with.
     benefit_histories: tuple[BenefitHistory, ...] = ()
     per_holding_lookups_enabled: bool = True
+    # Per share, oldest first. Splits whose Inbox suggestion was rejected aren't listed.
+    listed_splits: dict[int, tuple[ListedSplit, ...]] = field(default_factory=dict)
 
     @property
     def listed_events(self) -> list[LedgerEvent]:

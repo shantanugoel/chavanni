@@ -21,6 +21,7 @@ from urllib.parse import urlparse
 
 from chavanni.core.account_labels import account_label as format_account_label
 from chavanni.core.clock import today_ist
+from chavanni.core.feeds.ca_ratios import SAME_ACTION_DAYS
 from chavanni.core.ingest.models import IngestionError
 from chavanni.core.ingest.pipeline.common import _detail_dict
 from chavanni.core.ingest.pipeline.undo import (
@@ -1159,11 +1160,6 @@ def _resolve_op_instrument_id(conn: sqlite3.Connection, op: Mapping[str, Any]) -
     return None
 
 
-# People also enter a bonus or split by the day it was credited. A company never repeats one with
-# the same ratio this soon.
-_SAME_ACTION_DAYS = 45
-
-
 def all_ops_already_recorded(conn: sqlite3.Connection, ops: Sequence[Mapping[str, Any]]) -> bool:
     """Return True if every corporate action op in `ops` is already live in `corporate_actions`."""
     if not ops:
@@ -1186,7 +1182,7 @@ def all_ops_already_recorded(conn: sqlite3.Connection, ops: Sequence[Mapping[str
               AND abs(julianday(ex_date) - julianday(?)) <= ?
               AND instrument_id IN ({",".join("?" for _ in group_ids)})
             """,
-            (kind, ex_date, _SAME_ACTION_DAYS if kind in ("SPLIT", "BONUS") else 0, *group_ids),
+            (kind, ex_date, SAME_ACTION_DAYS if kind in ("SPLIT", "BONUS") else 0, *group_ids),
         ).fetchall()
         matched = False
         for row in rows:

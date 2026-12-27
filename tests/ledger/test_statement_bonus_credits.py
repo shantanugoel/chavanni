@@ -23,12 +23,13 @@ from casparser.types import (
     TransactionData,
 )
 
+from chavanni.core.analytics.returns import twr_and_series
 from chavanni.core.db.connect import write_tx
 from chavanni.core.ingest.pipeline import commit_import, preview_import
 from chavanni.core.ledger.corporate_actions import CorporateActionError, parse_draft
-from chavanni.core.ledger.engine import load_ledger, replay_lots
+from chavanni.core.ledger.engine import compute_holdings, load_ledger, replay_lots
 from chavanni.core.ledger.mutations import edit_event
-from chavanni.core.ledger.quality import is_bonus_credit
+from chavanni.core.ledger.quality import holding_quality, is_bonus_credit
 from chavanni.core.tax.bonus_stripping import (
     statement_bonus_credit_prefills,
     statement_bonus_difference_notes,
@@ -1059,3 +1060,169 @@ def test_random_broker_and_demat_histories_equal_the_bonus_entered_by_hand(tmp_p
             results.append((_pan_units(w), [(r.gain, r.units) for r in gains.rows]))
             w.conn.close()
         assert results[0] == results[1], seed
+
+
+# --- Statements that already count an unrecorded split or bonus ------------------------------
+
+_SPLIT_DAY = date(2025, 6, 16)
+_AS_OF = date(2026, 12, 10)
+
+
+def _listed_split(w: World, purpose: str = "FV SPLT FRM RS 10 TO RS 5") -> None:
+    with write_tx(w.conn):
+        w.conn.execute(
+            "INSERT INTO corporate_action_feed (source, exchange, trade_date, ex_date, symbol, "
+            "isin, raw_purpose, event_category, source_file, source_url, fetched_at) "
+            "VALUES ('nse_pr_bc', 'NSE', '2025-06-16', '2025-06-16', 'ALPHA', 'INE000A01011', ?, "
+            "'split', 'f', 'u', '2026-01-01')",
+            (purpose,),
+        )
+
+
+def _split_holding(w: World, bought: str = "10") -> int:
+    """Shares bought at 200 before a listed 2:1 split, with closes of 200 then and 100 now."""
+    inst = w.instrument()
+    if bought != "0":
+        w.buy(w.acc_a, inst, "2025-01-08", bought, str(200 * int(bought)))
+    w.price(inst, "200", "2025-06-13")
+    w.price(inst, "100", "2026-12-09")
+    _listed_split(w)
+    return inst
+
+
+def _balance(w: World, acc: int, inst: int, on: str, qty: str) -> None:
+    w.event(
+        acc,
+        inst,
+        "OPENING_LOT",
+        on,
+        qty,
+        "0",
+        detail={
+            "demat_opening_balance": True,
+            "opening_balance_only": True,
+            "cost_known": False,
+            "acquired_known": False,
+        },
+    )
+
+
+def _value(w: World, inst: int, as_of: date = _AS_OF) -> tuple[Decimal, Decimal | None, bool]:
+    """Units, value, and whether the split is still asked for."""
+    ledger = load_ledger(w.conn, as_of=as_of)
+    holding = next(h for h in compute_holdings(ledger) if h.instrument_id == inst)
+    codes = {r.code for r in holding_quality(ledger, holding).reasons}
+    return holding.units, holding.market_value, "unrecorded_us_split" in codes
+
+
+def test_a_holding_known_only_from_later_statements_needs_no_split(world: World) -> None:
+    inst = _split_holding(world, "0")
+    _balance(world, world.acc_a, inst, "2025-09-30", "20")
+    assert _value(world, inst) == (20, 2000, False)
+
+
+@pytest.mark.parametrize("arrives_as", ["balance", "credit"])
+def test_a_statement_that_brings_the_units_to_the_split_ratio_counts_it(
+    world: World, arrives_as: str
+) -> None:
+    inst = _split_holding(world)
+    if arrives_as == "balance":
+        _balance(world, world.acc_a, inst, "2025-09-30", "20")
+    else:
+        _bonus_credit(world, world.acc_a, inst, "2025-06-18", "10", narration="Corporate Action")
+    assert _value(world, inst) == (20, 2000, False)
+    # Before that statement the units are still counted the old way.
+    assert _value(world, inst, date(2025, 6, 17)) == (10, 2000, True)
+
+
+def test_a_balance_bought_more_units_since_still_counts_the_split(world: World) -> None:
+    inst = _split_holding(world)
+    world.buy(world.acc_a, inst, "2025-08-01", "5", "500")
+    _balance(world, world.acc_a, inst, "2025-09-30", "25")
+    assert _value(world, inst) == (25, 2500, False)
+
+
+def test_a_later_balance_counts_the_split_though_a_purchase_was_never_imported(
+    world: World,
+) -> None:
+    inst = _split_holding(world)
+    # 20 after the split, and 3 more that no imported file has.
+    _balance(world, world.acc_a, inst, "2025-09-30", "23")
+    assert _value(world, inst) == (23, 2300, False)
+
+
+def test_a_balance_days_after_the_split_must_match_its_ratio(world: World) -> None:
+    inst = _split_holding(world)
+    # New shares take days to be credited, so 12 may still be the old count.
+    _balance(world, world.acc_a, inst, "2025-06-18", "12")
+    assert _value(world, inst)[1:] == (None, True)
+
+
+def test_a_credit_to_the_linked_demat_counts_a_brokers_shares(world: World) -> None:
+    demat = world.account(PAN_A, "D1", "CDSL")
+    broker = world.account(PAN_A, "BRK1", "Zerodha")
+    with write_tx(world.conn):
+        world.conn.execute("UPDATE accounts SET kind = 'broker' WHERE id = ?", (broker,))
+        world.conn.execute(
+            "INSERT INTO account_links (account_id, target_kind, holds_in_account_id, created_at) "
+            "VALUES (?, 'demat', ?, '2026-01-01')",
+            (broker, demat),
+        )
+    inst = _split_holding(world, "0")
+    world.buy(broker, inst, "2025-01-08", "10", "2000")
+    _bonus_credit(world, demat, inst, "2025-06-18", "10", narration="Corporate Action")
+    assert _value(world, inst) == (20, 2000, False)
+
+
+def test_a_credit_that_does_not_match_the_ratio_explains_nothing(world: World) -> None:
+    inst = _split_holding(world)
+    _bonus_credit(world, world.acc_a, inst, "2025-06-18", "1", narration="Corporate Action")
+    # 10 units held before and 1 of unknown count: no one price fits them.
+    units, value, asked = _value(world, inst)
+    assert (units, value, asked) == (11, None, True)
+
+
+def test_an_unchanged_balance_long_after_the_split_is_in_the_new_count(world: World) -> None:
+    inst = world.instrument()
+    world.price(inst, "200", "2025-06-13")
+    world.price(inst, "100", "2026-12-09")
+    _listed_split(world)
+    # Entered in today's count: 20 units, though bought before the split.
+    world.buy(world.acc_a, inst, "2025-01-08", "20", "2000")
+    _balance(world, world.acc_a, inst, "2025-12-31", "20")
+    assert _value(world, inst) == (20, 2000, False)
+
+
+def test_trades_entered_in_the_new_count_use_divided_older_closes(world: World) -> None:
+    inst = world.instrument()
+    world.price(inst, "200", "2025-01-08")
+    world.price(inst, "200", "2025-06-13")
+    world.price(inst, "100", "2026-12-09")
+    _listed_split(world)
+    world.buy(world.acc_a, inst, "2025-01-08", "20", "2000")  # at 100, half that day's close
+    assert _value(world, inst) == (20, 2000, False)
+    # Days before the split too: the close of then is per old share.
+    ledger = load_ledger(world.conn, as_of=_AS_OF)
+    series = twr_and_series(ledger, start=date(2025, 1, 8), end=_AS_OF)
+    assert {p.portfolio_value for p in series.points} == {D("2000")}
+    # Someone else's 10 at the price of the day are still counted the old way.
+    world.buy(world.acc_b, inst, "2025-01-08", "10", "2000")
+    ledger = load_ledger(world.conn, as_of=_AS_OF)
+    values = {
+        pan: compute_holdings(ledger, pan=pan)[0].market_value for pan in (PAN_A, "ABCDE1234F")
+    }
+    assert values == {PAN_A: D("2000"), "ABCDE1234F": D("2000")}
+
+
+def test_harvesting_prices_each_account_by_its_own_count(world: World) -> None:
+    inst = _split_holding(world, "0")
+    world.buy(world.acc_a, inst, "2025-01-08", "10", "1000")
+    world.buy(world.acc_b, inst, "2025-09-01", "20", "1000")
+    ledger = load_ledger(world.conn, as_of=_AS_OF)
+    reports = [tax_harvesting(ledger, "2026-27", pan) for pan in (PAN_A, "ABCDE1234F")]
+    prices = {
+        row.account_id: row.price
+        for report in reports
+        for row in (*report.gain_suggestions, *report.loss_suggestions)
+    }
+    assert prices == {world.acc_a: D("200"), world.acc_b: D("100")}

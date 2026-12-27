@@ -1882,3 +1882,40 @@ def test_a_reused_ticker_does_not_change_another_companys_share(tmp_path: Path) 
         assert _pending_kinds(conn) == []
     finally:
         conn.close()
+
+
+@pytest.mark.parametrize("answer", ["rejected", "pending", "approved"])
+def test_an_unrecorded_split_holds_back_later_prices_until_the_suggestion_is_answered(
+    tmp_path: Path, answer: str
+) -> None:
+    cfg, conn = _setup(tmp_path)
+    try:
+        _aid, iid = _add_holding(conn, isin="INE323A01026", symbol="BOSCHLTD", price="2000")
+        with write_tx(conn):
+            conn.executemany(
+                "INSERT INTO prices (instrument_id, as_of, source, price, currency) "
+                "VALUES (?, ?, 'nse_bhavcopy', ?, 'INR')",
+                [(iid, "2026-12-22", "2000"), (iid, "2026-12-23", "1000")],
+            )
+        _insert_feed(
+            conn,
+            symbol="BOSCHLTD",
+            isin="INE323A01026",
+            raw_purpose="FV SPLT FRM RS 10 TO RS 5",
+            event_category="split",
+        )
+        day = date(2026, 12, 23)
+        run_corporate_action_proposer(conn, as_of=day)
+        item_id = list_review_items(conn, state="pending")["items"][0]["id"]
+        if answer == "rejected":
+            reject_review_item(conn, item_id)
+        elif answer == "approved":
+            preview = preview_review_item(conn, cfg, item_id, as_of=day)
+            approve_review_item(
+                conn, cfg, item_id, preview_revision=preview["preview_revision"], as_of=day
+            )
+        holding = compute_holdings(load_ledger(conn, as_of=day))[0]
+        expected = {"rejected": (10, 10000), "pending": (10, 20000), "approved": (20, 20000)}
+        assert (holding.units, holding.market_value) == expected[answer]
+    finally:
+        conn.close()

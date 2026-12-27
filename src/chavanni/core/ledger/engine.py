@@ -26,6 +26,7 @@ from typing import Any, cast
 from chavanni.core.account_labels import account_label as format_account_label
 from chavanni.core.clock import indian_fy as indian_fy
 from chavanni.core.clock import to_ist_date, today_ist
+from chavanni.core.feeds.ca_ratios import SAME_ACTION_DAYS
 from chavanni.core.fx import FxRateLookup, FxRateStore, load_fx_store, previous_month_end
 from chavanni.core.labels import join_unique_notes as _join_notes
 from chavanni.core.ledger.account_links import (
@@ -65,6 +66,7 @@ from chavanni.core.ledger.models import (
     Instrument,
     Ledger,
     LedgerEvent,
+    ListedSplit,
     MfHoldingRow,
     OpenLot,
     PanInfo,
@@ -1585,8 +1587,19 @@ def load_ledger(
             for eid, ev in settled.remainders.items()
         }
     from chavanni.core.feeds.lookups import per_holding_lookups_enabled
+    from chavanni.core.ledger.listed_splits import load_listed_splits
 
     lookups_enabled = per_holding_lookups_enabled(conn)
+    listed_splits = load_listed_splits(
+        conn,
+        instruments=instruments,
+        ids_by_isin={
+            str(row["isin"]).upper(): _canon(iid) for iid, row in all_rows.items() if row["isin"]
+        },
+        survivor=_canon,
+        corporate_actions=corporate_actions,
+        as_of=effective_as_of,
+    )
     ledger = Ledger(
         as_of=effective_as_of,
         pans=pans,
@@ -1649,6 +1662,7 @@ def load_ledger(
         ),
         benefit_histories=load_benefit_histories(conn),
         per_holding_lookups_enabled=lookups_enabled,
+        listed_splits=listed_splits,
     )
     # For a linked share the holding panel's value belongs to the ISIN it had on 31 Jan 2018.
     for survivor in survivors:
@@ -9836,25 +9850,28 @@ def latest_close_withheld_for_split(ledger: Ledger, instrument_id: int, on: date
 def _listed_unrecorded_splits(ledger: Ledger, instrument_id: int) -> tuple[date, ...]:
     """The days, oldest first, of splits a price source lists that no recorded action explains.
 
-    One recorded on a nearby day (`split_date_conflicts`) is recorded, so it isn't here.
+    One recorded on a nearby day (`split_date_conflicts`, `listed_splits`) is recorded, so it isn't
+    here.
     """
+    days = {s.day for s in ledger.listed_splits.get(instrument_id, ()) if not s.recorded}
     inst = ledger.instruments.get(instrument_id)
     meta = inst.metadata if inst is not None and isinstance(inst.metadata, dict) else {}
     listed = meta.get("yahoo_us_unrecorded_split_dates")
     if not isinstance(listed, list) or not listed:
-        return ()
+        return tuple(sorted(days))
     recorded = {
         ca.ex_date
         for ca in ledger.corporate_actions.get(instrument_id, [])
         if ca.action_kind in ("SPLIT", "BONUS", "DEMERGER")
     } | {c.listed_on for c in split_date_conflicts(ledger, instrument_id)}
-    days = set()
     for text in listed:
         try:
-            days.add(date.fromisoformat(str(text)))
+            day = date.fromisoformat(str(text))
         except ValueError:
             continue
-    return tuple(sorted(days - recorded))
+        if day not in recorded:
+            days.add(day)
+    return tuple(sorted(days))
 
 
 @dataclass(frozen=True, slots=True)
@@ -9865,6 +9882,11 @@ class _SplitHolder:
     # Its first purchase, sale, transfer or merger credit from the split day on. Same-day ones
     # count as after.
     changed_on: date | None = None
+    # From this day a statement shows the units counted as after the split (Indian shares).
+    counted_from: date | None = None
+    # Its own trades from before the split were already in the new count, by this factor, so
+    # older closes are divided by it (Indian shares).
+    restate: Fraction | None = None
 
 
 def _split_holders(ledger: Ledger) -> dict[int, dict[date, dict[int, _SplitHolder]]]:
@@ -9883,11 +9905,26 @@ def _split_holders(ledger: Ledger) -> dict[int, dict[date, dict[int, _SplitHolde
     if not out:
         ledger.memo["split_holders"] = (ledger.events, out)
         return out
+    # The rows that can show an Indian share's units are already counted as after its split.
+    counts = [
+        (inst_id, split, [
+            ev
+            for ev in events_for_instrument(ledger, inst_id)
+            if ev.trade_date >= split.day and _may_show_new_count(ev)
+        ])
+        for inst_id, listed in ledger.listed_splits.items()
+        if inst_id in out
+        for split in listed
+        if not split.recorded
+    ]
     # One replay for every share and split: a replay each would grow with their number.
     days_wanted = {day - timedelta(days=1) for days in splits.values() for day in days}
+    days_wanted |= {ev.trade_date for _i, _s, rows in counts for ev in rows}
     checkpoints = sorted(days_wanted | {ledger.as_of})
     replay, held = _replay(ledger, checkpoints[-1], checkpoints)
+    held_by_share: dict[int, dict[int, list[Checkpoint]]] = defaultdict(dict)
     for (account_id, inst_id), series in held.items():
+        held_by_share[inst_id][account_id] = series
         for day, holders in out.get(inst_id, {}).items():
             point = series[bisect_left(checkpoints, day - timedelta(days=1))]
             if point[0] + point[4] > HELD_UNITS_MIN:
@@ -9911,13 +9948,166 @@ def _split_holders(ledger: Ledger) -> dict[int, dict[date, dict[int, _SplitHolde
                     holder.changed_on is None or changed_on < holder.changed_on
                 ):
                     holders[account_id] = replace(holder, changed_on=changed_on)
+    for inst_id, split, rows in counts:
+        holders = out[inst_id][split.day]
+        _count_by_own_trades(ledger, inst_id, split, holders)
+        _count_by_statements(
+            ledger, inst_id, split, holders, rows, held_by_share[inst_id], checkpoints
+        )
+    for inst_id in {count[0] for count in counts}:
+        # A split that no account's units touch changes nothing.
+        out[inst_id] = {day: holders for day, holders in out[inst_id].items() if holders}
+        if not out[inst_id]:
+            del out[inst_id]
     ledger.memo["split_holders"] = (ledger.events, out)
     return out
+
+
+def _may_show_new_count(ev: LedgerEvent) -> bool:
+    """A statement balance, or units credited for nothing."""
+    return _is_statement_opening(ev) or (
+        ev.event_type in ("BUY", "TRANSFER_IN") and ev.raw_amount == ZERO and ev.raw_fees == ZERO
+    )
+
+
+def _is_market_trade(ev: LedgerEvent) -> bool:
+    return ev.event_type in ("BUY", "SELL") and ev.raw_amount > ZERO and ev.quantity != ZERO
+
+
+def _count_by_own_trades(
+    ledger: Ledger, instrument_id: int, split: ListedSplit, holders: dict[int, _SplitHolder]
+) -> None:
+    """Finds the accounts whose trades from before the split were entered in the new count.
+
+    Such a trade's price is near that day's close divided by the split's factor, not near the
+    close. A small ratio can't be told from a day's price move, so it is never taken for one.
+    """
+    factor = split.factor
+    if Fraction(2, 3) < factor < Fraction(3, 2):
+        return
+
+    def near(price: Decimal, close: Decimal) -> bool:
+        return close * Decimal("0.8") <= price <= close * Decimal("1.25")
+
+    closes = [p for p in ledger.prices_by_inst.get(instrument_id, []) if p.source != "manual"]
+    seen: dict[int, set[bool]] = defaultdict(set)
+    for ev in events_for_instrument(ledger, instrument_id):
+        if ev.trade_date >= split.day or not _is_market_trade(ev):
+            continue
+        idx = bisect_right(closes, ev.trade_date, key=_price_day) - 1
+        if idx < 0 or (ev.trade_date - closes[idx].as_of).days > 4:
+            continue
+        paid = ev.raw_amount / ev.quantity.copy_abs()
+        old = near(paid, closes[idx].price)
+        new = near(paid, closes[idx].price * factor.denominator / factor.numerator)
+        if old != new:
+            seen[ev.account_id].add(new)
+    for account_id, verdicts in seen.items():
+        if verdicts == {True}:
+            holders[account_id] = _SplitHolder(restate=factor)
+
+
+def _count_by_statements(
+    ledger: Ledger,
+    instrument_id: int,
+    split: ListedSplit,
+    holders: dict[int, _SplitHolder],
+    rows: Sequence[LedgerEvent],
+    held: Mapping[int, Sequence[Checkpoint]],
+    checkpoints: Sequence[date],
+) -> None:
+    """Finds the day from which a statement shows the units are counted as after the split.
+
+    Either a credit or balance brings the units held before up to the split's factor, or a balance
+    long enough after it is all the units held, whatever trades are missing. A broker and the demat
+    it settles into hold the same shares, so they are counted together.
+    """
+    links = account_links(ledger)
+
+    def queue(account_id: int) -> int:
+        return links.demat_of(account_id) or account_id
+
+    queues: dict[int, list[int]] = defaultdict(list)
+    for account_id in held:
+        queues[queue(account_id)].append(account_id)
+    trades = [
+        ev
+        for ev in events_for_instrument(ledger, instrument_id)
+        if ev.trade_date >= split.day and _is_market_trade(ev)
+    ]
+    whole = uses_whole_units(ledger.instruments[instrument_id])
+
+    for key, accounts in queues.items():
+
+        def units_on(day: date, _accounts=accounts) -> Decimal:
+            idx = bisect_left(checkpoints, day)
+            return sum((held[a][idx][0] + held[a][idx][4] for a in _accounts), ZERO)
+
+        before = units_on(split.day - timedelta(days=1))
+        if before <= HELD_UNITS_MIN:
+            continue
+        after = before * split.factor.numerator / split.factor.denominator
+        if whole:
+            after = after.to_integral_value(rounding=ROUND_FLOOR)
+        for ev in sorted(rows, key=attrgetter("trade_date")):
+            if queue(ev.account_id) != key:
+                continue
+            days_on = (ev.trade_date - split.day).days
+            balance = _is_statement_opening(ev)
+            traded = sum(
+                (
+                    t.quantity.copy_abs() * (1 if t.event_type == "BUY" else -1)
+                    for t in trades
+                    if t.trade_date <= ev.trade_date and queue(t.account_id) == key
+                ),
+                ZERO,
+            )
+            units = units_on(ev.trade_date)
+            credited = (
+                units - traded == after != before and (balance or days_on <= SAME_ACTION_DAYS)
+            )
+            stated = ev.quantity if ev.statement_units is None else ev.statement_units
+            confirmed = balance and days_on >= SAME_ACTION_DAYS and stated == units
+            if credited or confirmed:
+                for account_id in accounts:
+                    if account_id in holders:
+                        holders[account_id] = replace(
+                            holders[account_id], counted_from=ev.trade_date
+                        )
+                break
 
 
 def unrecorded_splits(ledger: Ledger, instrument_id: int) -> tuple[date, ...]:
     """The days, oldest first, of an instrument's splits that aren't recorded."""
     return tuple(_split_holders(ledger).get(instrument_id, ()))
+
+
+def _in_scope(ledger: Ledger, account_id: int, pan: str | None) -> bool:
+    acc = ledger.accounts.get(account_id)
+    return acc is not None and acc.status != "superseded" and (not pan or acc.owner_pan == pan)
+
+
+def splits_over_held_units(
+    ledger: Ledger, instrument_id: int, *, pan: str | None = None
+) -> tuple[date, ...]:
+    """The unrecorded split days that leave units in scope in doubt.
+
+    Every US one does. An Indian one does only where shares held before it are still counted the
+    old way: a ledger taken from later statements has nothing to record.
+    """
+    by_day = _split_holders(ledger).get(instrument_id, {})
+    if instrument_id not in ledger.listed_splits:
+        return tuple(by_day)
+    return tuple(
+        day
+        for day, holders in by_day.items()
+        if any(
+            holder.held_before
+            and (holder.counted_from is None or holder.counted_from > ledger.as_of)
+            and _in_scope(ledger, account_id, pan)
+            for account_id, holder in holders.items()
+        )
+    )
 
 
 def accounts_straddling_splits(ledger: Ledger, instrument_id: int, on: date) -> set[int]:
@@ -9930,7 +10120,10 @@ def accounts_straddling_splits(ledger: Ledger, instrument_id: int, on: date) -> 
         account_id
         for holders in _split_holders(ledger).get(instrument_id, {}).values()
         for account_id, holder in holders.items()
-        if holder.held_before and holder.changed_on is not None and holder.changed_on <= on
+        if holder.held_before
+        and holder.changed_on is not None
+        and holder.changed_on <= on
+        and (holder.counted_from is None or holder.counted_from > on)
     }
 
 
@@ -9947,6 +10140,10 @@ def priced_per_account(ledger: Ledger, instrument_id: int) -> bool:
     )
 
 
+# Prices a person or their statement gave, which no listed split restates or withholds.
+_OWN_PRICE_SOURCES = ("manual", "trade", "statement")
+
+
 @dataclass(frozen=True, slots=True)
 class _PriceWindow:
     """The price days that count shares as the units do: from `start`, and before `end`.
@@ -9956,9 +10153,32 @@ class _PriceWindow:
 
     start: date = date.min
     end: date = date.max
+    # (split day, factor): closes before the day are per old share, and these units aren't.
+    restated: tuple[tuple[date, Fraction], ...] = ()
+    # Days from the first up to the second, on which sources disagree about the share count.
+    withheld: tuple[tuple[date, date], ...] = ()
 
     def admits(self, day: date, source: str) -> bool:
-        return day >= self.start and (day < self.end or source == "manual")
+        if day < self.start or (day >= self.end and source != "manual"):
+            return False
+        # Checked for every price walked over, and there is rarely anything to look through.
+        if not self.withheld or source in _OWN_PRICE_SOURCES:
+            return True
+        return not any(a <= day < b for a, b in self.withheld)
+
+    def restate(self, pt: PricePoint) -> PricePoint:
+        factor = math.prod(
+            (f for day, f in self.restated if pt.as_of < day), start=Fraction(1)
+        )
+        if factor == 1 or pt.source in _OWN_PRICE_SOURCES:
+            return pt
+        return replace(
+            pt,
+            price=pt.price * factor.denominator / factor.numerator,
+            prev_close=pt.prev_close * factor.denominator / factor.numerator
+            if pt.prev_close is not None
+            else None,
+        )
 
 
 def _price_window(
@@ -9976,23 +10196,40 @@ def _price_window(
     the price must fit every account in scope.
     """
     start, end = date.min, date.max
+    restated: list[tuple[date, Fraction]] = []
     for day, holders in _split_holders(ledger).get(instrument_id, {}).items():
         if day > target:
             end = min(end, day)
+        asked = [
+            holder
+            for held_by, holder in holders.items()
+            if (
+                held_by == account_id
+                if account_id is not None
+                else _in_scope(ledger, held_by, pan)
+            )
+        ]
+        # Older closes are divided only when everyone asked about counts shares that way.
+        if asked and all(holder.restate for holder in asked):
+            restated.append((day, asked[0].restate))
+        if day > target:
             continue
-        for held_by, holder in holders.items():
-            if account_id is not None:
-                if held_by != account_id:
-                    continue
-            else:
-                acc = ledger.accounts.get(held_by)
-                if acc is None or acc.status == "superseded" or (pan and acc.owner_pan != pan):
-                    continue
+        for holder in asked:
+            if holder.restate:
+                continue
+            if holder.counted_from is not None and holder.counted_from <= target:
+                start = max(start, day)
+                continue
             if holder.held_before:
                 end = min(end, day)
             if holder.changed_on is not None and holder.changed_on <= target:
                 start = max(start, day)
-    return _PriceWindow(start, end)
+    withheld = tuple(
+        (s.first_day, s.last_day)
+        for s in ledger.listed_splits.get(instrument_id, ())
+        if s.first_day < s.last_day
+    )
+    return _PriceWindow(start, end, tuple(restated), withheld)
 
 
 def _last_fitting(
@@ -10003,7 +10240,7 @@ def _last_fitting(
         if points[i].as_of < window.start:
             break
         if window.admits(points[i].as_of, points[i].source):
-            return points[i]
+            return window.restate(points[i])
     return None
 
 
@@ -10017,8 +10254,39 @@ def _first_fitting(
     )
     for i in range(first, len(points)):
         if window.admits(points[i].as_of, points[i].source):
-            return points[i]
+            return window.restate(points[i])
     return None
+
+
+def split_between(ledger: Ledger, instrument_id: int, earlier: date, later: date) -> bool:
+    """Whether a close of `earlier` may count shares differently from one of `later`.
+
+    A split recorded on its own day isn't one: the recorded action adjusts the older close.
+    """
+    return any(
+        earlier < s.last_day
+        and later >= s.first_day
+        and not (s.recorded and s.first_day == s.last_day)
+        for s in ledger.listed_splits.get(instrument_id, ())
+    )
+
+
+def price_per_share_today(ledger: Ledger, pt: PricePoint) -> Decimal | None:
+    """A stored price per share as shares are on the ledger's day, for a price history.
+
+    A split or bonus, recorded or only listed, then draws no crash. None when the price's share
+    count can't be told.
+    """
+    if withheld_for_split(ledger, pt):
+        return None
+    splits = ledger.listed_splits.get(pt.instrument_id, ())
+    if pt.source != "manual" and any(s.first_day <= pt.as_of < s.last_day for s in splits):
+        return None
+    price = pt.price * per_unit_factor(ledger, pt.instrument_id, pt.as_of, ledger.as_of)
+    for s in splits:
+        if not s.recorded and pt.as_of < s.day:
+            price = price * s.missing.denominator / s.missing.numerator
+    return price
 
 
 def per_unit_factor(ledger: Ledger, instrument_id: int, start: date, target: date) -> Decimal:
@@ -10963,9 +11231,20 @@ def compute_holdings(
                             day_chg_pct = (inr_curr - inr_prev) / inr_prev * HUNDRED
             elif is_fund:
                 prev_pt = previous_distinct_price(ledger, inst_id, display_pt)
-                if prev_pt is not None and prev_pt.price > ZERO:
+                if (
+                    prev_pt is not None
+                    and prev_pt.price > ZERO
+                    and not split_between(ledger, inst_id, prev_pt.as_of, display_pt.as_of)
+                ):
                     prev_price = prev_pt.price
-            elif display_pt.prev_close is not None and display_pt.prev_close > ZERO:
+            elif (
+                display_pt.prev_close is not None
+                and display_pt.prev_close > ZERO
+                # A previous close from before a split is per old share.
+                and not split_between(
+                    ledger, inst_id, display_pt.as_of - timedelta(days=1), display_pt.as_of
+                )
+            ):
                 ex_mult = _ex_date_prev_close_multiplier(ledger, inst_id, display_pt.as_of)
                 prev_price = (
                     display_pt.prev_close / ex_mult if ex_mult > ZERO else display_pt.prev_close

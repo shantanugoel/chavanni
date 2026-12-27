@@ -1,11 +1,17 @@
-"""Clean corporate-action ratio matchers shared by BSE price inference and Reconcile hints."""
+"""Split and bonus ratios: exchange purpose text, price jumps and unit mismatches."""
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
+from fractions import Fraction
 
 ZERO = Decimal("0")
+
+# People also enter a bonus or split by the day it was credited. A company never repeats one with
+# the same ratio this soon.
+SAME_ACTION_DAYS = 45
 
 # Same-ISIN price ratios strictly outside NSE/BSE ±20% daily circuit limits so ordinary market
 # moves never trigger an inferred split or bonus.
@@ -191,3 +197,78 @@ def format_reconcile_ratio_hint(
         f"Statement units are {mult_txt} ledger units ({rep_txt} vs {cmp_txt}) — "
         f"matches {action_desc}. Check Corporate Actions on this holding."
     )
+
+
+# Strict official NSE purpose parsers (zero silent guessing).
+_BONUS_RATIO_RE = re.compile(r"\bBONUS\s*(\d+)\s*:\s*(\d+)\b", re.IGNORECASE)
+_FV_SPLIT_RE = re.compile(
+    r"\b(?:FV\s*SPLT|(?:FACE\s+VALUE\s+SPLIT(?:\s*\(SUB-?DIVISION\))?|SUB[-\s]?DIVISION|"
+    r"CONSOLIDATION)\b)"
+    r".*?(?:FRM|FROM)\s*(?:RS\.?|RE\.?|INR)?\s*(\d+(?:\.\d+)?)\s*/?-?"
+    r"(?:\s*(?:PER\s+SHARE|EACH))?\s*TO\s*(?:RS\.?|RE\.?|INR)?\s*(\d+(?:\.\d+)?)\b",
+    re.IGNORECASE,
+)
+# "CNSLDATNRE1 TO RS10": shares with a face value of ₹1 become shares of ₹10.
+_CONSOLIDATION_RE = re.compile(
+    r"\bCNSLDATN\s*(?:FRM|FROM)?\s*(?:RS|RE)\.?\s*(\d+(?:\.\d+)?)\s*/?-?"
+    r"\s*TO\s*(?:RS|RE)\.?\s*(\d+(?:\.\d+)?)\b",
+    re.IGNORECASE,
+)
+
+@dataclass(frozen=True, slots=True)
+class ParsedNsePurpose:
+    split_ratio: tuple[str, str] | None = None
+    bonus_ratio: tuple[str, str] | None = None
+    unparseable: bool = False
+
+
+def _reduce_ratio(num_val: Decimal, den_val: Decimal) -> tuple[str, str] | None:
+    if num_val <= ZERO or den_val <= ZERO or num_val == den_val:
+        return None
+    f = Fraction(num_val) / Fraction(den_val)
+    if f <= 0:
+        return None
+    return str(f.numerator), str(f.denominator)
+
+
+def parse_nse_purpose(purpose: str, *, event_category: str) -> ParsedNsePurpose:
+    """Strictly parse official NSE `bc` split/bonus ratios. Anything ambiguous -> unparseable."""
+    text = " ".join((purpose or "").split())
+    split_ratio: tuple[str, str] | None = None
+    bonus_ratio: tuple[str, str] | None = None
+
+    bm = _BONUS_RATIO_RE.search(text)
+    if bm:
+        try:
+            b_num = Decimal(bm.group(1))
+            b_den = Decimal(bm.group(2))
+            if b_num > ZERO and b_den > ZERO:
+                f = Fraction(b_num) / Fraction(b_den)
+                bonus_ratio = (str(f.numerator), str(f.denominator))
+        except (InvalidOperation, ZeroDivisionError):
+            bonus_ratio = None
+
+    sm = _FV_SPLIT_RE.search(text) or _CONSOLIDATION_RE.search(text)
+    if sm:
+        try:
+            old_fv = Decimal(sm.group(1))
+            new_fv = Decimal(sm.group(2))
+            split_ratio = _reduce_ratio(old_fv, new_fv)
+            if new_fv <= old_fv and re.search(r"CNSLDATN|CONSOLIDATION", text, re.IGNORECASE):
+                split_ratio = None  # a consolidation can't lower the face value; don't guess
+        except (InvalidOperation, ZeroDivisionError):
+            split_ratio = None
+
+    if event_category == "split_and_bonus":
+        if split_ratio is None or bonus_ratio is None:
+            return ParsedNsePurpose(split_ratio=split_ratio, bonus_ratio=bonus_ratio, unparseable=True)
+        return ParsedNsePurpose(split_ratio=split_ratio, bonus_ratio=bonus_ratio, unparseable=False)
+    if event_category == "split":
+        if split_ratio is None:
+            return ParsedNsePurpose(unparseable=True)
+        return ParsedNsePurpose(split_ratio=split_ratio, unparseable=False)
+    if event_category == "bonus":
+        if bonus_ratio is None:
+            return ParsedNsePurpose(unparseable=True)
+        return ParsedNsePurpose(bonus_ratio=bonus_ratio, unparseable=False)
+    return ParsedNsePurpose(unparseable=True)

@@ -34,6 +34,7 @@ from chavanni.core.ledger.engine import (
     priced_per_account,
     replay_checkpoints,
     replay_lots,
+    splits_over_held_units,
     statement_balance_adds_nothing,
     unrecorded_split_instruments,
     unrecorded_splits,
@@ -1029,7 +1030,7 @@ def _scope_return_reasons(
     split_judged_later: dict[int, date] = {}
     if twr:
         for inst_id in unrecorded_split_instruments(ledger):
-            for split_day in unrecorded_splits(ledger, inst_id):
+            for split_day in splits_over_held_units(ledger, inst_id, pan=pan):
                 day_before = split_day - timedelta(days=1)
                 if price_on_status(ledger, inst_id, day_before, pan=pan)[0] is not None:
                     split_judged_later[inst_id] = split_day
@@ -1718,7 +1719,7 @@ def _portfolio_values_on_dates(
             total_cost += known_cost
             cache_key = (inst_id, acc_id)
             if cache_key not in px_cache:
-                if d == ledger.as_of and unrecorded_splits(ledger, inst_id):
+                if d == ledger.as_of and splits_over_held_units(ledger, inst_id, pan=pan):
                     # Today's value is the one Holdings shows, which takes no price from a trade.
                     pt, fx_missing = latest_price_status(
                         ledger, inst_id, d, max_step_back_days=None, pan=pan, account_id=acc_id
@@ -1748,7 +1749,7 @@ def _portfolio_values_on_dates(
                             pt = None
                         else:
                             pt = pt_after
-                            splits = unrecorded_splits(ledger, inst_id)
+                            splits = splits_over_held_units(ledger, inst_id, pan=pan)
                             if pt is None and splits and splits[0] <= d:
                                 # What was paid is no value for units that a split recounts.
                                 if split_missing_by_date is not None:

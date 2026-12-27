@@ -20,6 +20,7 @@ from chavanni.core.ledger.engine import (
     indian_fy,
     isin_for_sale,
     latest_price,
+    priced_per_account,
     replay_lots,
     scheme_class_on,
     tax_basis_ledger,
@@ -3111,10 +3112,19 @@ def _floor_to_step(units: Decimal, step: Decimal) -> Decimal:
 
 
 def _harvest_price(
-    ledger: Ledger, instrument_id: int, eval_date: date
+    ledger: Ledger, instrument_id: int, eval_date: date, account_id: int
 ) -> tuple[PricePoint | None, str | None, str | None]:
-    """The latest price on or before the evaluation date, however old, or why it is missing."""
-    pt = latest_price(ledger, instrument_id, eval_date, max_step_back_days=None)
+    """The latest price on or before the evaluation date, however old, or why it is missing.
+
+    A share with an unrecorded split is priced for the account that holds it.
+    """
+    pt = latest_price(
+        ledger,
+        instrument_id,
+        eval_date,
+        max_step_back_days=None,
+        account_id=account_id if priced_per_account(ledger, instrument_id) else None,
+    )
     if pt is not None and pt.price > ZERO:
         return pt, None, None
     if pt is not None:
@@ -4596,7 +4606,9 @@ def tax_harvesting(
                 acc_units[key] = max(acc_units.get(key, ZERO), blocked_units)
             continue
 
-        pt, price_code, price_reason = _harvest_price(ledger, instrument_id, eval_date)
+        pt, price_code, price_reason = _harvest_price(
+            ledger, instrument_id, eval_date, account_id
+        )
         if pt is None:
             add_reason(key, price_code or "price_unknown", price_reason or "The price is unknown.")
             acc_units[key] = total_units
@@ -5278,7 +5290,14 @@ def has_approaching_ltcg_lot(
         if cls.basis != "equity_oriented" or cls.guessed:
             continue
         pt = (
-            latest_price(ledger, lot.instrument_id, max_step_back_days=None)
+            latest_price(
+                ledger,
+                lot.instrument_id,
+                max_step_back_days=None,
+                account_id=lot.account_id
+                if priced_per_account(ledger, lot.instrument_id)
+                else None,
+            )
             if lot.split_date is not None
             else None
         )

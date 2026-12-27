@@ -9,6 +9,7 @@ import sqlite3
 from collections.abc import Collection, Mapping
 from datetime import UTC, date, datetime, time, timedelta, tzinfo
 from decimal import Decimal
+from fractions import Fraction
 from itertools import pairwise
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -18,6 +19,7 @@ from chavanni.core.clock import IST, today_ist
 from chavanni.core.db.connect import write_tx
 from chavanni.core.feeds.lookups import PER_HOLDING_LOOKUPS_KEY, per_holding_lookups_enabled
 from chavanni.core.ledger.isin_history import instrument_group_ids
+from chavanni.core.ledger.listed_splits import YAHOO_LISTED_SPLITS_KEY
 from chavanni.core.ledger.scope import instruments_that_matter
 
 YAHOO_CHART_URL = (
@@ -335,20 +337,18 @@ def _parse_yahoo_us_chart(
 
 def _parse_yahoo_chart(
     payload: dict, recorded_splits: Mapping[date, float]
-) -> tuple[list[tuple[date, Decimal]], list[date]]:
-    """Closes as they were traded, and the days of the splits that Yahoo adjusts them for.
+) -> tuple[list[tuple[date, Decimal]], dict[date, float]]:
+    """Closes as they were traded, and the splits Yahoo adjusts them for, as it lists them.
 
     Yahoo lists one event for a split and a bonus on the same day but adjusts for both, so the
     actions recorded for that day count when they give more units.
     """
     result = (payload.get("chart") or {}).get("result") or []
     if not result:
-        return [], []
+        return [], {}
     entry = result[0]
-    splits = {
-        day: max(factor, recorded_splits.get(day, 0.0))
-        for day, factor in _yahoo_splits(entry).items()
-    }
+    listed = _yahoo_splits(entry)
+    splits = {day: max(factor, recorded_splits.get(day, 0.0)) for day, factor in listed.items()}
 
     out_by_date: dict[date, Decimal] = {}
     for d, close_f in iter_yahoo_chart_closes(entry):
@@ -360,7 +360,7 @@ def _parse_yahoo_chart(
         if math.isfinite(unadj) and unadj > 0:
             out_by_date[d] = Decimal(str(round(unadj, 2)))
 
-    return sorted(out_by_date.items()), sorted(splits)
+    return sorted(out_by_date.items()), dict(sorted(listed.items()))
 
 
 def _recorded_splits(conn: sqlite3.Connection, ids: Collection[int]) -> dict[date, float]:
@@ -743,7 +743,7 @@ def sync_historical_equity_prices(
             suffixes = (".BO", ".NS") if exch == "BSE" else (".NS", ".BO")
 
             parsed: list[tuple[date, Decimal]] = []
-            splits: list[date] = []
+            splits: dict[date, float] = {}
             had_network_error = False
             for suf in suffixes:
                 sym = ticker if ("." in ticker) else f"{ticker}{suf}"
@@ -801,8 +801,22 @@ def sync_historical_equity_prices(
                 for d, _px in parsed
                 if d not in kept and too_low_before is None
             ]
-            if batch or left_out:
+            # The ledger needs the ratios, for splits nobody has recorded.
+            listed = {
+                day.isoformat(): str(Fraction(ratio).limit_denominator(1000))
+                for day, ratio in splits.items()
+                if believable
+            }
+            if batch or left_out or listed:
                 with write_tx(conn):
+                    if listed:
+                        # Merged in: a later answer that leaves a split out doesn't undo it.
+                        conn.execute(
+                            "UPDATE instruments SET metadata = json_patch(CASE WHEN "
+                            "json_valid(coalesce(metadata, '')) THEN metadata ELSE '{}' END, ?) "
+                            "WHERE id = ?",
+                            (json.dumps({YAHOO_LISTED_SPLITS_KEY: listed}), inst_id),
+                        )
                     # A price stored before the split was known is wrong too.
                     conn.executemany(
                         "DELETE FROM prices WHERE instrument_id = ? AND as_of = ? "

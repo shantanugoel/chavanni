@@ -44,8 +44,7 @@ from chavanni.core.ledger.engine import (
     held_instrument_ids,
     indian_fy,
     load_ledger,
-    per_unit_factor,
-    withheld_for_split,
+    price_per_share_today,
 )
 from chavanni.core.ledger.fixed_deposits import (
     create_deposit,
@@ -842,10 +841,10 @@ def get_holding_detail(
 
         px_hist: list[PricePointDto] = []
         for p in ledger.prices_by_inst.get(instrument_id, [])[-120:]:
-            if withheld_for_split(ledger, p):
-                continue
             # Per share as shares are today, so a split or bonus doesn't look like a crash.
-            px_val = p.price * per_unit_factor(ledger, instrument_id, p.as_of, ledger.as_of)
+            px_val = price_per_share_today(ledger, p)
+            if px_val is None:
+                continue
             p_ccy = (p.currency or "INR").strip().upper() or "INR"
             if p_ccy != "INR":
                 fx = (

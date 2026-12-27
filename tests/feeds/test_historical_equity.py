@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import Iterator, Mapping
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal as D
@@ -9,15 +10,20 @@ from pathlib import Path
 
 import httpx
 import pytest
-from tests.support.corporate_action_world import World
+from tests.support.corporate_action_world import PAN_A, PAN_B, World
 
+from chavanni.core.analytics.returns import twr_and_series
 from chavanni.core.db.connect import write_tx
 from chavanni.core.feeds.historical_equity import (
     HistoryUnavailableError,
     sync_historical_equity_prices,
 )
 from chavanni.core.feeds.nse_bhavcopy import BhavcopyRow, _upsert_latest
+from chavanni.core.ledger.cache import LedgerCache
 from chavanni.core.ledger.corporate_actions import create_action, parse_draft
+from chavanni.core.ledger.engine import compute_holdings, load_ledger
+from chavanni.core.ledger.models import HoldingSummary
+from chavanni.core.ledger.quality import holding_quality
 
 TODAY = date(2026, 12, 10)
 
@@ -355,3 +361,260 @@ def test_a_better_price_replaces_a_stored_one(world: World) -> None:
         )
     _sync(world, SAME_DAY)
     assert _history(world, iid)[date(2025, 1, 1)] == D("9300")
+
+
+# --- A split or bonus a source lists that isn't recorded ------------------------------------
+
+_SPLIT_PURPOSE = "FV SPLT FRM RS 10 TO RS 5"
+
+
+def _listed(
+    world: World,
+    purpose: str = _SPLIT_PURPOSE,
+    category: str = "split",
+    day: date = SPLIT_DAY,
+    source: str = "nse_pr_bc",
+    detail: str = "{}",
+    isin: str = "INE000A01011",
+) -> None:
+    """A row of an exchange's corporate action file."""
+    with write_tx(world.conn):
+        world.conn.execute(
+            "INSERT INTO corporate_action_feed (source, exchange, trade_date, ex_date, symbol, "
+            "isin, raw_purpose, event_category, source_file, source_url, fetched_at, detail_json) "
+            "VALUES (?, ?, ?, ?, 'ALPHA', ?, ?, ?, 'f', 'u', '2026-01-01', ?)",
+            (
+                source,
+                "BSE" if source.startswith("bse") else "NSE",
+                day.isoformat(),
+                day.isoformat(),
+                isin,
+                purpose,
+                category,
+                detail,
+            ),
+        )
+
+
+def _split_share(world: World, *, bought_after: int = 0, now: str = "100") -> int:
+    """10 shares bought at 200 before a 2:1 split, and some at 100 after it."""
+    iid = _share(world)
+    world.buy(world.acc_a, iid, "2025-01-08", "10", "2000")
+    if bought_after:
+        world.buy(world.acc_a, iid, "2025-09-01", str(bought_after), str(100 * bought_after))
+    _price_file(world, SPLIT_DAY - timedelta(days=3), "INE000A01011", "200")
+    _price_file(world, TODAY, "INE000A01011", now)
+    return iid
+
+
+def _shown(world: World, iid: int, as_of: date = TODAY) -> tuple[HoldingSummary, dict]:
+    ledger = load_ledger(world.conn, as_of=as_of)
+    holding = next(h for h in compute_holdings(ledger) if h.instrument_id == iid)
+    return holding, {r.code: r for r in holding_quality(ledger, holding).reasons}
+
+
+def _assert_old_price_kept(world: World, iid: int, noun: str = "split") -> None:
+    holding, reasons = _shown(world, iid)
+    assert (holding.units, holding.market_value) == (10, 2000)
+    assert reasons["unrecorded_us_split"].detail.startswith(
+        f"A {noun} on 2025-06-16 isn't recorded, so later prices aren't used"
+    )
+
+
+def _assert_current_price(world: World, iid: int, units: int) -> None:
+    holding, reasons = _shown(world, iid)
+    assert (holding.units, holding.market_value) == (units, 100 * units)
+    assert "unrecorded_us_split" not in reasons
+
+
+@pytest.mark.parametrize("source", ["exchange file", "yahoo"])
+def test_shares_held_before_an_unrecorded_split_keep_the_old_price(
+    world: World, source: str
+) -> None:
+    iid = _split_share(world)
+    _assert_current_price(world, iid, 10)  # nothing lists a split yet
+    if source == "yahoo":
+        _sync(world, _yahoo(date(2025, 1, 1), {date.max: 100.0}, {SPLIT_DAY: 2}))
+    else:
+        _listed(world)
+    _assert_old_price_kept(world, iid, "split or bonus" if source == "yahoo" else "split")
+
+    _record(world, iid, "SPLIT", "2")
+    _assert_current_price(world, iid, 20)
+
+
+def test_shares_from_both_sides_of_an_unrecorded_split_have_no_value(world: World) -> None:
+    iid = _split_share(world, bought_after=100)
+    _listed(world)
+    holding, reasons = _shown(world, iid)
+    assert (holding.units, holding.market_value, holding.latest_price) == (110, None, None)
+    assert "until the split on 2025-06-16 is recorded" in reasons["price_missing"].detail
+
+    _record(world, iid, "SPLIT", "2")
+    _assert_current_price(world, iid, 120)
+
+
+def test_another_persons_shares_bought_after_the_split_keep_their_price(world: World) -> None:
+    iid = _split_share(world)
+    world.buy(world.acc_b, iid, "2025-09-01", "4", "400")
+    _listed(world)
+    ledger = load_ledger(world.conn, as_of=TODAY)
+    values = {
+        pan: compute_holdings(ledger, pan=pan)[0].market_value for pan in (PAN_A, PAN_B)
+    }
+    assert values == {PAN_A: D("2000"), PAN_B: D("400")}
+    # Together there is no one price for all 14.
+    assert compute_holdings(ledger)[0].market_value == 2400
+
+
+@pytest.mark.parametrize(
+    "recorded_on", [SPLIT_DAY, SPLIT_DAY - timedelta(days=1), SPLIT_DAY + timedelta(days=45)]
+)
+def test_a_split_recorded_near_the_listed_day_is_recorded(world: World, recorded_on: date) -> None:
+    iid = _split_share(world)
+    _listed(world)
+    _record(world, iid, "SPLIT", "2", recorded_on)
+    _assert_current_price(world, iid, 20)
+
+
+def test_a_split_and_bonus_on_one_day_are_one_action(world: World) -> None:
+    iid = _split_share(world, now="50")
+    _listed(world, f"{_SPLIT_PURPOSE}/BONUS 1:1", "split_and_bonus")
+    _record(world, iid, "SPLIT", "2")
+    # The split alone leaves the bonus, so the old price is still used, halved for the split.
+    holding, reasons = _shown(world, iid)
+    assert (holding.units, holding.latest_price) == (20, 100)
+    assert reasons["unrecorded_us_split"].detail.startswith("A split or bonus on 2025-06-16")
+
+    _record(world, iid, "BONUS", "1")
+    holding, reasons = _shown(world, iid)
+    assert (holding.units, holding.latest_price) == (40, 50)
+    assert "unrecorded_us_split" not in reasons
+
+
+def test_one_recorded_action_can_stand_for_a_split_and_bonus(world: World) -> None:
+    iid = _split_share(world, now="50")
+    _listed(world, f"{_SPLIT_PURPOSE}/BONUS 1:1", "split_and_bonus")
+    _record(world, iid, "SPLIT", "4")
+    holding, reasons = _shown(world, iid)
+    assert (holding.units, holding.latest_price) == (40, 50)
+    assert "unrecorded_us_split" not in reasons
+
+
+@pytest.mark.parametrize(
+    "purpose,category,source,detail",
+    [
+        ("Dividend - Rs 2 Per Share", "other_unparsed", "nse_pr_bc", "{}"),
+        (_SPLIT_PURPOSE, "split", "nse_pr_bc", '{"ex_date_from_record_date": true}'),
+        # A price jump alone: a third off is as likely a fall as a split.
+        ("", "price_ratio", "bse_bhavcopy", '{"ratio_num": 3, "ratio_den": 2}'),
+    ],
+)
+def test_rows_that_show_no_split_change_nothing(
+    world: World, purpose: str, category: str, source: str, detail: str
+) -> None:
+    iid = _split_share(world)
+    _listed(world, purpose, category, source=source, detail=detail)
+    _assert_current_price(world, iid, 10)
+
+
+def test_a_halving_only_bse_shows_is_taken_for_a_split(world: World) -> None:
+    iid = _split_share(world)
+    _listed(world, "", "price_ratio", source="bse_bhavcopy", detail='{"ratio_num": 2, "ratio_den": 1}')
+    _assert_old_price_kept(world, iid, "split or bonus")
+
+
+def test_a_demerger_explains_a_fall_yahoo_calls_a_split(world: World) -> None:
+    iid = _split_share(world)
+    _listed(world, "DEMERGER", "demerger")
+    _sync(world, _yahoo(date(2025, 1, 1), {date.max: 100.0}, {SPLIT_DAY: 2}))
+    _assert_current_price(world, iid, 10)
+
+
+@pytest.mark.parametrize(
+    "error,current", [(None, True), ("Replaced by a newer item", False)]
+)
+def test_only_a_suggestion_the_user_rejected_drops_the_split(
+    world: World, error: str | None, current: bool
+) -> None:
+    iid = _split_share(world)
+    _listed(world)
+    operation = {
+        "op": "create_corporate_action",
+        "isin": "INE000A01011",
+        "action_kind": "SPLIT",
+        "ex_date": SPLIT_DAY.isoformat(),
+        "ratio_num": "2",
+        "ratio_den": "1",
+    }
+    cache = LedgerCache(world.cfg.db_path)
+    before = cache.get(TODAY)
+    with write_tx(world.conn):
+        world.conn.execute(
+            "INSERT INTO review_items (kind, state, producer, producer_label, title, "
+            "content_sha256, payload_json, error, created_at, updated_at) VALUES ('change_set', "
+            "'rejected', 't', 't', 't', 't', ?, ?, '2026-01-01', '2026-01-01')",
+            (json.dumps({"options": [{"operations": [operation]}]}), error),
+        )
+    # Cached figures are rebuilt after a rejection.
+    assert (cache.get(TODAY) is not before) == current
+    if current:
+        _assert_current_price(world, iid, 10)
+    else:
+        _assert_old_price_kept(world, iid)
+
+
+def test_cached_figures_notice_a_new_exchange_row(world: World) -> None:
+    _split_share(world)
+    cache = LedgerCache(world.cfg.db_path)
+    assert compute_holdings(cache.get(TODAY))[0].market_value == 1000
+    _listed(world)
+    assert compute_holdings(cache.get(TODAY))[0].market_value == 2000
+
+
+def test_a_later_yahoo_answer_without_the_split_keeps_it(world: World) -> None:
+    iid = _split_share(world)
+    _sync(world, _yahoo(date(2025, 1, 1), {date.max: 100.0}, {SPLIT_DAY: 2}))
+    _sync(world, _yahoo(date(2025, 1, 1), {date.max: 100.0}, {}))
+    _assert_old_price_kept(world, iid, "split or bonus")
+
+
+def test_closes_between_conflicting_split_dates_are_not_used(world: World) -> None:
+    iid = _split_share(world)
+    # The exchange file dates the split on the 16th, Yahoo three days later: a close in between
+    # may still be per old share.
+    between = SPLIT_DAY + timedelta(days=1)
+    _price_file(world, between, "INE000A01011", "200")
+    _record(world, iid, "SPLIT", "2")
+    after_both = SPLIT_DAY + timedelta(days=4)
+    assert _shown(world, iid, after_both)[0].market_value == 4000
+    _listed(world)
+    _sync(world, _yahoo(date(2025, 1, 1), {date.max: 100.0}, {SPLIT_DAY + timedelta(days=3): 2}))
+    holding, _reasons = _shown(world, iid, after_both)
+    assert (holding.units, holding.market_value) == (20, 2000)
+
+
+def test_returns_and_price_history_around_an_unrecorded_split(world: World) -> None:
+    iid = _split_share(world)
+    _listed(world)
+    ledger = load_ledger(world.conn, as_of=TODAY)
+    series = twr_and_series(ledger, start=date(2025, 1, 8), end=TODAY)
+    after = {p.as_of: p.portfolio_value for p in series.points if p.as_of >= SPLIT_DAY}
+    assert after and set(after.values()) == {D("2000")}
+
+    with world.client() as client:
+        history = client.get(f"/api/holdings/{iid}").json()["price_history"]
+    # Both closes are per share of today, so the chart draws no fall.
+    assert {D(p["price"]) for p in history} == {D("100")}
+
+
+def test_day_change_does_not_compare_across_an_unrecorded_split(world: World) -> None:
+    iid = _share(world)
+    world.buy(world.acc_a, iid, SPLIT_DAY.isoformat(), "5", "500")
+    # The exchange's file gives the previous close as it was, per share before the split.
+    row = BhavcopyRow(SPLIT_DAY, "ALPHA", "EQ", "INE000A01011", D("100"), D("200"))
+    _upsert_latest(world.conn, [row])
+    assert _shown(world, iid, SPLIT_DAY)[0].day_change == -500
+    _listed(world)
+    holding, _reasons = _shown(world, iid, SPLIT_DAY)
+    assert (holding.market_value, holding.day_change) == (500, None)
