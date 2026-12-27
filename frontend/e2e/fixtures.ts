@@ -317,16 +317,25 @@ export async function signInWithCreateSession(
   }
 }
 
-export async function freePort(): Promise<number> {
+function canBind(port: number): Promise<boolean> {
   return new Promise((resolve, reject) => {
     const srv = net.createServer();
-    srv.once("error", reject);
-    srv.listen(0, "127.0.0.1", () => {
-      const address = srv.address();
-      const port = typeof address === "object" && address ? address.port : 0;
-      srv.close(() => resolve(port));
+    srv.once("error", (err: NodeJS.ErrnoException) => {
+      if (err.code === "EADDRINUSE") resolve(false);
+      else reject(err);
     });
+    srv.listen(port, "127.0.0.1", () => srv.close(() => resolve(true)));
   });
+}
+
+export async function freePort(): Promise<number> {
+  // Below the ports the OS assigns (from 32768 on Linux, 49152 on macOS). A port it picked could be
+  // given to another worker's port-0 listener before our server binds it.
+  for (let attempt = 0; attempt < 20; attempt += 1) {
+    const port = crypto.randomInt(20_000, 32_768);
+    if (await canBind(port)) return port;
+  }
+  throw new Error("Could not find a free port between 20000 and 32767.");
 }
 
 async function waitForOwnServer(
@@ -475,7 +484,7 @@ export async function startServer(options: StartServerOptions = {}): Promise<App
   const temp = createTempEnvironment();
   const watcher = await startOutsideWatcher();
   applyProxyEnv(temp.env, watcher);
-  const probe = new AppServer(temp, watcher, "", template.sessionId);
+  let candidate: AppServer | null = null;
   try {
     fs.cpSync(path.join(template.temp.root, "data"), path.join(temp.root, "data"), {
       recursive: true,
@@ -506,11 +515,10 @@ export async function startServer(options: StartServerOptions = {}): Promise<App
         env: temp.env,
         stdio: ["ignore", "pipe", "pipe"],
       });
-      const candidate = new AppServer(temp, watcher, url, probeSession);
+      candidate = new AppServer(temp, watcher, url, probeSession);
       candidate.attach(proc);
       if (await waitForOwnServer(candidate, proc, probeSession)) {
         if (!fs.existsSync(temp.hooksMarker)) {
-          await stopServerProcess(candidate);
           throw new Error("The Python test hooks did not load in the web server process.");
         }
         candidate.assertNoOutside("while starting the web server");
@@ -527,7 +535,7 @@ export async function startServer(options: StartServerOptions = {}): Promise<App
       `Chavanni web could not bind a free port after 5 attempts:\n${lastLogs}`
     );
   } catch (err) {
-    await stopServerProcess(probe);
+    if (candidate) await stopServerProcess(candidate);
     await watcher.close();
     removeTempEnvironment(temp);
     throw err;
