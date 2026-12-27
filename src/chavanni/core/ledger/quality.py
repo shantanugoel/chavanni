@@ -17,6 +17,7 @@ Reason codes follow the names planned for the app-wide data-quality model (#17).
 
 from __future__ import annotations
 
+import math
 import re
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
@@ -699,8 +700,8 @@ _REASON_SPECS: dict[str, ReasonSpec] = {
     ),
     UNRECORDED_US_SPLIT: ReasonSpec(
         UNRECORDED_US_SPLIT,
-        "Split not recorded",
-        "A price source lists a split or bonus that no recorded action matches. Check it so prices can update.",
+        "Check split or bonus",
+        "A price source lists a split or bonus that doesn't match your records.",
         UNKNOWN,
         "/holdings",
         "Check split",
@@ -2828,6 +2829,59 @@ def folio_broker_overlaps(ledger, rep, instrument_id: int) -> list[tuple[int, st
     return out
 
 
+def _split_ratio_notes(ledger, instrument_id: int) -> dict[str, str]:
+    """Point to an existing split without assuming that a nearby one is the same event."""
+    from chavanni.core.feeds.historical_equity import SPLIT_DATE_SLACK_DAYS
+
+    meta = ledger.instruments[instrument_id].metadata
+    if not isinstance(meta, dict):
+        return {}
+    checks = meta.get("yahoo_us_split_ratio_checks")
+    factors = dict(checks) if isinstance(checks, dict) else {}
+    withheld = meta.get("yahoo_us_unrecorded_split_factors")
+    if isinstance(withheld, dict):
+        factors.update(withheld)
+    actions = ledger.corporate_actions.get(instrument_id, ())
+    notes: dict[str, str] = {}
+    for text, factor in factors.items():
+        if not isinstance(factor, (int, float)) or not math.isfinite(factor) or factor <= 0:
+            continue
+        try:
+            day = date.fromisoformat(str(text))
+        except ValueError:
+            continue
+        if any(ca.ex_date == day and ca.action_kind in ("BONUS", "DEMERGER") for ca in actions):
+            continue
+        nearby = [
+            ca
+            for ca in actions
+            if ca.action_kind == "SPLIT"
+            and ca.ratio_num > 0
+            and ca.ratio_den > 0
+            and abs((ca.ex_date - day).days) <= SPLIT_DATE_SLACK_DAYS
+        ]
+        if not nearby:
+            continue
+        # A matching ratio on another day cannot explain a conflicting same-day entry.
+        candidates = [ca for ca in nearby if ca.ex_date == day] or nearby
+        if any(math.isclose(ca.ratio_num / ca.ratio_den, factor, rel_tol=1e-6) for ca in candidates):
+            continue
+        split = min(candidates, key=lambda ca: abs((ca.ex_date - day).days))
+        recorded = f"{format_units(split.ratio_num)}:{format_units(split.ratio_den)}"
+        if day == split.ex_date:
+            notes[text] = (
+                f"On {day} you recorded {recorded}, but Yahoo shows {factor:.10g}:1. "
+                "Check the ratio on the existing split, then run the US price sync."
+            )
+        else:
+            notes[text] = (
+                f"You recorded {recorded} on {split.ex_date}. Yahoo shows {factor:.10g}:1 on {day}. "
+                "If they are one split, correct its date and ratio instead of adding another, "
+                "then run the US price sync."
+            )
+    return notes
+
+
 def holding_quality(
     ledger,
     h,
@@ -3100,11 +3154,11 @@ def holding_quality(
         else {}
     )
     unrecorded_splits = inst_meta.get("yahoo_us_unrecorded_split_dates")
-    if (
-        isinstance(unrecorded_splits, list)
-        and unrecorded_splits
-        and (h.units > _ZERO or getattr(h, "pending_bonus_units", _ZERO) > _ZERO)
+    unrecorded_splits = unrecorded_splits if isinstance(unrecorded_splits, list) else []
+    if (unrecorded_splits or inst_meta.get("yahoo_us_split_ratio_checks")) and (
+        h.units > _ZERO or getattr(h, "pending_bonus_units", _ZERO) > _ZERO
     ):
+        ratios = _split_ratio_notes(ledger, h.instrument_id)
         recorded_action_dates = {
             ca.ex_date.isoformat()
             for ca in ledger.corporate_actions.get(h.instrument_id, ())
@@ -3113,7 +3167,7 @@ def holding_quality(
         still_unrecorded = [
             str(d) for d in unrecorded_splits if str(d) not in recorded_action_dates
         ]
-        if still_unrecorded:
+        if still_unrecorded or ratios:
             from chavanni.core.ledger.engine import split_date_conflicts
 
             conflicts = split_date_conflicts(ledger, h.instrument_id)
@@ -3128,18 +3182,20 @@ def holding_quality(
                     "another), then run the US price sync."
                 )
             conflicting = {c.listed_on.isoformat() for c in conflicts}
-            plain = [d for d in still_unrecorded if d not in conflicting]
+            notes.extend(ratios.values())
+            plain = [d for d in still_unrecorded if d not in conflicting and d not in ratios]
             if plain:
                 notes.append(
                     f"Yahoo shows a split on {', '.join(plain)}; record it so prices can update."
                 )
+            link_label = "Check split date" if conflicts else "Record split"
             reasons.append(
                 make_reason(
                     UNRECORDED_US_SPLIT,
                     value=market_value,
                     detail=" ".join(notes),
                     link_path=f"/holdings?instrument={h.instrument_id}",
-                    link_label="Check split date" if conflicts else "Record split",
+                    link_label="Check split ratio" if ratios else link_label,
                 )
             )
 
@@ -3384,10 +3440,13 @@ def _split_date_price_reason(
     noun = _split_noun(listed, days)
     if not one:
         noun = "splits" if noun == "split" else "splits or bonuses"
-    until = (
-        f"until the {noun} on {', '.join(d.isoformat() for d in days)} "
-        f"{'is' if one else 'are'} recorded."
-    )
+    dates = ", ".join(d.isoformat() for d in days)
+    ratios = _split_ratio_notes(ledger, instrument_id)
+    check_ratio = any(d.isoformat() in ratios for d in days)
+    if check_ratio:
+        until = f"until you check the recorded ratio against the {noun} on {dates}."
+    else:
+        until = f"until the {noun} on {dates} {'is' if one else 'are'} recorded."
     if priced_part is None:
         detail = f"No price fits these shares {until}"
     else:
@@ -3397,7 +3456,8 @@ def _split_date_price_reason(
             f"No price fits {unpriced} of {accounts} accounts {until} "
             f"{others} worth {format_inr(value)}."
         )
-    return make_reason(PRICE_MISSING, detail=detail, link_path=link_path, link_label="Record split")
+    link_label = "Check split ratio" if check_ratio else "Record split"
+    return make_reason(PRICE_MISSING, detail=detail, link_path=link_path, link_label=link_label)
 
 
 def _unquoted(reasons: Collection[QualityReason], detail: str | None) -> str | None:

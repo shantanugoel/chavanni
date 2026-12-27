@@ -1902,6 +1902,117 @@ def test_split_date_conflict_clears_on_correction_or_a_newer_price(tmp_path: Pat
     conn.close()
 
 
+@pytest.mark.parametrize("recorded", ["2024-06-07", "2024-06-10"])
+def test_wrong_split_ratio_points_to_the_existing_action(tmp_path: Path, recorded: str) -> None:
+    _cfg, conn, inst_id = _split_env(tmp_path)
+    action_id = _record_split(conn, inst_id, recorded, "2", "1")
+    _sync_split(conn, inst_id, every_day=True)
+
+    warning = _reasons(conn, inst_id)[UNRECORDED_US_SPLIT]
+    assert warning.link_label == "Check split ratio"
+    assert recorded in warning.detail and "2024-06-10" in warning.detail
+    assert "2:1" in warning.detail and "10:1" in warning.detail
+    assert "record it" not in warning.detail
+
+    # A daily sync may only fetch closes from months after the split.
+    _sync_split(conn, every_day=True)
+    assert _reasons(conn, inst_id)[UNRECORDED_US_SPLIT].detail == warning.detail
+
+    edit_action(
+        conn,
+        action_id,
+        parse_draft(
+            instrument_id=inst_id,
+            action_kind="SPLIT",
+            ex_date="2024-06-10",
+            ratio_num="10",
+            ratio_den="1",
+        ),
+    )
+    assert UNRECORDED_US_SPLIT not in _reasons(conn, inst_id)
+    conn.close()
+
+
+def test_wrong_split_ratio_after_editing_a_previously_matching_split(tmp_path: Path) -> None:
+    _cfg, conn, inst_id = _split_env(tmp_path)
+    action = _record_split(conn, inst_id, "2024-06-10")
+    _sync_split(conn, inst_id, every_day=True)
+    assert UNRECORDED_US_SPLIT not in _reasons(conn, inst_id)
+
+    edit_action(
+        conn,
+        action,
+        parse_draft(
+            instrument_id=inst_id,
+            action_kind="SPLIT",
+            ex_date="2024-06-10",
+            ratio_num="2",
+            ratio_den="1",
+        ),
+    )
+    _sync_split(conn, every_day=True)
+    warning = _reasons(conn, inst_id)[UNRECORDED_US_SPLIT]
+    assert "2:1" in warning.detail and "10:1" in warning.detail
+    conn.close()
+
+
+def test_wrong_split_ratio_on_the_day_takes_priority_over_a_nearby_match(tmp_path: Path) -> None:
+    _cfg, conn, inst_id = _split_env(tmp_path)
+    _record_split(conn, inst_id, "2024-06-07")
+    _record_split(conn, inst_id, "2024-06-10", "2", "1")
+    _sync_split(conn, inst_id)
+    warning = _reasons(conn, inst_id)[UNRECORDED_US_SPLIT]
+    assert "2:1" in warning.detail and "10:1" in warning.detail
+    assert "2024-06-10" in warning.detail and "2024-06-07" not in warning.detail
+    conn.close()
+
+
+def test_split_ratio_warning_survives_a_date_edit_without_filtering_closes(tmp_path: Path) -> None:
+    _cfg, conn, inst_id = _split_env(tmp_path)
+    action = _record_split(conn, inst_id, "2024-06-10", "2", "1")
+    _sync_split(conn, inst_id, every_day=True)
+
+    # Move the split but leave its ratio wrong. A December sync won't see June's split.
+    for ratio in ("2", "10"):
+        action = edit_action(
+            conn,
+            action,
+            parse_draft(
+                instrument_id=inst_id,
+                action_kind="SPLIT",
+                ex_date="2024-06-07",
+                ratio_num=ratio,
+                ratio_den="1",
+            ),
+        )
+        if ratio == "2":
+            _sync_split(conn, every_day=True)
+            warning = _reasons(conn, inst_id)[UNRECORDED_US_SPLIT]
+            assert "2024-06-07" in warning.detail and warning.link_label == "Check split ratio"
+
+    # The sync didn't withhold any closes. A ratio warning alone mustn't start doing so.
+    ledger, holding = _holding_at(conn, inst_id)
+    assert _price(ledger, inst_id, date(2024, 6, 7)) == Decimal("1209.00")
+    assert holding.market_value == _VALUE_AFTER_SPLIT
+    assert twr_and_series(ledger, date(2024, 1, 1), _SPLIT_END).twr_pct == Decimal("177.4")
+    conn.close()
+
+
+@pytest.mark.parametrize("metadata", ["null", "[]"])
+def test_split_ratio_check_survives_metadata_that_is_not_an_object(
+    tmp_path: Path, metadata: str
+) -> None:
+    _cfg, conn, inst_id = _split_env(tmp_path)
+    _record_split(conn, inst_id, "2024-06-10", "2", "1")
+    with write_tx(conn):
+        conn.execute("UPDATE instruments SET metadata = ? WHERE id = ?", (metadata, inst_id))
+    _sync_split(conn, inst_id)
+    ledger, _holding = _holding_at(conn, inst_id)
+    assert _price(ledger, inst_id, _SPLIT_END) is not None
+    assert "10:1" in _reasons(conn, inst_id)[UNRECORDED_US_SPLIT].detail
+    conn.close()
+
+
 def test_split_dates_saved_without_ratios_are_not_claimed_to_match(tmp_path: Path) -> None:
     _cfg, conn, inst_id = _split_env(tmp_path)
     _record_split(conn, inst_id, "2024-06-07", "2", "1")
@@ -2128,6 +2239,24 @@ def test_a_split_recorded_a_few_days_off_is_not_taken_as_missing(
     reasons = _reasons(conn, inst_id)
     assert all(r.link_label != "Record split" for r in reasons.values())
     assert UNRECORDED_US_SPLIT not in returns_left_out(ledger).reasons.get(inst_id, ())
+    conn.close()
+
+
+@pytest.mark.parametrize("recorded", ["2024-06-07", "2024-06-12"])
+def test_wrong_split_ratio_after_another_buy_never_suggests_a_second_split(
+    tmp_path: Path, recorded: str
+) -> None:
+    _cfg, conn, inst_id = _split_env(tmp_path, [_BUY_BEFORE_SPLIT, _BUY_AFTER_SPLIT])
+    _record_split(conn, inst_id, recorded, "2", "1")
+    _sync_split(conn, inst_id)
+
+    ledger, holding = _holding_at(conn, inst_id)
+    assert holding.market_value is None
+    assert UNRECORDED_US_SPLIT in returns_left_out(ledger).reasons[inst_id]
+    reasons = _reasons(conn, inst_id)
+    assert reasons[PRICE_MISSING].link_label == "Check split ratio"
+    assert reasons[UNRECORDED_US_SPLIT].link_label == "Check split ratio"
+    assert all(r.link_label != "Record split" for r in reasons.values())
     conn.close()
 
 

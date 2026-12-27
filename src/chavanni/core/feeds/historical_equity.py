@@ -1547,6 +1547,35 @@ def sync_us_equity_prices(
                         """,
                         [(gid,) for gid in group],
                     )
+                # Keep Yahoo's ratio even when it matches today: the user can edit the
+                # split after this date leaves the daily sync window. These observations
+                # are for advice only, separate from the dates that withhold prices.
+                meta = native_ledger.instruments[inst_id].metadata
+                previous = (
+                    meta.get("yahoo_us_split_ratio_checks") if isinstance(meta, dict) else None
+                )
+                checks = {
+                    day.isoformat(): factor
+                    for day, factor in yahoo_splits_map.items()
+                    if day in recorded_splits and day not in recorded_demergers
+                }
+                if is_incremental and isinstance(previous, dict):
+                    # An edit may have moved the recorded split since the full sync.
+                    checks.update({d: f for d, f in previous.items() if d < start_d.isoformat()})
+                if checks != (previous or {}):
+                    conn.executemany(
+                        """
+                        UPDATE instruments
+                        SET metadata = json_patch(
+                            json_remove(metadata, '$.yahoo_us_split_ratio_checks'), json(?)
+                        )
+                        WHERE id = ?
+                        """,
+                        [
+                            (json.dumps({"yahoo_us_split_ratio_checks": checks or None}), gid)
+                            for gid in group
+                        ],
+                    )
             if believable:
                 max_d = max(d for d, _px in believable)
                 if newest_saved_date is None or max_d > newest_saved_date:
