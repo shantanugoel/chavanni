@@ -350,8 +350,13 @@ def test_a_damaged_utf8_file_is_refused_and_says_which_line(db, text: str) -> No
     line = 1 + next(i for i, row in enumerate(raw.splitlines()) if b"\xff" in row)
 
     client = client_for(cfg, conn)
-    files = {"file": ("trades.csv", raw, "text/csv")}
-    for url in ("/api/imports/preview", "/api/imports/mapping/plan"):
+    for url, name in (
+        ("/api/imports/preview", "trades.csv"),
+        ("/api/imports/preview", "trades.tsv"),
+        ("/api/imports/preview", "trades"),
+        ("/api/imports/mapping/plan", "trades.csv"),
+    ):
+        files = {"file": (name, raw, "text/csv")}
         refused = client.post(url, files=files, headers=ORIGIN)
         assert refused.status_code == 400, refused.text
         assert refused.json()["detail"] == (

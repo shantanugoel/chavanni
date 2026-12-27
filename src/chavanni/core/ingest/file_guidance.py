@@ -285,6 +285,10 @@ def _pdf_inspect(raw_bytes: bytes, filename: str) -> FileInspection:
     return FileInspection(kind=kind, kind_label=label, brand=brand, report_marker=report_marker)
 
 
+class DamagedTextError(IngestionError):
+    """A file marked as UTF-8 has bytes that aren't UTF-8."""
+
+
 def decode_marked_utf8(data: bytes) -> str | None:
     """The text of a file that opens with the UTF-8 mark, or None when it has none.
 
@@ -297,7 +301,7 @@ def decode_marked_utf8(data: bytes) -> str | None:
         return body.decode("utf-8")
     except UnicodeDecodeError as exc:
         line = len(body[: exc.start + 1].splitlines())
-        raise IngestionError(
+        raise DamagedTextError(
             f"Line {line} has a damaged character. The file is marked as UTF-8 text, so "
             "Chavanni won't guess at it. Download it again, or correct that line and save it "
             "as UTF-8."
