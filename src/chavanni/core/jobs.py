@@ -294,9 +294,7 @@ def _equity_metadata_part(conn: sqlite3.Connection) -> dict[str, object]:
         return {"sync_equity_metadata": _error_summary(exc)}
 
 
-def _run_sync_mf_portfolios(
-    conn: sqlite3.Connection, _cfg: Config
-) -> dict[str, object]:
+def _run_sync_mf_portfolios(conn: sqlite3.Connection, _cfg: Config) -> dict[str, object]:
     """Monthly fund disclosures, and then the market caps those new holdings need (#589)."""
     out: dict[str, object] = dict(sync_mf_portfolios(conn))
     if equity_metadata_needed(conn):
