@@ -180,7 +180,10 @@ def parse_nav_all(
             from chavanni.core.ledger.mutations import parse_event_decimal
 
             nav = parse_event_decimal("NAV", nav_str)
-            if nav <= Decimal("0"):
+            # A written-off segregated portfolio publishes a NAV of 0.00000 every day, and that is
+            # the scheme's real price: it values the holding at zero instead of leaving it unpriced
+            # forever (#588). Only a negative NAV is impossible.
+            if nav < Decimal("0"):
                 continue
         except (ValueError, InvalidOperation):
             continue
