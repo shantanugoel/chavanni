@@ -515,6 +515,79 @@ def test_equity_metadata_sync_and_lookthrough_fallbacks(tmp_path: Path) -> None:
     conn.close()
 
 
+def test_equity_metadata_refreshes_a_stored_market_cap(tmp_path: Path) -> None:
+    # A later NSE list can move a held share from Midcap 150 to Nifty 100 (#597).
+    cfg = Config.load(data_dir=tmp_path / "data", config_dir=tmp_path / "cfg")
+    cfg.ensure_dirs()
+    migrate(cfg.db_path)
+    conn = connect_rw(cfg.db_path)
+    now = "2026-12-01T00:00:00Z"
+    with write_tx(conn):
+        conn.execute(
+            "INSERT INTO pans (pan, label, is_primary, created_at) VALUES ('ABCDE1234F', 'Self', 1, ?)",
+            (now,),
+        )
+        demat_id = int(
+            conn.execute(
+                "INSERT INTO accounts (kind, institution, external_id, owner_pan, holding_pattern, created_at) "
+                "VALUES ('demat', 'Zerodha', 'Z1', 'ABCDE1234F', 'single', ?)",
+                (now,),
+            ).lastrowid
+        )
+        pers_id = int(
+            conn.execute(
+                "INSERT INTO instruments (kind, isin, ticker, exchange, name, currency) "
+                "VALUES ('equity', 'INE262H01021', 'PERSISTENT', 'NSE', 'Persistent Systems Ltd', 'INR')"
+            ).lastrowid
+        )
+        conn.execute(
+            "INSERT INTO ledger_events (event_type, account_id, instrument_id, trade_date, quantity, price, amount, fees, source_kind, dedup_key, occurrence_index, created_at) "
+            "VALUES ('BUY', ?, ?, '2026-04-01', '10', '5000', '50000', '0', 'manual', 'k_pers', 0, ?)",
+            (demat_id, pers_id, now),
+        )
+        conn.execute(
+            "INSERT INTO prices (instrument_id, as_of, source, price, currency) VALUES (?, '2026-12-15', 'nse_bhavcopy', '5000', 'INR')",
+            (pers_id,),
+        )
+
+    csv_mid = (
+        "Company Name,Industry,Symbol,Series,ISIN Code\n"
+        "Persistent Systems Ltd.,Information Technology,PERSISTENT,EQ,INE262H01021\n"
+    )
+    csv_large = (
+        "Company Name,Industry,Symbol,Series,ISIN Code\n"
+        "Persistent Systems Ltd.,Capital Goods,PERSISTENT,EQ,INE262H01021\n"
+    )
+    first = sync_equity_metadata(conn, csv_overrides={"ind_niftymidcap150list.csv": csv_mid})
+    assert first["instruments_updated"] == 1
+    row = conn.execute("SELECT sector, market_cap FROM instruments WHERE id = ?", (pers_id,)).fetchone()
+    assert tuple(row) == ("Information Technology", "Mid Cap")
+
+    second = sync_equity_metadata(conn, csv_overrides={"ind_nifty100list.csv": csv_large})
+    assert second["instruments_updated"] == 1
+    row = conn.execute("SELECT sector, market_cap FROM instruments WHERE id = ?", (pers_id,)).fetchone()
+    assert tuple(row) == ("Capital Goods", "Large Cap")
+    ledger = load_ledger(conn, as_of=date(2026, 12, 16))
+    held = next(u for u in compute_look_through(ledger).underlying_stocks if u.isin == "INE262H01021")
+    assert held.market_cap == "Large Cap"
+    assert held.sector == "Capital Goods"
+
+    # A later list that does not name the share leaves the stored classification.
+    third = sync_equity_metadata(
+        conn,
+        csv_overrides={
+            "ind_nifty100list.csv": (
+                "Company Name,Industry,Symbol,Series,ISIN Code\n"
+                "Tata Consultancy Services Ltd.,Information Technology,TCS,EQ,INE467B01029\n"
+            )
+        },
+    )
+    assert third["instruments_updated"] == 0
+    row = conn.execute("SELECT sector, market_cap FROM instruments WHERE id = ?", (pers_id,)).fetchone()
+    assert tuple(row) == ("Capital Goods", "Large Cap")
+    conn.close()
+
+
 def test_equity_metadata_fails_when_no_index_list_can_be_read(tmp_path: Path) -> None:
     cfg = Config.load(data_dir=tmp_path / "data", config_dir=tmp_path / "cfg")
     cfg.ensure_dirs()

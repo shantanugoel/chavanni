@@ -244,8 +244,10 @@ def sync_equity_metadata(
                 continue
             cur_sec = r["sector"] if r["sector"] and str(r["sector"]).strip() else None
             cur_cap = r["market_cap"] if r["market_cap"] and str(r["market_cap"]).strip() else None
-            new_sec = cur_sec or sec
-            new_cap = cur_cap or cap
+            # NSE's current index lists are the source of these labels. A stored
+            # value is only kept when this sync has no newer classification.
+            new_sec = sec or cur_sec
+            new_cap = cap or cur_cap
             if new_sec != r["sector"] or new_cap != r["market_cap"]:
                 conn.execute(
                     "UPDATE instruments SET sector = ?, market_cap = ? WHERE id = ?",
