@@ -201,6 +201,8 @@ def format_reconcile_ratio_hint(
 
 # Strict official NSE purpose parsers (zero silent guessing).
 _BONUS_RATIO_RE = re.compile(r"\bBONUS\s*(\d+)\s*:\s*(\d+)\b", re.IGNORECASE)
+# A ratio beside DEBENTURES is a debt issue, not new shares (#598).
+_DEBENTURE_RE = re.compile(r"\bDEBENTURES?\b", re.IGNORECASE)
 _FV_SPLIT_RE = re.compile(
     r"\b(?:FV\s*SPLT|(?:FACE\s+VALUE\s+SPLIT(?:\s*\(SUB-?DIVISION\))?|SUB[-\s]?DIVISION|"
     r"CONSOLIDATION)\b)"
@@ -238,7 +240,7 @@ def parse_nse_purpose(purpose: str, *, event_category: str) -> ParsedNsePurpose:
     bonus_ratio: tuple[str, str] | None = None
 
     bm = _BONUS_RATIO_RE.search(text)
-    if bm:
+    if bm and _DEBENTURE_RE.search(text) is None:
         try:
             b_num = Decimal(bm.group(1))
             b_den = Decimal(bm.group(2))

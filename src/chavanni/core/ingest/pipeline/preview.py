@@ -2011,7 +2011,7 @@ def preview_statement(
     from chavanni.core.tax.fund_class import (
         indian_listed_answer,
         is_foreign_isin,
-        is_indian_isin,
+        is_indian_share_or_etf_isin,
     )
 
     instrument_questions: list[InstrumentMatchQuestion] = []
@@ -2319,7 +2319,7 @@ def preview_statement(
                         )
                     )
             elif (
-                (is_indian_isin(inst.isin) or is_foreign_isin(inst.isin))
+                (is_indian_share_or_etf_isin(inst.isin) or is_foreign_isin(inst.isin))
                 and stored_instrument_row_by_isin(conn, inst.isin) is None
             ):
                 existing_unlisted = conn.execute(

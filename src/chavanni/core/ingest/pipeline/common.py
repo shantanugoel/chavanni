@@ -414,15 +414,16 @@ def _find_existing_instrument(
             from chavanni.core.tax.fund_class import (
                 indian_listed_answer,
                 is_foreign_isin,
-                is_indian_isin,
+                is_indian_share_or_etf_isin,
             )
 
             if inst.isin:
-                # Reverse match (#327): an incoming Indian ISIN attaches to an existing ISIN-less
-                # row ONLY when the user explicitly marked that row listed in India; an incoming
-                # foreign ISIN attaches ONLY when marked NOT listed in India (or already non-INR).
+                # Reverse match (#327): an incoming Indian share or ETF ISIN attaches to an existing
+                # ISIN-less row ONLY when the user explicitly marked that row listed in India; an
+                # incoming foreign ISIN attaches ONLY when marked NOT listed in India (or already
+                # non-INR). A debenture or other non-share Indian ISIN does not ticker-match (#598).
                 want_answer: bool | None = None
-                if is_indian_isin(inst.isin):
+                if is_indian_share_or_etf_isin(inst.isin):
                     want_answer = True
                 elif is_foreign_isin(inst.isin):
                     want_answer = False
