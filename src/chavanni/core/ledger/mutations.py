@@ -762,8 +762,10 @@ def set_manual_price(
     if price_date > today_ist():
         raise ValueError("The price date can't be after today.")
     px_d = parse_event_decimal("price", price)
-    if px_d <= ZERO:
-        raise ValueError("The price must be greater than zero.")
+    # Zero is a real price for a scheme whose debt was written off (a segregated portfolio, #588):
+    # it values the holding at zero. Only a negative price is impossible.
+    if px_d < ZERO:
+        raise ValueError("The price can't be negative.")
     currency = normalize_currency(row["currency"])
     px_str = _plain_decimal(px_d)
     with write_tx(conn):
