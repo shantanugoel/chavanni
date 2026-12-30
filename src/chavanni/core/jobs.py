@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import fcntl
 import json
 import logging
 import sqlite3
@@ -41,6 +40,7 @@ from chavanni.core.feeds.mf_portfolios import (
 )
 from chavanni.core.feeds.nps import sync_nps_nav
 from chavanni.core.feeds.nse_bhavcopy import sync_nse_bhavcopy
+from chavanni.core.file_lock import lock_file, unlock_file
 from chavanni.core.installation import installation_id
 from chavanni.core.log_redaction import redact_text
 from chavanni.core.permissions import ensure_private_dir, open_private_lock_file
@@ -250,6 +250,60 @@ def _record_part_failure(
         )
 
 
+def equity_metadata_needed(conn: sqlite3.Connection) -> bool:
+    """Whether a held share or a fund's disclosed holding still has no sector or market cap.
+
+    The monthly fund-disclosure sync brings new holdings, and every one of them needs the NSE index
+    lists before it can be placed in the market-cap mix (#589).
+    """
+    return (
+        conn.execute(
+            """
+            SELECT 1 FROM instruments i
+            JOIN ledger_events le ON le.instrument_id = i.id
+            WHERE i.kind IN ('equity', 'etf')
+              AND (i.sector IS NULL OR trim(i.sector) = '' OR i.market_cap IS NULL OR trim(i.market_cap) = '')
+            LIMIT 1
+            """
+        ).fetchone()
+        is not None
+        or conn.execute(
+            """
+            SELECT 1 FROM mf_portfolio_holdings h
+            JOIN ledger_events le ON le.instrument_id = h.scheme_id
+            WHERE h.is_hedged = 0
+              AND (upper(trim(h.holding_isin)) LIKE 'INE%' OR upper(trim(h.holding_isin)) LIKE 'IN9%')
+              AND substr(upper(trim(h.holding_isin)), 8, 2) = '01'
+              AND (h.market_cap IS NULL OR trim(h.market_cap) = '')
+            LIMIT 1
+            """
+        ).fetchone()
+        is not None
+    )
+
+
+def _equity_metadata_part(conn: sqlite3.Connection) -> dict[str, object]:
+    """The sectors and market caps part, recorded as its own feed so a failure is visible."""
+    try:
+        return {
+            "sync_equity_metadata": _call_part(
+                conn, "sync_equity_metadata", lambda: sync_equity_metadata(conn)
+            )
+        }
+    except Exception as exc:
+        return {"sync_equity_metadata": _error_summary(exc)}
+
+
+def _run_sync_mf_portfolios(
+    conn: sqlite3.Connection, _cfg: Config
+) -> dict[str, object]:
+    """Monthly fund disclosures, and then the market caps those new holdings need (#589)."""
+    out: dict[str, object] = dict(sync_mf_portfolios(conn))
+    if equity_metadata_needed(conn):
+        out.update(_equity_metadata_part(conn))
+    return out
+
+
 def _call_part(conn: sqlite3.Connection, key: str, fn: Callable[[], dict]) -> dict:
     """Run one sync-all part and record a per-feed failed row if it raises."""
     started_at = datetime.now(UTC)
@@ -426,37 +480,8 @@ def _sync_all(conn: sqlite3.Connection, config: Config) -> dict[str, object]:
         except Exception as exc:
             out["sync_mf_portfolios"] = _error_summary(exc)
 
-    needs_eq_meta = (
-        conn.execute(
-            """
-            SELECT 1 FROM instruments i
-            JOIN ledger_events le ON le.instrument_id = i.id
-            WHERE i.kind IN ('equity', 'etf')
-              AND (i.sector IS NULL OR trim(i.sector) = '' OR i.market_cap IS NULL OR trim(i.market_cap) = '')
-            LIMIT 1
-            """
-        ).fetchone()
-        is not None
-        or conn.execute(
-            """
-            SELECT 1 FROM mf_portfolio_holdings h
-            JOIN ledger_events le ON le.instrument_id = h.scheme_id
-            WHERE h.is_hedged = 0
-              AND (upper(trim(h.holding_isin)) LIKE 'INE%' OR upper(trim(h.holding_isin)) LIKE 'IN9%')
-              AND substr(upper(trim(h.holding_isin)), 8, 2) = '01'
-              AND (h.market_cap IS NULL OR trim(h.market_cap) = '')
-            LIMIT 1
-            """
-        ).fetchone()
-        is not None
-    )
-    if needs_eq_meta:
-        try:
-            out["sync_equity_metadata"] = _call_part(
-                conn, "sync_equity_metadata", lambda: sync_equity_metadata(conn)
-            )
-        except Exception as exc:
-            out["sync_equity_metadata"] = _error_summary(exc)
+    if equity_metadata_needed(conn):
+        out.update(_equity_metadata_part(conn))
 
     needs_hist_mf = (
         conn.execute(
@@ -723,7 +748,7 @@ JOBS: dict[str, Callable[[sqlite3.Connection, Config], dict]] = {
     "deliver-alerts": _run_deliver_alerts,
     "run-plugins": _run_plugins,
     "sync-equity-metadata": lambda conn, _cfg: sync_equity_metadata(conn),
-    "sync-mf-portfolios": lambda conn, _cfg: sync_mf_portfolios(conn),
+    "sync-mf-portfolios": _run_sync_mf_portfolios,
     "sync-benchmark": lambda conn, _cfg: sync_nifty_benchmark(conn),
     "sync-fund-costs": _run_sync_fund_costs,
     "sync-all": _sync_all,
@@ -928,11 +953,11 @@ def running_jobs(config: Config) -> list[str]:
             continue
         try:
             try:
-                fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                lock_file(fh.fileno(), exclusive=True, blocking=False)
             except BlockingIOError:
                 active.append(job_name)
                 continue
-            fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+            unlock_file(fh.fileno())
         finally:
             fh.close()
     return active
@@ -954,7 +979,7 @@ def clear_interrupted_job_runs(conn: sqlite3.Connection, config: Config) -> int:
         fh = open_private_lock_file(config.locks_dir / f"{job_name}.lock", "w")
         try:
             try:
-                fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                lock_file(fh.fileno(), exclusive=True, blocking=False)
             except BlockingIOError:
                 continue
             try:
@@ -971,7 +996,7 @@ def clear_interrupted_job_runs(conn: sqlite3.Connection, config: Config) -> int:
                     )
                     cleared += cur.rowcount
             finally:
-                fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+                unlock_file(fh.fileno())
         finally:
             fh.close()
     return cleared
@@ -989,11 +1014,13 @@ def _execute_locked_job(
     config.ensure_dirs()
     lock_path: Path = config.locks_dir / f"{job_name}.lock"
     lock_fh = open_private_lock_file(lock_path, "w")
+    locked = False
     try:
         try:
-            fcntl.flock(lock_fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            lock_file(lock_fh.fileno(), exclusive=True, blocking=False)
         except BlockingIOError as exc:
             raise JobAlreadyRunning(f"Job '{job_name}' is already running.") from exc
+        locked = True
 
         conn = connect_rw(config.db_path)
         started_at = datetime.now(UTC).isoformat()
@@ -1067,8 +1094,11 @@ def _execute_locked_job(
         finally:
             conn.close()
     finally:
-        fcntl.flock(lock_fh.fileno(), fcntl.LOCK_UN)
-        lock_fh.close()
+        try:
+            if locked:
+                unlock_file(lock_fh.fileno())
+        finally:
+            lock_fh.close()
 
 
 def run_job(config: Config, job_name: str) -> JobResult:
