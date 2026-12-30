@@ -2,8 +2,6 @@
 
 from pathlib import Path
 
-import pytest
-
 from chavanni.core import jobs
 from chavanni.core.config import Config
 from chavanni.core.db.connect import connect_rw, write_tx
