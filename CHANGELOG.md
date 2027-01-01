@@ -4,6 +4,8 @@ Notable, user-readable changes for each Chavanni release, newest first. Each ver
 
 ## [Unreleased]
 
+## [0.8.0] - 2027-01-01
+
 ### Added
 - **Bonds that repay part of their principal:** add a **Principal repayment** on a bond or debenture with its face value before and after. Your units and purchase dates stay the same and the cost falls in the same proportion. You can now also enter a debenture's **Interest** by hand. Tax on both sales and repayments of bonds is still yours to work out. Suggested by [bhatprshntpm](https://github.com/bhatprshntpm) (#595).
 - **Same security, shown twice:** when a broker file without ISINs saved a bond, gold bond or share as its own holding, link it to the one that has the ISIN. Open the holding, choose **Same security → Link to a holding with an ISIN**, and compare units and cost in **Inbox → To review** before you approve. No transaction is changed, and you can undo it. AI agents can propose it through MCP too. Reported by [bhatprshntpm](https://github.com/bhatprshntpm) (#594).
@@ -52,7 +54,7 @@ Notable, user-readable changes for each Chavanni release, newest first. Each ver
 - **E*TRADE reversals and skipped rows:** a day whose Cash Transactions rows take back a dividend or return tax is now left out with a warning to enter it by hand, instead of being added wrong, and a skipped RSU vest or cover sale is no longer counted as a holding change or a duplicate (#451).
 - **Missing exchange rates:** a holding with a saved price but no exchange rate is no longer reported as having no price, rows waiting only on a rate link to it instead of **Enter cost** (only for currencies whose rate you can enter), and quality notes give one instruction instead of two (#450).
 - **Look-through:** ETFs imported before the first **Sync feeds** are now matched by their AMFI name instead of showing **No portfolio disclosure**. Takes effect at the next sync. Reported by [Prateek Sharma](https://github.com/pratts) (#492).
-- **US shares:** when the split ratio you recorded differs from Yahoo Finance's on the same day or a few days apart, Holdings shows both ratios so you can check the existing split, by [Steven](https://github.com/papiloon) (#496).
+- **US shares:** when the split ratio you recorded differs from Yahoo Finance's on the same day or a few days apart, Holdings shows both ratios so you can check the existing split, by [zhishuo](https://github.com/papiloon) (#496).
 - **Column matching by keyboard:** a key typed as soon as a dropdown gets focus is no longer ignored when matching a file's columns. These dropdowns now open as your browser's own list (#466).
 - **Damaged UTF-8 files:** a CSV marked as UTF-8 that has a damaged character is now refused, naming the line, instead of being read with other names garbled (#454).
 - **NPS withdrawal fees:** `/api/gains` and the tax pack's `sales_left_out.csv` now show the fee you recorded instead of 0.00, or say it's unknown when none is recorded (#460).
