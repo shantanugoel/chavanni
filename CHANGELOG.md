@@ -4,6 +4,9 @@ Notable, user-readable changes for each Chavanni release, newest first. Each ver
 
 ## [Unreleased]
 
+### Added
+- Arch Linux users can build a local Pacman package with [the Arch build script](desktop/arch/README.md).
+
 ### Fixed
 - **Gold bond prices:** Sovereign Gold Bonds are now valued at NSE's published closing price. Chavanni used to take accrued interest out of it, so value and gains were slightly too low. Nothing to do after updating. Reported by [Andy Sen](https://github.com/andy-sen) (#614).
 - **Total amount in Add manual transaction:** the **Total amount** box now shows quantity × price as you type, instead of looking like nothing was calculated. You can still type your own total over it, by [shikharvaish28](https://github.com/shikharvaish28) (#619).

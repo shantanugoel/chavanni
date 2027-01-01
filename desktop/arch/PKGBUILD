@@ -1,0 +1,23 @@
+# Use desktop/arch/build.sh to stage the fork's Linux bundle and pin its checksums.
+pkgname=chavanni
+pkgver=0.8.0
+pkgrel=1
+pkgdesc='Local-first Indian investments and tax workbench with GTK desktop launcher'
+arch=(x86_64)
+url='https://github.com/shantanugoel/chavanni'
+license=(MIT)
+depends=(glibc gcc-libs gtk3 glib2 xdg-utils hicolor-icon-theme)
+optdepends=('libappindicator: system tray integration')
+options=(!strip !debug !emptydirs)
+source=("Chavanni-$pkgver-linux-x86_64.tar.gz" LICENSE THIRD_PARTY_NOTICES.md)
+package() {
+  cd "$srcdir/Chavanni-$pkgver-linux-x86_64"
+  install -dm755 "$pkgdir"/{opt/chavanni,usr/bin,usr/share/icons}
+  cp -a bin python share "$pkgdir/opt/chavanni/"
+  cp -a share/icons/hicolor "$pkgdir/usr/share/icons/"
+  install -Dm644 share/applications/chavanni.desktop "$pkgdir/usr/share/applications/chavanni.desktop"
+  ln -s /opt/chavanni/bin/chavanni-desktop "$pkgdir/usr/bin/chavanni-desktop"
+  printf '%s\n' '#!/bin/sh' 'exec /opt/chavanni/python/bin/python3.12 -I -B -m chavanni "$@"' > "$pkgdir/usr/bin/chavanni"
+  chmod 755 "$pkgdir/usr/bin/chavanni"
+  install -Dm644 -t "$pkgdir/usr/share/licenses/chavanni/" "$srcdir"/{LICENSE,THIRD_PARTY_NOTICES.md}
+}
