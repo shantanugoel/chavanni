@@ -37,7 +37,7 @@ New core features and built-ins start with a [proposal](../../CONTRIBUTING.md#pr
 
 Plugins and connected apps live in their authors' own repos. To list yours here, open a PR that adds a link and one line about it. Chavanni doesn't review or support listed extensions.
 
-None listed yet.
+- **[chavanni-ibkr-flex](https://github.com/iakshayvj/chavanni-ibkr-flex)** — Connected app that pulls Interactive Brokers Flex Web Service v3 reports (USD trades, dividends + withholding tax, open positions) and submits `statement-v1` JSON to Inbox using a `submit-only` token.
 
 ## Safety rules
 
