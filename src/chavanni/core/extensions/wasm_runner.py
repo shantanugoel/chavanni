@@ -22,6 +22,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from chavanni.core import win_job
 from chavanni.core.log_redaction import redact_text
 
 WASM_MAGIC = b"\x00asm"
@@ -42,7 +43,12 @@ DEFAULT_RSS_LIMIT_BYTES = 512 * 1024 * 1024
 
 
 def _adaptive_rlimit_as_bytes(requested: int) -> int:
-    """Adapt RLIMIT_AS on low-RAM Linux hosts: min(requested, max(256 MiB, available - 256 MiB))."""
+    """Adapt memory cap on low-RAM hosts: min(requested, max(256 MiB, available - 256 MiB))."""
+    if os.name == "nt":
+        avail_bytes = win_job.available_memory_bytes()
+        if avail_bytes is not None:
+            return min(requested, max(MIN_RLIMIT_AS_BYTES, avail_bytes - MIN_RLIMIT_AS_BYTES))
+        return requested
     if not sys.platform.startswith("linux"):
         return requested
     try:
@@ -127,6 +133,8 @@ def _check_json_depth(value: Any, *, max_depth: int = MAX_JSON_DEPTH, _depth: in
 
 
 def _read_process_rss_bytes(pid: int) -> int | None:
+    if os.name == "nt":
+        return win_job.process_rss_bytes(pid)
     if sys.platform.startswith("linux"):
         try:
             with open(f"/proc/{pid}/status", encoding="utf-8") as fh:
@@ -209,16 +217,26 @@ def run_wasm_plugin(
             out_path = tmp_path / "out.json"
             err_path = tmp_path / "err.log"
 
-            fd = os.open(in_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-            with os.fdopen(fd, "wb") as fh:
+            fd = os.open(
+                in_path,
+                os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_BINARY", 0),
+                0o600,
+            )
+            try:
+                fh = os.fdopen(fd, "wb")
+            except BaseException:
+                os.close(fd)
+                raise
+            with fh:
                 fh.write(encoded_input)
 
+            effective_memory_bytes = int(_adaptive_rlimit_as_bytes(int(memory_bytes)))
             header = {
                 "plugin_id": plugin_id,
                 "in_path": str(in_path),
                 "out_path": str(out_path),
                 "err_path": str(err_path),
-                "memory_bytes": int(_adaptive_rlimit_as_bytes(int(memory_bytes))),
+                "memory_bytes": effective_memory_bytes,
                 "cpu_seconds": cpu_seconds,
                 "fsize_bytes": int(fsize_bytes),
                 "linear_memory_bytes": int(linear_memory_bytes),
@@ -232,24 +250,43 @@ def run_wasm_plugin(
                 + wasm_bytes
             )
 
-            # Minimal environment ONLY — never inherit parent os.environ.
+            # Minimal environment ONLY — never inherit parent os.environ secrets.
+            # Windows requires SystemRoot/WINDIR to initialize Python/Wasmtime DLLs and RNG.
             child_env = {
                 "PATH": "",
                 "LANG": "C.UTF-8",
                 "TOKIO_WORKER_THREADS": "1",
                 "RAYON_NUM_THREADS": "1",
             }
+            if os.name == "nt":
+                for win_key in ("SystemRoot", "WINDIR"):
+                    win_val = os.environ.get(win_key)
+                    if win_val:
+                        child_env[win_key] = win_val
             cmd = [sys.executable, "-I", "-B", "-m", "chavanni.core.extensions._wasm_child"]
 
-            proc = subprocess.Popen(
-                cmd,
-                stdin=subprocess.PIPE,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                env=child_env,
-                close_fds=True,
-                start_new_session=True,
-            )
+            job: int | None = None
+            if os.name == "nt":
+                job = win_job.create_memory_job(effective_memory_bytes)
+            try:
+                proc = subprocess.Popen(
+                    cmd,
+                    stdin=subprocess.PIPE,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    env=child_env,
+                    close_fds=True,
+                    start_new_session=True,
+                )
+                if job is not None:
+                    try:
+                        win_job.assign_process_to_job(job, proc.pid)
+                    except OSError:
+                        _kill_process(proc)
+                        raise
+            except BaseException:
+                win_job.close_job(job)
+                raise
 
             killed_reason: list[str] = []
             stop_watchdog = threading.Event()
@@ -272,6 +309,15 @@ def run_wasm_plugin(
                             killed_reason.append("rss_limit")
                             _kill_process(proc)
                             return
+                    if os.name == "nt":
+                        for watched_path in (out_path, err_path):
+                            try:
+                                if watched_path.stat().st_size > fsize_bytes:
+                                    killed_reason.append("output_limit")
+                                    _kill_process(proc)
+                                    return
+                            except OSError:
+                                pass
 
             wd = threading.Thread(target=_watchdog, name="wasm-watchdog", daemon=True)
             wd.start()
@@ -301,6 +347,7 @@ def run_wasm_plugin(
             finally:
                 stop_watchdog.set()
                 wd.join(timeout=1.0)
+                win_job.close_job(job)
 
             elapsed_ms = int((time.monotonic() - started) * 1000)
 
@@ -318,14 +365,23 @@ def run_wasm_plugin(
                     duration_ms=elapsed_ms,
                     peak_rss_bytes=peak_rss_observed[0],
                 )
-            if proc.returncode == -signal.SIGXFSZ:
+            if "output_limit" in killed_reason:
                 raise WasmSandboxError(
                     "Plugin exceeded output file size limit.",
                     error_kind="output_limit",
                     duration_ms=elapsed_ms,
                     peak_rss_bytes=peak_rss_observed[0],
                 )
-            if proc.returncode == -signal.SIGXCPU:
+            sigxfsz = getattr(signal, "SIGXFSZ", None)
+            if sigxfsz is not None and proc.returncode == -sigxfsz:
+                raise WasmSandboxError(
+                    "Plugin exceeded output file size limit.",
+                    error_kind="output_limit",
+                    duration_ms=elapsed_ms,
+                    peak_rss_bytes=peak_rss_observed[0],
+                )
+            sigxcpu = getattr(signal, "SIGXCPU", None)
+            if sigxcpu is not None and proc.returncode == -sigxcpu:
                 raise WasmSandboxError(
                     "Plugin exceeded CPU time limit.",
                     error_kind="timeout",

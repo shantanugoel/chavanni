@@ -20,6 +20,7 @@ import sys
 import threading
 from typing import Any
 
+from chavanni.core import win_job
 from chavanni.core.ingest.models import (
     ChildBusyError,
     ChildTimeoutError,
@@ -111,6 +112,8 @@ sys.stdout.buffer.write(out)
 
 def available_memory_bytes() -> int | None:
     """Free memory the operating system says is available, when it can be read cheaply."""
+    if os.name == "nt":
+        return win_job.available_memory_bytes()
     try:
         with open("/proc/meminfo", encoding="ascii") as fh:
             for line in fh:
@@ -137,6 +140,8 @@ def child_memory_limit() -> int:
 
 
 def _process_rss_bytes(pid: int) -> int | None:
+    if os.name == "nt":
+        return win_job.process_rss_bytes(pid)
     try:
         with open(f"/proc/{pid}/status", encoding="ascii") as fh:
             for line in fh:
@@ -193,9 +198,12 @@ def run_limited_job(
 
     max_stdout = int(MAX_CHILD_STDOUT_BYTES)
     with _child_turn():
+        win_job_handle: int | None = None
         try:
             child_env = dict(os.environ)
             child_env["PYTHONDONTWRITEBYTECODE"] = "1"
+            if os.name == "nt":
+                win_job_handle = win_job.create_memory_job(memory)
             proc = subprocess.Popen(
                 [sys.executable, "-P", "-B", "-c", _CHILD_CODE],
                 stdin=subprocess.PIPE,
@@ -203,7 +211,18 @@ def run_limited_job(
                 stderr=subprocess.DEVNULL,
                 env=child_env,
             )
+            if win_job_handle is not None:
+                try:
+                    win_job.assign_process_to_job(win_job_handle, proc.pid)
+                except OSError:
+                    try:
+                        proc.kill()
+                        proc.wait(timeout=5)
+                    except OSError:
+                        pass
+                    raise
         except (OSError, ValueError):
+            win_job.close_job(win_job_handle)
             raise IngestionError(refusal_message) from None
 
         stop = threading.Event()
@@ -292,6 +311,7 @@ def run_limited_job(
             writer.join(timeout=2)
             reader.join(timeout=2)
             watcher.join(timeout=1)
+            win_job.close_job(win_job_handle)
 
         if timed_out:
             raise ChildTimeoutError(

@@ -11,11 +11,15 @@ from __future__ import annotations
 import json
 import os
 import re
-import resource
 import struct
 import sys
 import time
 from typing import Any
+
+try:
+    import resource
+except ImportError:  # Windows has no `resource`; parent Job Objects enforce OS limits.
+    resource = None  # type: ignore[assignment]
 
 _MAX_HEADER_BYTES = 64 * 1024
 _MAX_WASM_BYTES = 2 * 1024 * 1024
@@ -57,6 +61,8 @@ def _apply_os_limits(
     cpu_seconds: int,
     fsize_bytes: int,
 ) -> None:
+    if resource is None:
+        return
     is_linux = sys.platform.startswith("linux")
     # Fail closed on Linux if mandatory RLIMIT_AS, RLIMIT_CPU, or RLIMIT_FSIZE cannot be set.
     if is_linux and hasattr(resource, "RLIMIT_AS"):
@@ -68,6 +74,10 @@ def _apply_os_limits(
 
 
 def _peak_rss_bytes() -> int:
+    if resource is None:
+        from chavanni.core.win_job import peak_rss_bytes  # noqa: PLC0415
+
+        return peak_rss_bytes()
     usage = resource.getrusage(resource.RUSAGE_SELF)
     # macOS reports ru_maxrss in bytes; Linux reports KiB.
     if sys.platform == "darwin":
