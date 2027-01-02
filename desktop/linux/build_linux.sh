@@ -177,6 +177,14 @@ gcc -O2 -Wall -Wextra -Werror=implicit-function-declaration \
   -ldl
 chmod 0755 "$BUNDLE_DIR/bin/chavanni-desktop"
 
+# Run the headless native autostart regression test before packaging.
+# shellcheck disable=SC2046
+gcc -O2 -Wall -Wextra -Werror=implicit-function-declaration \
+  $(pkg-config --cflags gtk+-3.0) \
+  "$SCRIPT_DIR/test_autostart.c" -o "$STAGE_DIR/test_autostart" \
+  $(pkg-config --libs gtk+-3.0) -ldl
+"$STAGE_DIR/test_autostart"
+
 # 7. Generate hicolor PNGs (16, 32, 48, 128, 256, 512) + scalable SVG
 echo "==> Generating Linux hicolor icons..."
 "$REPO_ROOT/desktop/scripts/generate_icons.sh" --linux-only --out-dir "$BUNDLE_DIR/share/icons"
