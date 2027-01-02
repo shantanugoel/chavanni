@@ -13,6 +13,8 @@ Notable, user-readable changes for each Chavanni release, newest first. Each ver
 - **Total amount in Add manual transaction:** the **Total amount** box now shows quantity × price as you type, instead of looking like nothing was calculated. You can still type your own total over it, by [shikharvaish28](https://github.com/shikharvaish28) (#619).
 - **IBKR statements:** tax on an ADR's dividend, such as a Taiwanese company's, now goes under the country that took it, not the US (left blank with a notice if the statement isn't clear). Split notices show the ex-date, and the statement's total row is no longer listed. Importing the file again doesn't correct dividends already saved, so edit their tax country by hand. By [shikharvaish28](https://github.com/shikharvaish28) (#623).
 
+Other contributors: [Vipanshu Suman](https://github.com/vipu18) (#631)
+
 ## [0.8.0] - 2027-01-01
 
 ### Added
