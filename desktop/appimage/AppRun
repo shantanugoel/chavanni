@@ -1,0 +1,12 @@
+#!/bin/sh
+set -eu
+bundle=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
+# The mount is temporary; the desktop launcher must save the original AppImage path.
+export CHAVANNI_APPIMAGE_PATH="${APPIMAGE:-}"
+# Upstream Linux update notices currently point at the .deb, not our AppImage.
+export CHAVANNI_NO_UPDATE_CHECK=1
+if [ "${1:-}" = --cli ]; then
+    shift
+    exec "$bundle/python/bin/python3.12" -I -B -m chavanni "$@"
+fi
+exec "$bundle/bin/chavanni-desktop" "$@"

@@ -870,8 +870,12 @@ static gboolean set_autostart_enabled(ChavanniApp *app, gboolean enable, GError 
         g_mkdir_with_parents(dir, 0755);
         g_free(dir);
 
-        gchar *try_exec = xdg_escape_string_value(app->self_exe);
-        gchar *exec_arg = xdg_quote_exec_arg(app->self_exe);
+        /* An AppImage is mounted at a temporary path. AppRun passes the original file path. */
+        const gchar *appimage = g_getenv("CHAVANNI_APPIMAGE_PATH");
+        const gchar *launch_exe = appimage && g_path_is_absolute(appimage)
+            ? appimage : app->self_exe;
+        gchar *try_exec = xdg_escape_string_value(launch_exe);
+        gchar *exec_arg = xdg_quote_exec_arg(launch_exe);
         gchar *content = g_strdup_printf(
             "[Desktop Entry]\n"
             "Type=Application\n"
