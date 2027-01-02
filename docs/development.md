@@ -145,6 +145,17 @@ Packaging scripts build self-contained desktop bundles with a standalone `uv`-ma
 - **macOS (arm64):** `desktop/macos/build_macos.sh` builds `dist/macos/Chavanni.app` and `dist/macos/Chavanni-<version>-macos-arm64.dmg`. Pass `--adhoc` for local unsigned testing, or `--sign-identity "<identity>" --notarize` for Developer ID signing and Apple notarization.
 - **Linux (x86_64):** `desktop/linux/build_linux.sh` builds `dist/linux/Chavanni-<version>-linux-x86_64.tar.gz` and `dist/linux/Chavanni-<version>-linux-x86_64.deb` (pass `--tar-only` to skip `.deb`).
 
+Third-party Linux packages that launch Chavanni through a wrapper can set
+`CHAVANNI_AUTOSTART_COMMAND` before executing the native desktop launcher.
+Set it to a shell-quoted absolute executable path with optional arguments,
+for example `export CHAVANNI_AUTOSTART_COMMAND='/usr/bin/chavanni-desktop'`.
+It is parsed into arguments (not executed as shell code), and **Start at login**
+saves that command with `--no-browser` appended. The wrapper must forward that
+argument to the launcher. An unset or empty value keeps the default native
+launcher path. Turn Start at login off and on again to replace existing entries.
+This lets wrappers preserve settings such as `CHAVANNI_NO_UPDATE_CHECK=1`.
+
+
 Signed and notarized macOS releases in `.github/workflows/release.yml` require these GitHub Actions repository secrets:
 
 - `MACOS_CERTIFICATE_P12_BASE64` — base64-encoded Developer ID Application `.p12` certificate

@@ -866,12 +866,45 @@ static gboolean set_autostart_enabled(ChavanniApp *app, gboolean enable, GError 
     gchar *path = get_autostart_desktop_path();
     gboolean ok = TRUE;
     if (enable) {
+        /* Packagers can launch through a stable wrapper (including its arguments).
+         * Parse argv, not shell code; each argument is escaped for the desktop entry. */
+        const gchar *command = g_getenv("CHAVANNI_AUTOSTART_COMMAND");
+        gchar **argv = NULL;
+        if (command && command[0] && !g_shell_parse_argv(command, NULL, &argv, err_out)) {
+            g_free(path);
+            return FALSE;
+        }
+        if (argv && (!argv[0] || !g_path_is_absolute(argv[0]) ||
+                     !g_file_test(argv[0], G_FILE_TEST_IS_REGULAR) ||
+                     !g_file_test(argv[0], G_FILE_TEST_IS_EXECUTABLE))) {
+            g_set_error_literal(err_out, G_FILE_ERROR, G_FILE_ERROR_INVAL,
+                                "CHAVANNI_AUTOSTART_COMMAND must start with an absolute executable file path.");
+            g_strfreev(argv);
+            g_free(path);
+            return FALSE;
+        }
+
         gchar *dir = g_path_get_dirname(path);
         g_mkdir_with_parents(dir, 0755);
         g_free(dir);
 
-        gchar *try_exec = xdg_escape_string_value(app->self_exe);
-        gchar *exec_arg = xdg_quote_exec_arg(app->self_exe);
+        gchar *try_exec = xdg_escape_string_value(argv ? argv[0] : app->self_exe);
+        GString *exec = g_string_new(NULL);
+        if (argv) {
+            for (gint i = 0; argv[i]; i++) {
+                gchar *arg = xdg_quote_exec_arg(argv[i]);
+                if (i > 0) {
+                    g_string_append_c(exec, ' ');
+                }
+                g_string_append(exec, arg);
+                g_free(arg);
+            }
+        } else {
+            gchar *arg = xdg_quote_exec_arg(app->self_exe);
+            g_string_append(exec, arg);
+            g_free(arg);
+        }
+        g_strfreev(argv);
         gchar *content = g_strdup_printf(
             "[Desktop Entry]\n"
             "Type=Application\n"
@@ -884,10 +917,10 @@ static gboolean set_autostart_enabled(ChavanniApp *app, gboolean enable, GError 
             "Terminal=false\n"
             "X-GNOME-Autostart-enabled=true\n",
             try_exec,
-            exec_arg
+            exec->str
         );
         g_free(try_exec);
-        g_free(exec_arg);
+        g_string_free(exec, TRUE);
         ok = g_file_set_contents(path, content, -1, err_out);
         g_free(content);
     } else {
